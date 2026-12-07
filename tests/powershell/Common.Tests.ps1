@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     tools/lib/Common.ps1 的单元测试（Pester 5 / 6 通用）。
@@ -221,5 +221,29 @@ Describe 'SDK / JDK 参数校验' {
 Describe 'Resolve-AdbPath' {
     It '指定了不存在的路径时报错' {
         { Resolve-AdbPath -Given (Join-Path $TestDrive 'no-adb') } | Should -Throw '*不存在*'
+    }
+}
+
+Describe 'Get-SmokeCheckState' {
+    It '进程/窗口/读数齐全时通过' {
+        $s = Get-SmokeCheckState -ProcLine '2' -WinLine '1' -Reading '-- 0'
+        $s.ProcOk | Should -BeTrue
+        $s.WinOk | Should -BeTrue
+        $s.ReadOk | Should -BeTrue
+        $s.Passed | Should -BeTrue
+    }
+
+    It '进程行为空时失败' {
+        (Get-SmokeCheckState -ProcLine '' -WinLine '7f2' -Reading '119').ProcOk | Should -BeFalse
+    }
+
+    It '窗口行为空时失败' {
+        (Get-SmokeCheckState -ProcLine '2' -WinLine '' -Reading '119').WinOk | Should -BeFalse
+    }
+
+    It '读数为空串时失败且不抛异常' {
+        $s = Get-SmokeCheckState -ProcLine '2' -WinLine '7f2' -Reading ''
+        $s.ReadOk | Should -BeFalse
+        $s.Passed | Should -BeFalse
     }
 }

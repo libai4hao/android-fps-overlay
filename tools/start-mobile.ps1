@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     一键部署并启动手机端帧率浮层（手机重启后跑一次即可）。
@@ -92,15 +92,24 @@ $procN = Invoke-Shell "ps -A -o ARGS | grep -c 'sh /data/local/tmp/fpsd.sh'"
 $winN  = Invoke-Shell "dumpsys window windows | grep -c '$appPkg}'"
 $val   = Invoke-Shell "cat $fpsTxt 2>/dev/null"
 
-if ([int]("$procN".Trim()) -gt 0) { Write-Host '   采集进程：运行中' -ForegroundColor Green }
+$state = Get-SmokeCheckState -ProcLine $procN -WinLine $winN -Reading $val
+
+if ($state.ProcOk) { Write-Host '   采集进程：运行中' -ForegroundColor Green }
 else { Write-Host '   采集进程：未运行（看 /data/local/tmp/fpsd.log）' -ForegroundColor Yellow }
 
-if ([int]("$winN".Trim()) -gt 0) { Write-Host '   浮层窗口：已显示' -ForegroundColor Green }
+if ($state.WinOk) { Write-Host '   浮层窗口：已显示' -ForegroundColor Green }
 else {
     Write-Host '   浮层窗口：未出现，多半是悬浮窗权限没开。' -ForegroundColor Yellow
     Write-Host '   设置 -> 应用 -> 特殊应用权限 -> 悬浮窗 -> 帧率浮层 -> 打开（用 adb 授权会被系统拒绝，必须手动点）'
 }
 
 Write-Host "   当前读数：$val"
-Write-Host ''
-Write-Host '完成。进游戏后角落会显示数字；游戏不在前台时显示 --。' -ForegroundColor Green
+
+if ($state.Passed) {
+    Write-Host ''
+    Write-Host '完成。进游戏后角落会显示数字；游戏不在前台时显示 --。' -ForegroundColor Green
+} else {
+    Write-Host ''
+    Write-Host '自检未全部通过，退出码 1（CI/脚本可据此判断失败）。' -ForegroundColor Yellow
+    exit 1
+}

@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     三个工具脚本共用的纯函数：设备发现、日志汇总、SDK/JDK 定位。
@@ -167,8 +167,32 @@ function Get-FpsSummary {
     }
 }
 
-# ---------------- Android SDK / JDK 定位（构建脚本用） ----------------
+function Get-SmokeCheckState {
+    <#
+    .SYNOPSIS 把启动自检的三项原始输出归一成布尔状态。
+    .DESCRIPTION adb 输出经 Invoke-Shell 失败时是空串，这里集中判空；
+                 ProcLine/WinLine 是 grep -c 的计数，ReadLine 是 fps.txt 读数。
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$ProcLine,
+        [string]$WinLine,
+        [string]$Reading
+    )
 
+    $countOk = { param($s) ($s.Trim() -match '^\d+$') -and ([int]$s.Trim() -gt 0) }
+    $procOk = & $countOk $ProcLine
+    $winOk  = & $countOk $WinLine
+    $readOk = -not [string]::IsNullOrWhiteSpace($Reading)
+    return [pscustomobject]@{
+        ProcOk = $procOk
+        WinOk  = $winOk
+        ReadOk = $readOk
+        Passed = ($procOk -and $winOk -and $readOk)
+    }
+}
+
+# ---------------- Android SDK / JDK 定位（构建脚本用） ----------------
 function Get-AndroidSdkRoot {
     <#
     .SYNOPSIS 定位 Android SDK 根目录：参数 > ANDROID_SDK_ROOT > ANDROID_HOME > 常见安装位置。
