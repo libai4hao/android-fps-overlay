@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     tools/lib/Common.ps1 的单元测试（Pester 5 / 6 通用）。
@@ -235,6 +235,10 @@ Describe 'Get-SmokeCheckState' {
 
     It '进程行为空时失败' {
         (Get-SmokeCheckState -ProcLine '' -WinLine '7f2' -Reading '119').ProcOk | Should -BeFalse
+    }
+
+    It '进程计数为 0 时失败（计数须大于 0）' {
+        (Get-SmokeCheckState -ProcLine '0' -WinLine '7f2' -Reading '119').ProcOk | Should -BeFalse
     }
 
     It '窗口行为空时失败' {

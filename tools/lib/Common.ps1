@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     三个工具脚本共用的纯函数：设备发现、日志汇总、SDK/JDK 定位。
@@ -183,7 +183,7 @@ function Get-SmokeCheckState {
     <#
     .SYNOPSIS 把启动自检的三项原始输出归一成布尔状态。
     .DESCRIPTION adb 输出经 Invoke-Shell 失败时是空串，这里集中判空；
-                 ProcLine/WinLine 是 grep -c 的计数，ReadLine 是 fps.txt 读数。
+                 ProcLine/WinLine 是 grep -c 的计数，Reading 是 fps.txt 读数。
     #>
     [CmdletBinding()]
     param(

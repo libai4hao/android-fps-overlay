@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     一键部署并启动手机端帧率浮层（手机重启后跑一次即可）。

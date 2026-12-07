@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     用纯命令行工具链构建帧率浮层的签名 APK（不需要 Gradle，也不需要 Android Studio 工程）。
