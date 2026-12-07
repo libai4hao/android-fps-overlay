@@ -1,0 +1,69 @@
+# 排错
+
+先看三个现场：
+
+```powershell
+adb shell cat /data/local/tmp/fpsd.log          # 采集/看护自己的日志
+adb shell cat /data/local/tmp/fpsd.out          # 采集脚本的 stdout（异常堆栈在这里）
+adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
+```
+
+## 浮层显示 `--`
+
+表示数据文件里没有可用帧率，两小时内九成是下面三种：
+
+| 检查 | 命令 | 判断 |
+| --- | --- | --- |
+| 采集进程在不在 | `adb shell "ps -A \| grep fpsd"` | 没有就是没启动，重跑 `start-mobile.cmd` |
+| 游戏是不是前台 | `adb shell "dumpsys activity activities \| grep -m1 topResumedActivity"` | 不是前台时脚本故意写 `--` |
+| 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
+
+## 数字一直是 0 / 12
+
+- **一直 0**：`totalFrames` 冻结（部分 ROM 的 timestats 计数会停），脚本每 110 秒 `-clear` 重建基线一次；如果仍然 0，手动执行一次看差值：
+  ```
+  adb shell "dumpsys SurfaceFlinger --timestats -dump | grep -A3 'layerName.*SurfaceView' | grep totalFrames"
+  sleep 2
+  adb shell "dumpsys SurfaceFlinger --timestats -dump | grep -A3 'layerName.*SurfaceView' | grep totalFrames"
+  ```
+  两次数字完全相同 → 计数器不工作，本方案在这台机器上不可用。
+- **一直 12**：通常是把窗口层当成了出帧层（窗口层只在 UI 变化时出帧），或游戏真的在菜单里静止。检查匹配条件是否同时包含包名与 `SurfaceView`。
+
+## 数字跳得比刷新率还高
+
+采样间隔抖动会放大差分结果。脚本已做两道保护：`dt` 限定 400–4000ms、结果钳制到 `displayRefreshRate`。若仍出现，说明 `displayRefreshRate` 没读到（个别 ROM 该字段缺失），可临时在 `fpsd.sh` 里把它换成固定值。
+
+## 浮层不显示
+
+| 现象 | 处理 |
+| --- | --- |
+| `am start` 后无窗口 | 悬浮窗权限没开。设置 → 应用 → 特殊应用权限 → 悬浮窗 → 「帧率浮层」 |
+| 用 `appops set` 想绕过 | 不行，shell（uid 2000）没有 `MANAGE_APP_OPS_MODES`，会抛 SecurityException，必须走 UI |
+| 在权限设置页/安装器里看不到 | 系统对敏感界面强制隐藏第三方悬浮窗，防点击劫持，退出这些界面即恢复 |
+| 窗口有了但被状态栏压住 | 换到左右下角，或改 `OverlayService.applyPos` 的 `y` 偏移 |
+
+## 数字被游戏画面挡住看不见
+
+默认 11sp、30% 黑底、绿色字，绝大多数场景够用。若仍不好辨认：
+
+- 换位置（点浮层 App 图标 → 选角）
+- 调 `OverlayService` 中 `setTextSize`、底色 `0x4D000000` 的 alpha、`setShadowLayer` 的模糊半径
+- 不要在浮层上加描边/边框——那会明显增加视野干扰
+
+## 安装被拦截
+
+`INSTALL_FAILED_USER_RESTRICTED` / `INSTALL_FAILED_INVALID_APK` 多见于国产 ROM：
+
+1. 开发者选项里打开「USB 安装」
+2. 或把 APK 拷到手机，文件管理器里点开安装
+3. 覆盖安装时签名要一致，否则先卸载（注意卸载会清掉 `files/` 目录里的 `pos.txt`）
+
+## 重启手机后没有数字
+
+预期行为。无 root 时 shell 进程不能开机自启，重跑一次 `tools\start-mobile.cmd` 即可。浮层 App 自身有 `BOOT_COMPLETED`，但没有采集就没有数据，所以显示 `--`。
+
+## adb 相关
+
+- `no devices`：先 `adb devices` 看列表；无线调试需要先 `adb connect <ip:5555>`，且手机与电脑需在同一网段（很多路由器开了 AP 隔离会连不上）
+- `adb server version doesn't match`：`adb kill-server` 后重试
+- 端口被占用：`adb -P 5038 start-server`

@@ -1,0 +1,150 @@
+package com.doubao.fpsoverlay;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
+
+/**
+ * 位置选择器：两列按钮，选完即关，位置写入 files/pos.txt 由 OverlayService 读取。
+ * 带 silent extra 启动时只拉起服务、不显示界面（供守护脚本调用）。
+ */
+public class MainActivity extends Activity {
+
+    private int dp(float v) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+    }
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        if (getIntent() != null && getIntent().getBooleanExtra("silent", false)) {
+            startSvc();
+            finish();
+            return;
+        }
+        Window w = getWindow();
+        w.setBackgroundDrawableResource(android.R.color.transparent);
+        w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        WindowManager.LayoutParams wa = w.getAttributes();
+        wa.dimAmount = 0.45f;
+        w.setAttributes(wa);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(14), dp(16), dp(16));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF21C1C1E);
+        bg.setCornerRadius(dp(16));
+        box.setBackground(bg);
+
+        TextView title = new TextView(this);
+        title.setText("帧率浮层");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(16);
+        title.setGravity(Gravity.CENTER);
+        title.setIncludeFontPadding(false);
+        title.setPadding(0, 0, 0, dp(4));
+        box.addView(title);
+
+        TextView tip = new TextView(this);
+        tip.setText("选位置");
+        tip.setTextColor(Color.parseColor("#9A9A9A"));
+        tip.setTextSize(11);
+        tip.setGravity(Gravity.CENTER);
+        tip.setIncludeFontPadding(false);
+        tip.setPadding(0, 0, 0, dp(10));
+        box.addView(tip);
+
+        String[][] items = new String[][]{
+                {"左上角", "top_left"},
+                {"右上角", "top_right"},
+                {"左下角", "bottom_left"},
+                {"右下角", "bottom_right"},
+                {"顶部居中", "top_center"},
+                {"右侧居中", "mid_right"}
+        };
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout row = null;
+        for (int i = 0; i < items.length; i++) {
+            if (i % 2 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER);
+                grid.addView(row);
+            }
+            row.addView(btn(items[i][0], items[i][1], false));
+        }
+        box.addView(grid);
+        box.addView(btn("关闭浮层", "off", true));
+
+        // 居中小卡片，避免整屏变暗后仍盖住全部画面
+        android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+        android.widget.FrameLayout.LayoutParams flp = new android.widget.FrameLayout.LayoutParams(
+                dp(250),
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        flp.gravity = Gravity.CENTER;
+        box.setLayoutParams(flp);
+        frame.addView(box);
+        setContentView(frame);
+    }
+
+    private View btn(final String label, final String pos, boolean danger) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextSize(14);
+        t.setTextColor(danger ? Color.parseColor("#FF7B72") : Color.WHITE);
+        t.setGravity(Gravity.CENTER);
+        t.setIncludeFontPadding(false);
+        t.setPadding(0, dp(11), 0, dp(11));
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(danger ? 0x2AFF7B72 : 0x22FFFFFF);
+        g.setCornerRadius(dp(10));
+        t.setBackground(g);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(112), LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.topMargin = dp(6);
+        t.setLayoutParams(p);
+        t.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                writePos(pos);
+                if (!"off".equals(pos)) startSvc();
+                finish();
+            }
+        });
+        return t;
+    }
+
+    private void writePos(String pos) {
+        File d = getExternalFilesDir(null);
+        if (d == null) return;
+        FileOutputStream fo = null;
+        try {
+            fo = new FileOutputStream(new File(d, "pos.txt"));
+            OutputStreamWriter ow = new OutputStreamWriter(fo, "UTF-8");
+            ow.write(pos);
+            ow.close();
+        } catch (Throwable ignored) {
+            try { if (fo != null) fo.close(); } catch (Throwable ignored2) { }
+        }
+    }
+
+    private void startSvc() {
+        Intent i = new Intent(this, OverlayService.class);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+        else startService(i);
+    }
+}
