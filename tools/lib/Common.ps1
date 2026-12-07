@@ -248,37 +248,81 @@ function Get-AndroidJarPath {
     return (Join-Path $pick.FullName 'android.jar')
 }
 
+function ConvertFrom-JdkVersion {
+    <#
+    .SYNOPSIS 把 `javac -version` 的输出解析成主版本号。
+    .DESCRIPTION 兼容 "javac 1.8.0_221"（-> 8）、"javac 17.0.21"（-> 17）、"javac 21"（-> 21）。
+                 解析不出来返回 0，由调用方按"不满足"处理。
+    #>
+    [CmdletBinding()]
+    param([string]$Text)
+
+    if (-not $Text) { return 0 }
+    $m = [regex]::Match($Text, 'javac\s+(\d+)(?:\.(\d+))?')
+    if (-not $m.Success) { return 0 }
+    $major = [int]$m.Groups[1].Value
+    # 1.x 时代：真正的版本在第二段
+    if ($major -eq 1 -and $m.Groups[2].Success) { return [int]$m.Groups[2].Value }
+    return $major
+}
+
 function Get-JdkRoot {
     <#
     .SYNOPSIS 定位 JDK：参数 > JAVA_HOME > PATH 中的 javac > 常见安装位置。
+    .DESCRIPTION 只接受 javac 主版本 >= 11 的 JDK；遇到 8 会跳过并继续找，
+                 全部不满足时把找到的版本列进报错里，避免一路走到 d8 才炸。
     #>
     [CmdletBinding()]
     param([string]$Given)
 
     $javacName = if ($script:IsWindowsHost) { 'javac.exe' } else { 'javac' }
+    $minMajor = 11
+
+    $hasJavac = {
+        param($dir)
+        Test-Path -LiteralPath (Join-Path (Join-Path $dir 'bin') $javacName)
+    }
+    $versionOf = {
+        param($dir)
+        $out = & (Join-Path (Join-Path $dir 'bin') $javacName) -version 2>&1
+        return (ConvertFrom-JdkVersion -Text ($out | Out-String))
+    }
 
     if ($Given) {
-        if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $Given 'bin') $javacName))) {
+        if (-not (& $hasJavac $Given)) {
             throw "指定的 JDK 目录无效（找不到 bin/$javacName）: $Given"
         }
+        $v = & $versionOf $Given
+        if ($v -lt $minMajor) { throw "指定的 JDK 版本过低（javac $v，需要 $minMajor+）: $Given" }
         return (Resolve-Path -LiteralPath $Given).Path
     }
-    if ($env:JAVA_HOME -and (Test-Path -LiteralPath (Join-Path (Join-Path $env:JAVA_HOME 'bin') $javacName))) {
-        return (Resolve-Path -LiteralPath $env:JAVA_HOME).Path
-    }
+
+    $candidates = @()
+    if ($env:JAVA_HOME -and (& $hasJavac $env:JAVA_HOME)) { $candidates += (Resolve-Path -LiteralPath $env:JAVA_HOME).Path }
     $javac = Get-Command $javacName -ErrorAction SilentlyContinue
-    if ($javac) { return (Split-Path (Split-Path $javac.Source -Parent) -Parent) }
+    if ($javac) { $candidates += (Split-Path (Split-Path $javac.Source -Parent) -Parent) }
 
     $roots = @('C:\Program Files\Java', 'C:\Program Files\Eclipse Adoptium',
                'C:\Program Files\Microsoft', '/usr/lib/jvm', '/Library/Java/JavaVirtualMachines')
     foreach ($r in $roots) {
         if (-not (Test-Path -LiteralPath $r)) { continue }
-        $hit = Get-ChildItem -LiteralPath $r -Directory -ErrorAction SilentlyContinue |
-               Where-Object { Test-Path -LiteralPath (Join-Path (Join-Path $_.FullName 'bin') $javacName) } |
-               Sort-Object Name -Descending | Select-Object -First 1
-        if ($hit) { return $hit.FullName }
+        $dirs = @(Get-ChildItem -LiteralPath $r -Directory -ErrorAction SilentlyContinue |
+                  Where-Object { & $hasJavac $_.FullName } |
+                  Sort-Object Name -Descending)
+        foreach ($d in $dirs) { $candidates += $d.FullName }
     }
-    throw '找不到 JDK（需要 11+），请用 -Jdk 指定，或设置 JAVA_HOME。'
+
+    $rejected = @()
+    foreach ($c in ($candidates | Select-Object -Unique)) {
+        $v = & $versionOf $c
+        if ($v -ge $minMajor) { return $c }
+        $rejected += "$c（javac $v）"
+    }
+
+    if ($rejected.Count -gt 0) {
+        throw "只找到低于 $minMajor 的 JDK：$($rejected -join '；')。请装 JDK 11+ 并用 -Jdk 指定，或改 JAVA_HOME。"
+    }
+    throw "找不到 JDK（需要 $minMajor+），请用 -Jdk 指定，或设置 JAVA_HOME。"
 }
 
 function Find-AndroidTool {

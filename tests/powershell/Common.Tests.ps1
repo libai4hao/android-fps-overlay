@@ -20,7 +20,7 @@ Describe 'ConvertFrom-AdbDevices' {
             '* daemon started successfully',
             'List of devices attached',
             "ABC123`tdevice",
-            "192.168.1.10:5555`tdevice",
+            "192.0.2.10:5555`tdevice",
             "OFFLINE1`toffline",
             "UNAUTH1`tunauthorized",
             ''
@@ -181,6 +181,22 @@ Describe 'Get-AndroidJarPath' {
 
     It '偏好版本缺失时回退到已安装的最高版本' {
         (Get-AndroidJarPath -SdkRoot $script:sdk2 -PreferApi 31) | Should -Match 'android-34'
+    }
+}
+
+Describe 'ConvertFrom-JdkVersion' {
+    It '解析 1.x 老版本写法' {
+        ConvertFrom-JdkVersion -Text 'javac 1.8.0_221' | Should -Be 8
+    }
+
+    It '解析现代版本号' {
+        ConvertFrom-JdkVersion -Text 'javac 17.0.21' | Should -Be 17
+        ConvertFrom-JdkVersion -Text 'javac 21' | Should -Be 21
+    }
+
+    It '解析不了时返回 0' {
+        ConvertFrom-JdkVersion -Text 'openjdk version "17.0.1"' | Should -Be 0
+        ConvertFrom-JdkVersion -Text '' | Should -Be 0
     }
 }
 
