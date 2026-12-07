@@ -26,7 +26,10 @@ while true; do
   if [ "$n" -lt 1 ]; then
     start_daemon
   else
-    age=$(( $(date +%s) - $(date -r "$FPSFILE" +%s 2>/dev/null || echo 0) ))
+    # mtime 取不到（文件尚未生成/不支持 -r）视为新鲜：宁可不杀也不误判 stale 重启
+    mt=$(date -r "$FPSFILE" +%s 2>/dev/null)
+    [ -z "$mt" ] && mt=$(date +%s)
+    age=$(( $(date +%s) - mt ))
     if [ "$age" -gt 120 ]; then
       echo "$(date +%T) guard: fps.txt stale ${age}s, restart" >> "$LOG"
       pkill -f "sh $DAEMON"

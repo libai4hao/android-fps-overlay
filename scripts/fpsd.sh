@@ -52,7 +52,7 @@ csv_init() {
 prev=""
 prevt=0
 lastclear=0
-fgt=0
+fg_checked_at=0
 fg=-1
 lastidle=0
 
@@ -63,13 +63,15 @@ while true; do
   now=$(now_ms)
 
   # 前台判断：最多 3 秒一次，避免 dumpsys activity 太费
-  if [ "$fg" = "-1" ] || [ $((now - fgt)) -ge 3000 ]; then
+  # 各 ROM/版本输出标签不同：topResumedActivity= / mResumedActivity: / ResumedActivity:
+  if [ "$fg" = "-1" ] || [ $((now - fg_checked_at)) -ge 3000 ]; then
     act=$(dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity)
+    [ -z "$act" ] && act=$(dumpsys activity activities 2>/dev/null | grep -m1 -i resumedactivity)
     case "$act" in
       *$TARGET_PKG*) fg=1 ;;
       *)             fg=0 ;;
     esac
-    fgt=$now
+    fg_checked_at=$now
     csv_init
   fi
 
@@ -98,16 +100,16 @@ while true; do
   # 只取带 SurfaceView 的图层：窗口层只在 UI 变化时出帧，会把数字拉得很低
   res=$(dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE")
 
-  # tf / hz / avg;第 4 列是 droppedFrames，目前只落在 awk 输出里不参与计算
-  tf=""; hz=0; avg=""
+  # total_frames / hz / avg;第 4 列是 droppedFrames，目前只落在 awk 输出里不参与计算
+  total_frames=""; hz=0; avg=""
   if [ -n "$res" ]; then
     set -- $res
-    tf=$1; hz=$2; avg=$3
+    total_frames=$1; hz=$2; avg=$3
     [ -z "$hz" ] && hz=0
   fi
 
-  if [ -n "$prev" ] && [ -n "$tf" ] && [ "$tf" -ge "$prev" ]; then
-    d=$((tf - prev))
+  if [ -n "$prev" ] && [ -n "$total_frames" ] && [ "$total_frames" -ge "$prev" ]; then
+    d=$((total_frames - prev))
     t=$((now - prevt))
     # 合法性与钳制都在 fps_delta.awk 里，非法样本不输出
     cal=$(awk -v d="$d" -v t="$t" -v hz="$hz" -f "$AWK_FPS")
@@ -121,8 +123,8 @@ while true; do
     fi
   fi
 
-  if [ -n "$tf" ]; then
-    prev=$tf
+  if [ -n "$total_frames" ]; then
+    prev=$total_frames
     prevt=$now
   else
     prev=""; prevt=0
