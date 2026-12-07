@@ -16,7 +16,7 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
 | --- | --- | --- |
 | 采集进程在不在 | `adb shell "ps -A \| grep fpsd"` | 没有就是没启动，重跑 `start-mobile.cmd` |
 | 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（4 个文件都要在） |
-| 游戏是不是前台 | `adb shell "dumpsys activity activities \| grep -m1 topResumedActivity"` | 不是前台时脚本故意写 `--` |
+| 游戏是不是前台 | `adb shell "dumpsys activity activities \| grep -m1 topResumedActivity"`（部分 ROM 只输出 `mResumedActivity`，grep 不到时换 `grep -i resumedactivity`） | 不是前台时脚本故意写 `--` |
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
 
 ## 数字一直是 0 / 12
@@ -45,7 +45,7 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
 
 ## 数字被游戏画面挡住看不见
 
-默认 11sp、30% 黑底、绿色字，绝大多数场景够用。若仍不好辨认：
+默认 11sp、30% 黑底；数字颜色随帧率变化——≥110 绿、80–109 黄、<80 红，绝大多数场景够用。若仍不好辨认：
 
 - 换位置（点浮层 App 图标 → 选角）
 - 调 `OverlayService` 中 `setTextSize`、底色 `0x4D000000` 的 alpha、`setShadowLayer` 的模糊半径
