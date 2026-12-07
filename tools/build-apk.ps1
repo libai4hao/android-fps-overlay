@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     用纯命令行工具链构建帧率浮层的签名 APK（不需要 Gradle，也不需要 Android Studio 工程）。
@@ -62,8 +62,8 @@ $env:PATH = (Join-Path $jdkDir 'bin') + [System.IO.Path]::PathSeparator + $env:P
 $env:JAVA_HOME = $jdkDir
 
 $bin = Join-Path $jdkDir 'bin'
-$javacName = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { 'javac.exe' } else { 'javac' }
-$keytoolName = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { 'keytool.exe' } else { 'keytool' }
+$javacName = if ($script:IsWindowsHost) { 'javac.exe' } else { 'javac' }
+$keytoolName = if ($script:IsWindowsHost) { 'keytool.exe' } else { 'keytool' }
 $javac     = Join-Path $bin $javacName
 $keytool   = Join-Path $bin $keytoolName
 $aapt2     = Find-AndroidTool -Dir $btDir -Name 'aapt2'

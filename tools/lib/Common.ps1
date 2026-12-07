@@ -10,6 +10,23 @@
 
 $script:IsWindowsHost = [System.IO.Path]::DirectorySeparatorChar -eq '\'
 
+function Get-AndroidSdkCandidateRoots {
+    <#
+    .SYNOPSIS SDK 候选根目录：ANDROID_SDK_ROOT > ANDROID_HOME > LOCALAPPDATA > 常见安装位置。
+    .PARAMETER SearchRoots 额外搜索根，插在环境变量根与常见安装位置之间。
+    #>
+    [CmdletBinding()]
+    param([string[]]$SearchRoots = @())
+
+    $roots = @()
+    if ($env:ANDROID_SDK_ROOT) { $roots += $env:ANDROID_SDK_ROOT }
+    if ($env:ANDROID_HOME) { $roots += $env:ANDROID_HOME }
+    if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA 'Android\Sdk') }
+    $roots += $SearchRoots
+    $roots += @('/usr/local/lib/android/sdk', '/opt/android-sdk', 'C:\Android\Sdk')
+    return $roots
+}
+
 function Resolve-AdbPath {
     <#
     .SYNOPSIS 返回 adb 可执行文件路径：参数 > PATH > SDK 根目录下的 platform-tools。
@@ -27,12 +44,7 @@ function Resolve-AdbPath {
         $c = Get-Command $name -ErrorAction SilentlyContinue
         if ($c) { return $c.Source }
     }
-    $roots = @()
-    if ($env:ANDROID_SDK_ROOT) { $roots += $env:ANDROID_SDK_ROOT }
-    if ($env:ANDROID_HOME) { $roots += $env:ANDROID_HOME }
-    if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA 'Android\Sdk') }
-    $roots += $SearchRoots
-    $roots += @('/usr/local/lib/android/sdk', '/opt/android-sdk', 'C:\Android\Sdk')
+    $roots = @(Get-AndroidSdkCandidateRoots -SearchRoots $SearchRoots)
     $adbName = if ($script:IsWindowsHost) { 'adb.exe' } else { 'adb' }
     foreach ($r in $roots) {
         if (-not $r) { continue }
@@ -207,12 +219,7 @@ function Get-AndroidSdkRoot {
         }
         return (Resolve-Path -LiteralPath $Given).Path
     }
-    $cands = @()
-    if ($env:ANDROID_SDK_ROOT) { $cands += $env:ANDROID_SDK_ROOT }
-    if ($env:ANDROID_HOME) { $cands += $env:ANDROID_HOME }
-    if ($env:LOCALAPPDATA) { $cands += (Join-Path $env:LOCALAPPDATA 'Android\Sdk') }
-    $cands += @('/usr/local/lib/android/sdk', '/opt/android-sdk', 'C:\Android\Sdk')
-    foreach ($c in $cands) {
+    foreach ($c in (Get-AndroidSdkCandidateRoots)) {
         if ($c -and (Test-Path -LiteralPath (Join-Path $c 'build-tools'))) {
             return (Resolve-Path -LiteralPath $c).Path
         }
@@ -360,7 +367,7 @@ function Find-AndroidTool {
         [Parameter(Mandatory)][string]$Name
     )
 
-    $cands = if ($script:IsWindowsHost) { @("$Name.exe", "$Name.bat", $Name) } else { @($Name, "$Name.sh") }
+    $cands = if ($script:IsWindowsHost) { @("$Name.exe", "$Name.bat", $Name) } else { @($Name) }
     foreach ($c in $cands) {
         $p = Join-Path $Dir $c
         if (Test-Path -LiteralPath $p) { return $p }
