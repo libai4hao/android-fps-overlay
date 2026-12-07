@@ -15,6 +15,9 @@
 TARGET_PKG=com.tencent.tmgp.dfm
 # 浮层 App 包名，同时决定共享文件目录
 APP_PKG=com.doubao.fpsoverlay
+# 两个解析器（与脚本一起推到 /data/local/tmp）
+AWK_PARSE=/data/local/tmp/timestats.awk
+AWK_FPS=/data/local/tmp/fps_delta.awk
 # =====================
 
 D=/sdcard/Android/data/$APP_PKG/files
@@ -25,6 +28,12 @@ SLOG=/data/local/tmp/fpsd.log
 
 mkdir -p "$D" "$LOGDIR" 2>/dev/null
 renice 10 $$ >/dev/null 2>&1
+
+# 解析器缺失时直接退出，避免每秒钟静默空转
+if [ ! -f "$AWK_PARSE" ] || [ ! -f "$AWK_FPS" ]; then
+  echo "$(date +%T) missing awk parser: $AWK_PARSE / $AWK_FPS" >> "$SLOG"
+  exit 1
+fi
 
 # 毫秒级时间：date +%s 只有秒精度，会把 120fps 算成 141fps
 now_ms() {
@@ -87,36 +96,28 @@ while true; do
   fi
 
   # 只取带 SurfaceView 的图层：窗口层只在 UI 变化时出帧，会把数字拉得很低
-  res=$(dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | awk -v pkg="$TARGET_PKG" '
-    /^layerName = / { inb = (index($0, pkg) > 0 && index($0, "SurfaceView") > 0); next }
-    inb && /^totalFrames = / { split($0, a, "= "); tf = a[length(a)] }
-    inb && /^displayRefreshRate = / { split($0, a, "= "); hz = a[length(a)]; sub(/[^0-9].*$/, "", hz) }
-    inb && /^averageFPS = / { split($0, a, "= "); avg = a[length(a)] }
-    inb && /^droppedFrames = / { split($0, a, "= "); dr = a[length(a)] }
-    END { if (tf != "") print tf, (hz == "" ? 0 : hz), (avg == "" ? "-" : avg), (dr == "" ? "-" : dr) }
-  ')
+  res=$(dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE")
 
-  tf=""; hz=0; avg=""; dr=""
+  # tf / hz / avg;第 4 列是 droppedFrames，目前只落在 awk 输出里不参与计算
+  tf=""; hz=0; avg=""
   if [ -n "$res" ]; then
     set -- $res
-    tf=$1; hz=$2; avg=$3; dr=$4
+    tf=$1; hz=$2; avg=$3
     [ -z "$hz" ] && hz=0
   fi
 
   if [ -n "$prev" ] && [ -n "$tf" ] && [ "$tf" -ge "$prev" ]; then
     d=$((tf - prev))
     t=$((now - prevt))
-    # 采样间隔必须在合理区间，否则 dumpsys 抖动会写出脏数据
-    if [ "$t" -ge 400 ] && [ "$t" -le 4000 ]; then
-      fps=$(awk -v d=$d -v t=$t 'BEGIN{ printf "%.0f", d * 1000 / t }')
-      if [ -n "$fps" ] && [ "$fps" -ge 5 ] && [ "$fps" -le 180 ]; then
-        note="ok"
-        # 超过刷新率只可能是采样抖动，钳到刷新率
-        if [ "$hz" -gt 0 ] 2>/dev/null && [ "$fps" -gt "$hz" ]; then fps=$hz; note="clamp"; fi
-        printf -- "%s %s\n" "$fps" "$hz" > "$TMP"
-        mv -f "$TMP" "$OUT"
-        echo "$(date +%T),$fps,$hz,$avg,$note" >> "$(csv_path)"
-      fi
+    # 合法性与钳制都在 fps_delta.awk 里，非法样本不输出
+    cal=$(awk -v d="$d" -v t="$t" -v hz="$hz" -f "$AWK_FPS")
+    if [ -n "$cal" ]; then
+      set -- $cal
+      fps=$1
+      note=$2
+      printf -- "%s %s\n" "$fps" "$hz" > "$TMP"
+      mv -f "$TMP" "$OUT"
+      echo "$(date +%T),$fps,$hz,$avg,$note" >> "$(csv_path)"
     fi
   fi
 

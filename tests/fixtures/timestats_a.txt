@@ -1,0 +1,22 @@
+SurfaceFlinger TimeStats:
+   config = 0
+   statsStart = 1234567890
+   statsEnd = 1234569000
+   totalP2PTime = 0
+layerName = com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity#9527
+packageName = com.tencent.tmgp.dfm
+totalFrames = 999999
+droppedFrames = 0
+averageFPS = 1.2
+displayRefreshRate = 120.000000Hz
+layerName = SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#9528
+packageName = com.tencent.tmgp.dfm
+totalFrames = 5148
+droppedFrames = 6
+averageFPS = 122.8
+displayRefreshRate = 120.000000Hz
+layerName = SurfaceView[com.android.systemui/Keyguard](BLAST)#9529
+packageName = com.android.systemui
+totalFrames = 30
+averageFPS = 3.1
+displayRefreshRate = 120.000000Hz

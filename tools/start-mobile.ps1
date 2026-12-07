@@ -4,11 +4,11 @@
     一键部署并启动手机端帧率浮层（手机重启后跑一次即可）。
 
 .DESCRIPTION
-    自动探测 adb 与已连接设备 -> 推送两个 shell 脚本 -> 重启采集与看护进程
-    -> 以静默模式拉起浮层 App -> 自检窗口/进程/读数。
+    自动探测 adb 与已连接设备 -> 推送两个 shell 脚本和两个 awk 解析器
+    -> 重启采集与看护进程 -> 以静默模式拉起浮层 App -> 自检窗口/进程/读数。
 
-    设备选择顺序：-Serial 指定的设备 > 唯一在线设备 > 无设备时报错。
-    不再写死 IP 或序列号；无线调试请先手动 adb connect 一次。
+    设备选择顺序：-Serial 指定的设备 > 唯一在线设备 > 报错（多台在线时必须指定）。
+    不写死 IP 或序列号；无线调试请先手动 adb connect 一次。
 
 .PARAMETER Serial
     指定设备序列号（adb devices 第一列）。多设备时必填。
@@ -33,61 +33,38 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
+. (Join-Path $PSScriptRoot 'lib\Common.ps1')
 
 $appPkg = 'com.doubao.fpsoverlay'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $fpsTxt = "/sdcard/Android/data/$appPkg/files/fps.txt"
-
-function Resolve-Adb([string]$given) {
-    if ($given) {
-        if (-not (Test-Path -LiteralPath $given)) { throw "指定的 adb 不存在: $given" }
-        return (Resolve-Path -LiteralPath $given).Path
-    }
-    $cmd = Get-Command adb.exe -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    $cands = @()
-    if ($env:ANDROID_SDK_ROOT) { $cands += (Join-Path $env:ANDROID_SDK_ROOT 'platform-tools\adb.exe') }
-    if ($env:ANDROID_HOME)     { $cands += (Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe') }
-    if ($env:LOCALAPPDATA)     { $cands += (Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe') }
-    $cands += 'C:\Android\Sdk\platform-tools\adb.exe'
-    foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath $c)) { return $c } }
-    throw "找不到 adb，请安装 platform-tools 或用 -Adb 指定路径。"
-}
-
-function Get-Device([string]$adbPath, [string]$want) {
-    $lines = & $adbPath devices 2>$null | Select-Object -Skip 1 |
-             Where-Object { $_ -match '\tdevice$' } | ForEach-Object { ($_ -split "`t")[0] }
-    $online = @($lines)
-    if ($want) {
-        if ($online -contains $want) { return $want }
-        throw "设备 $want 不在线。当前在线: $($online -join ', ')"
-    }
-    if ($online.Count -eq 1) { return $online[0] }
-    if ($online.Count -eq 0) { throw "没有在线设备。请开 USB 调试，或用 adb connect <ip:port> 连一次无线调试。" }
-    throw "有多台设备在线（$($online -join ', ')），请用 -Serial 指定。"
-}
+$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats.awk', 'fps_delta.awk')
 
 Write-Host '1) 查找 adb 与设备...'
-$adb = Resolve-Adb $Adb
-$dev = Get-Device $adb $Serial
+$adb = Resolve-AdbPath -Given $Adb
+$devices = Get-AdbDeviceList -AdbPath $adb
+$dev = Select-AdbDevice -Devices $devices -Serial $Serial
 Write-Host "   adb : $adb"
 Write-Host "   设备: $dev" -ForegroundColor Green
 
-Write-Host '2) 部署脚本...'
-# 把目标包名写进推送副本，设备端脚本保持通用
+Write-Host '2) 部署脚本与解析器...'
+# 目标包名写进推送副本，设备端脚本保持通用
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ('fpsd-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-foreach ($name in @('fpsd.sh', 'fpsd_guard.sh')) {
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+foreach ($name in $remoteFiles) {
     $src = Join-Path $repoRoot "scripts\$name"
     $text = Get-Content -LiteralPath $src -Raw -Encoding UTF8
-    $text = $text -replace '(?m)^TARGET_PKG=.*$', "TARGET_PKG=$Package"
+    if ($name -eq 'fpsd.sh') {
+        $text = $text -replace '(?m)^TARGET_PKG=.*$', "TARGET_PKG=$Package"
+    }
+    # 设备端按 LF 解析，Windows 的 CRLF 会让 #!/system/bin/sh 带 \r
     $dst = Join-Path $tmpDir $name
-    [System.IO.File]::WriteAllText($dst, ($text -replace "`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($dst, ($text -replace "`r`n", "`n"), $utf8NoBom)
+    & $adb -s $dev push $dst "/data/local/tmp/$name" | Out-Null
 }
-& $adb -s $dev push (Join-Path $tmpDir 'fpsd.sh') /data/local/tmp/fpsd.sh | Out-Null
-& $adb -s $dev push (Join-Path $tmpDir 'fpsd_guard.sh') /data/local/tmp/fpsd_guard.sh | Out-Null
 Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
-& $adb -s $dev shell 'chmod 755 /data/local/tmp/fpsd.sh /data/local/tmp/fpsd_guard.sh' | Out-Null
+& $adb -s $dev shell "chmod 644 /data/local/tmp/timestats.awk /data/local/tmp/fps_delta.awk; chmod 755 /data/local/tmp/fpsd.sh /data/local/tmp/fpsd_guard.sh" | Out-Null
 
 Write-Host '3) 重启采集与看护（先清旧进程）...'
 & $adb -s $dev shell "pkill -f 'sh /data/local/tmp/fpsd.sh'; pkill -f 'sh /data/local/tmp/fpsd_guard.sh'; sleep 1" | Out-Null
@@ -98,13 +75,15 @@ Write-Host '4) 拉起浮层...'
 Start-Sleep -Seconds 3
 
 Write-Host '5) 自检...'
-# USB 侧偶发掉线，自检前重新确认一次设备，失败则重试
+# USB 侧偶发掉线，自检前重新确认设备，失败则重试
 function Invoke-Shell([string]$cmd) {
     for ($i = 0; $i -lt 3; $i++) {
         $r = & $adb -s $script:dev shell $cmd 2>$null
         if ($LASTEXITCODE -eq 0) { return ($r | Out-String).Trim() }
         Start-Sleep -Milliseconds 800
-        try { $script:dev = Get-Device $adb $Serial } catch { }
+        try {
+            $script:dev = Select-AdbDevice -Devices (Get-AdbDeviceList -AdbPath $adb) -Serial $Serial
+        } catch { }
     }
     return ''
 }

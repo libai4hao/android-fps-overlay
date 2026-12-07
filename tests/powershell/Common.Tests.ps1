@@ -1,0 +1,209 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    tools/lib/Common.ps1 的单元测试（Pester 5 / 6 通用）。
+.DESCRIPTION
+    不在真机上跑：设备列表、CSV 行、目录结构全部用字符串与临时目录构造。
+    运行：pwsh -File tests/run-tests.ps1 -Only Pester
+#>
+
+BeforeAll {
+    $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+    . (Join-Path $root 'tools\lib\Common.ps1')
+    $script:IsWin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
+}
+
+Describe 'ConvertFrom-AdbDevices' {
+    It '解析在线 / 离线 / 未授权设备，跳过表头与守护进程日志' {
+        $lines = @(
+            '* daemon not running; starting now at tcp:5037',
+            '* daemon started successfully',
+            'List of devices attached',
+            "ABC123`tdevice",
+            "192.168.1.10:5555`tdevice",
+            "OFFLINE1`toffline",
+            "UNAUTH1`tunauthorized",
+            ''
+        )
+        $d = ConvertFrom-AdbDevices -Lines $lines
+        $d.Count | Should -Be 4
+        ($d | Where-Object Serial -EQ 'ABC123').State | Should -Be 'device'
+        ($d | Where-Object Serial -EQ 'OFFLINE1').State | Should -Be 'offline'
+        ($d | Where-Object Serial -EQ 'UNAUTH1').State | Should -Be 'unauthorized'
+    }
+
+    It '忽略无法识别的行' {
+        $d = ConvertFrom-AdbDevices -Lines @('random noise', 'adb server version mismatch')
+        $d.Count | Should -Be 0
+    }
+}
+
+Describe 'Select-AdbDevice' {
+    BeforeAll {
+        $script:one = @([pscustomobject]@{ Serial = 'A1'; State = 'device' })
+        $script:two = @(
+            [pscustomobject]@{ Serial = 'A1'; State = 'device' },
+            [pscustomobject]@{ Serial = 'B2'; State = 'device' }
+        )
+        $script:mixed = @(
+            [pscustomobject]@{ Serial = 'A1'; State = 'device' },
+            [pscustomobject]@{ Serial = 'C3'; State = 'offline' }
+        )
+    }
+
+    It '唯一在线设备直接返回' {
+        Select-AdbDevice -Devices $script:one | Should -Be 'A1'
+    }
+
+    It '指定序列号时返回该设备' {
+        Select-AdbDevice -Devices $script:two -Serial 'B2' | Should -Be 'B2'
+    }
+
+    It '指定了离线设备时报错' {
+        { Select-AdbDevice -Devices $script:mixed -Serial 'C3' } | Should -Throw '*不在线*'
+    }
+
+    It '没有在线设备时报错' {
+        { Select-AdbDevice -Devices @() } | Should -Throw '*没有在线设备*'
+    }
+
+    It '多台在线且未指定时报错，避免误操作' {
+        { Select-AdbDevice -Devices $script:two } | Should -Throw '*多台设备*'
+    }
+}
+
+Describe 'ConvertFrom-FpsCsvLines' {
+    It '跳过表头、exit_game 与非法行' {
+        $lines = @(
+            'time,fps,hz,sf_avg,note',
+            '21:03:44,118,120,122.8,ok',
+            '21:03:45,119,120,122.5,ok',
+            '21:03:46,,,,exit_game',
+            '21:03:47,--,0,-,-',
+            'truncated,123'
+        )
+        $r = ConvertFrom-FpsCsvLines -Lines $lines
+        $r.Count | Should -Be 2
+        $r[0].Fps | Should -Be 118
+        $r[0].Hz | Should -Be '120'
+        $r[1].Note | Should -Be 'ok'
+    }
+}
+
+Describe 'Get-FpsSummary' {
+    BeforeAll {
+        $script:rows = ConvertFrom-FpsCsvLines -Lines @(
+            'time,fps,hz,sf_avg,note',
+            '21:00:01,120,120,121.0,ok',
+            '21:00:02,118,120,120.5,ok',
+            '21:00:03,30,60,29.6,ok',
+            '21:00:04,0,0,-,-'
+        )
+    }
+
+    It '统计均值 / 极值 / 占比，0 值样本被排除' {
+        $s = Get-FpsSummary -Rows $script:rows
+        $s.Count | Should -Be 3
+        $s.Average | Should -Be 89.3
+        $s.Min | Should -Be 30
+        $s.Max | Should -Be 120
+        $s.PctHigh | Should -Be 66.7
+        $s.PctLow | Should -Be 33.3
+    }
+
+    It '空输入返回零值而不是除零' {
+        $s = Get-FpsSummary -Rows @()
+        $s.Count | Should -Be 0
+        $s.Average | Should -Be 0
+        $s.LowRows.Count | Should -Be 0
+    }
+
+    It 'Top 限制低帧样本条数' {
+        $many = ConvertFrom-FpsCsvLines -Lines @(
+            'time,fps,hz,sf_avg,note',
+            '1,10,120,10,ok', '2,20,120,20,ok', '3,30,120,30,ok'
+        )
+        $s = Get-FpsSummary -Rows $many -Top 2
+        $s.LowRows.Count | Should -Be 2
+    }
+}
+
+Describe 'Find-AndroidTool' {
+    It '按平台补全扩展名后能找到工具' {
+        $dir = Join-Path $TestDrive 'bt'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $name = if ($script:IsWin) { 'aapt2.exe' } else { 'aapt2' }
+        Set-Content -LiteralPath (Join-Path $dir $name) -Value 'stub'
+        Find-AndroidTool -Dir $dir -Name 'aapt2' | Should -Not -BeNullOrEmpty
+    }
+
+    It '找不到时返回空' {
+        $dir = Join-Path $TestDrive 'empty'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Find-AndroidTool -Dir $dir -Name 'd8' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Get-BuildToolsDir' {
+    BeforeAll {
+        $script:sdk = Join-Path $TestDrive 'sdk'
+        foreach ($v in @('30.0.3', '33.0.2', '34.0.0')) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $script:sdk "build-tools\$v") | Out-Null
+        }
+    }
+
+    It '默认取最高版本' {
+        (Get-BuildToolsDir -SdkRoot $script:sdk) | Split-Path -Leaf | Should -Be '34.0.0'
+    }
+
+    It '指定版本时返回该目录' {
+        (Get-BuildToolsDir -SdkRoot $script:sdk -Version '33.0.2') | Split-Path -Leaf | Should -Be '33.0.2'
+    }
+
+    It '版本不存在时报错' {
+        { Get-BuildToolsDir -SdkRoot $script:sdk -Version '99.0.0' } | Should -Throw '*不存在*'
+    }
+}
+
+Describe 'Get-AndroidJarPath' {
+    BeforeAll {
+        $script:sdk2 = Join-Path $TestDrive 'sdk2'
+        foreach ($api in @(33, 34)) {
+            $p = Join-Path $script:sdk2 "platforms\android-$api"
+            New-Item -ItemType Directory -Force -Path $p | Out-Null
+            Set-Content -LiteralPath (Join-Path $p 'android.jar') -Value ''
+        }
+    }
+
+    It '优先 android-34' {
+        (Get-AndroidJarPath -SdkRoot $script:sdk2 -PreferApi 34) | Should -Match 'android-34'
+    }
+
+    It '偏好版本缺失时回退到已安装的最高版本' {
+        (Get-AndroidJarPath -SdkRoot $script:sdk2 -PreferApi 31) | Should -Match 'android-34'
+    }
+}
+
+Describe 'SDK / JDK 参数校验' {
+    It 'SDK 目录不存在时报错' {
+        { Get-AndroidSdkRoot -Given (Join-Path $TestDrive 'nope') } | Should -Throw '*不存在*'
+    }
+
+    It '目录里没有 build-tools 时判为非 SDK' {
+        $d = Join-Path $TestDrive 'notsdk'
+        New-Item -ItemType Directory -Force -Path $d | Out-Null
+        { Get-AndroidSdkRoot -Given $d } | Should -Throw '*build-tools*'
+    }
+
+    It 'JDK 目录缺少 javac 时报错' {
+        $d = Join-Path $TestDrive 'notjdk'
+        New-Item -ItemType Directory -Force -Path (Join-Path $d 'bin') | Out-Null
+        { Get-JdkRoot -Given $d } | Should -Throw '*javac*'
+    }
+}
+
+Describe 'Resolve-AdbPath' {
+    It '指定了不存在的路径时报错' {
+        { Resolve-AdbPath -Given (Join-Path $TestDrive 'no-adb') } | Should -Throw '*不存在*'
+    }
+}

@@ -10,11 +10,12 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
 
 ## 浮层显示 `--`
 
-表示数据文件里没有可用帧率，两小时内九成是下面三种：
+表示数据文件里没有可用帧率，九成是下面几种情况：
 
 | 检查 | 命令 | 判断 |
 | --- | --- | --- |
 | 采集进程在不在 | `adb shell "ps -A \| grep fpsd"` | 没有就是没启动，重跑 `start-mobile.cmd` |
+| 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（4 个文件都要在） |
 | 游戏是不是前台 | `adb shell "dumpsys activity activities \| grep -m1 topResumedActivity"` | 不是前台时脚本故意写 `--` |
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
 

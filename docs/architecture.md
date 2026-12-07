@@ -35,6 +35,8 @@ fps = (totalFrames_now - totalFrames_prev) / (t_now - t_prev)
 - 采样间隔 `dt` 必须落在 400ms–4000ms，否则丢弃（dumpsys 卡顿时不写脏数据）
 - 结果必须在 5–180fps，且不超过刷新率（超过说明是采样抖动，直接钳到刷新率）
 
+解析与算速率拆成了两个 awk 文件（`scripts/timestats.awk`、`scripts/fps_delta.awk`），`fpsd.sh` 只负责调度与落盘。拆开的原因不只是好读：这两个文件可以用真实快照在电脑上直接跑单测，不需要手机（见 [testing.md](testing.md)）。
+
 ## 3. 图层匹配
 
 一个游戏的窗口通常有两层：

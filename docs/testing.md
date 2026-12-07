@@ -1,0 +1,74 @@
+# 测试
+
+原则：**能在没有手机的情况下验证的，全部做成单测**。真机只保留"部署一次、看一眼数字"这一层，避免把核心逻辑的回归都押在一台设备上。
+
+## 分层
+
+| 层 | 位置 | 依赖 | 覆盖内容 |
+| --- | --- | --- | --- |
+| awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配、帧差、过滤与钳制、脚本语法与换行 |
+| Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测 |
+| 真机冒烟 | `tools/start-mobile.ps1` 的第 5 步 | 一台手机 | 按下限：进程在、窗口在、读数非空 |
+
+## 两个解析器的契约
+
+`scripts/timestats.awk` 吃一次 `dumpsys SurfaceFlinger --timestats -dump` 的快照，吐一行：
+
+```
+<totalFrames> <displayRefreshRate> <averageFPS> <droppedFrames>
+```
+
+`scripts/fps_delta.awk` 吃 `d = 帧差`、`t = 毫秒`、`hz = 刷新率`，吐 `<fps> <note>`，或者**什么都不吐**（表示这条样本该丢弃）。丢弃规则：
+
+- `t` 不在 400–4000ms
+- 算出的 fps 不在 5–180
+- fps 超过 `hz` 时钳到 `hz`，`note` 标成 `clamp`
+
+这两条契约是测试的锚点：只要输出格式不变，内部实现怎么改都不会惊到调用方（`fpsd.sh` 用 `set -- $res` 取值）。
+
+## 覆盖的用例
+
+shell 侧（22 条，全部不需要网络）：
+
+- 正常快照取到正确字段；包名不匹配、空输入时无输出
+- **只取 SurfaceView 层**：fixture 里故意放了一个 `totalFrames = 999999` 的窗口层，取错就会立刻失败
+- 两份快照相减 = 118 帧差，端到端读数为 `118 ok`
+- 钳制（130 → 120 `clamp`）、刷新率未知时不钳制
+- 区间过滤：`t=100`、`t=5000`、`d=2`、`d=190` 均无输出；`t=400` 边界保留
+- 四舍五入（117.5 → 118、118.75 → 119）
+- `sh -n` 语法检查；四个设备端文件不得含 CRLF
+
+Pester 侧（22 条）：
+
+- `adb devices` 输出解析：表头、守护进程日志、`offline` / `unauthorized` 都要正确处理
+- 设备选择：唯一在线、指定序列号、指定了离线设备、无设备、多台在线（后三种必须报错）
+- CSV 解析：跳过表头、`exit_game` 行、`--` 行、截断行
+- 统计：均值/极值/占比正确，0 值样本被排除，空输入不除零，`Top` 生效
+- 路径探测：build-tools 取最高版本、android.jar 优先 34 且能回退、非 SDK 目录与缺 javac 的 JDK 必须报错
+
+## 本地运行
+
+```powershell
+pwsh -File tests\run-tests.ps1               # 两组
+pwsh -File tests\run-tests.ps1 -Only Shell   # 只 awk/sh
+pwsh -File tests\run-tests.ps1 -Only Pester  # 只 Pester
+```
+
+- Windows 上 `-Only Shell` 会自动找 Git Bash（`system32\bash.exe` 是 WSL 启动器，被排除）
+- 没有 Pester 时该组标记为"未执行"并返回非零，不会假装通过
+
+## CI
+
+`.github/workflows/ci.yml` 三个 job 并行：
+
+1. `shell`：`shellcheck -s sh` 两个设备端脚本 + `bash tests/shell/run.sh`
+2. `pester`：安装 Pester 后跑 `tests/run-tests.ps1 -Only Pester`
+3. `apk`：JDK 17 + runner 自带 Android SDK，跑 `tools/build-apk.ps1`，再断言包内有 `classes.dex`、签名可验、`aapt2 dump badging` 正常，产物上传为 artifact
+
+`release.yml` 在 `v*` 标签上复用同一构建，额外做两件事：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1），以及生成 `app.apk.sha256` 一并上传。
+
+## 加用例
+
+- 解析类 bug：把出错的那段 `-dump` 输出存成 `tests/fixtures/xxx.txt`，在 `run.sh` 里加一条 `eq`
+- 逻辑类 bug：先在 `Common.ps1` 里找到对应纯函数，在 `Common.Tests.ps1` 补 `It`
+- 不要在测试里连真机：需要设备状态的场景，一律构造字符串输入

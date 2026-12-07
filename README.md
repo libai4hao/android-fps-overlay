@@ -1,5 +1,9 @@
 # 安卓实时帧率浮层（免 root）
 
+[![CI](https://github.com/libai4hao/android-fps-overlay/actions/workflows/ci.yml/badge.svg)](https://github.com/libai4hao/android-fps-overlay/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/libai4hao/android-fps-overlay)](https://github.com/libai4hao/android-fps-overlay/releases)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 在安卓手机上用一个几乎不挡视线的小数字，实时显示当前游戏的**实际出帧率**。
 数据来自 `SurfaceFlinger --timestats`，不需要 root、不注入游戏进程、不需要抓包或录屏。
 
@@ -83,15 +87,35 @@
 app/            Android 悬浮窗工程（无第三方依赖，纯 framework API）
   AndroidManifest.xml
   src/com/doubao/fpsoverlay/
-scripts/        手机上常驻的两个 shell 脚本
+scripts/        推到手机 /data/local/tmp 后常驻
   fpsd.sh         采集：读 timestats → 写共享文件 + CSV
-  fpsd_guard.sh   看护：进程不在就拉起
-tools/          电脑侧 PowerShell（自动探测 adb / 设备）
+  fpsd_guard.sh   看护：进程不在 / 数据卡死就重启
+  timestats.awk   解析一次 timestats 快照，取出目标图层计数
+  fps_delta.awk   由帧差与耗时算速率，做区间过滤与钳制
+tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
+  lib/Common.ps1  纯函数：设备解析、日志统计、SDK/JDK 定位
   build-apk.ps1   一条命令构建签名 APK
   start-mobile.ps1 / .cmd
   export-logs.ps1 / .cmd
-docs/           原理、构建、排错、数据格式
+tests/          单测（不需要真机）
+  shell/run.sh            awk/sh：解析、钳制、丢弃、换行
+  powershell/*.Tests.ps1  Pester：设备选择、日志汇总、路径探测
+  run-tests.ps1           本地一次跑完两组
+docs/           原理、构建、排错、数据格式、测试
+.github/        CI（shellcheck + Pester + APK 构建）与标签发布流水线
 ```
+
+## 开发与测试
+
+```powershell
+pwsh -File tests\run-tests.ps1              # 两组都跑
+pwsh -File tests\run-tests.ps1 -Only Pester # 只跑 PowerShell 侧
+bash tests/shell/run.sh                     # 只跑 awk/sh 侧（Git Bash 亦可）
+```
+
+测试不依赖手机：`tests/fixtures/` 里放了两份真实的 `timestats -dump` 快照，用来验证图层匹配（不会误取窗口层）、帧差计算、越界丢弃与刷新率钳制。详情见 [docs/testing.md](docs/testing.md)。
+
+CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 会构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases。
 
 ## 隐私
 

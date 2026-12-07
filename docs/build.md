@@ -37,6 +37,12 @@ pwsh -File tools\build-apk.ps1
 adb install -r build\app.apk
 ```
 
+## 跨平台
+
+同一份脚本在 Windows / Linux / macOS 上都能跑：工具名按平台补全（Windows 是 `aapt2.exe`、`d8.bat`、`apksigner.bat`，其他平台无扩展名），`java` 通过临时前置 `$JAVA_HOME/bin` 注入，dex 注入用 .NET 的 `ZipArchive`，不依赖任何 Windows 专有组件。
+
+CI 的 `apk` job 就跑在 ubuntu 上，等于每次提交都在验证这条链路没退化——本地只在 Windows 上验过也不至于漏掉平台问题。
+
 ## 构建步骤在做什么
 
 ```
