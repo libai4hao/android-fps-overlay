@@ -8,7 +8,6 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.util.TypedValue;
@@ -64,15 +63,11 @@ public class OverlayService extends Service {
 
     private Notification buildNotification() {
         String ch = "fps";
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel c = new NotificationChannel(ch, "帧率浮层", NotificationManager.IMPORTANCE_MIN);
-            c.setShowBadge(false);
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null) nm.createNotificationChannel(c);
-        }
-        Notification.Builder b = (Build.VERSION.SDK_INT >= 26)
-                ? new Notification.Builder(this, ch)
-                : new Notification.Builder(this);
+        NotificationChannel c = new NotificationChannel(ch, "帧率浮层", NotificationManager.IMPORTANCE_MIN);
+        c.setShowBadge(false);
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null) nm.createNotificationChannel(c);
+        Notification.Builder b = new Notification.Builder(this, ch);
         b.setContentTitle("帧率浮层").setContentText("正在显示").setSmallIcon(android.R.drawable.ic_menu_info_details);
         return b.build();
     }
@@ -103,9 +98,7 @@ public class OverlayService extends Service {
         tvFps.setGravity(Gravity.CENTER);
         box.addView(tvFps);
 
-        int type = Build.VERSION.SDK_INT >= 26
-                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_PHONE;
+        int type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
         lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -167,9 +160,9 @@ public class OverlayService extends Service {
         return d;
     }
 
-    private String read(String name, String def) {
-        File f = new File(dir(), name);
-        if (!f.exists()) return def;
+    /** 读文件首行；读不到返回 null。 */
+    private String readFirstLine(File f) {
+        if (!f.exists()) return null;
         BufferedReader r = null;
         try {
             r = new BufferedReader(new FileReader(f));
@@ -179,22 +172,17 @@ public class OverlayService extends Service {
         } finally {
             try { if (r != null) r.close(); } catch (Throwable ignored) { }
         }
-        return def;
+        return null;
+    }
+
+    private String read(String name, String def) {
+        String s = readFirstLine(new File(dir(), name));
+        return s != null ? s : def;
     }
 
     private void refresh() {
         File f = new File(dir(), "fps.txt");
-        String line = null;
-        if (f.exists()) {
-            BufferedReader r = null;
-            try {
-                r = new BufferedReader(new FileReader(f));
-                line = r.readLine();
-            } catch (Throwable ignored) {
-            } finally {
-                try { if (r != null) r.close(); } catch (Throwable ignored) { }
-            }
-        }
+        String line = readFirstLine(f);
         if (line == null) { showIdle(); return; }
         String[] p = line.trim().split("\\s+");
         if (p.length < 1 || p[0].equals("--")) { showIdle(); return; }
