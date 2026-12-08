@@ -13,6 +13,7 @@
 
 - **免 root**：借助 `adb shell` 的读权限采集，全部在用户态完成
 - **极简显示**：11sp 数字 + 半透明底，默认贴左上角，可切换 6 个位置
+- **一眼读懂**：数字颜色随帧率分档——≥110 绿、80–109 黄、<80 红
 - **不干扰操作**：窗口带 `FLAG_NOT_TOUCHABLE`，绝不拦截触摸；`FLAG_NOT_FOCUSABLE` 不抢焦点
 - **可核对**：每秒写一行 CSV（出帧率 / 刷新率 / SurfaceFlinger 自报均值），能复盘整局
 - **自愈**：guard 脚本每 20 秒巡检，采集进程或浮层被杀后自动拉起
@@ -46,7 +47,7 @@
 前置条件：Android 8.0+、电脑装好 `adb`、手机打开 USB 或无线调试。
 
 1. **构建 APK**（或使用 Releases 里的成品）：见 [docs/build.md](docs/build.md)
-2. **安装**：`adb install -r app.apk`
+2. **安装**：`adb install -r app.apk`（Releases 的包用固定的发布签名，后续版本可直接覆盖安装；从 v1.2 及更早升级需先卸载一次，见 [docs/build.md](docs/build.md)）
 3. **给悬浮窗权限**：设置 → 应用 → 特殊应用权限 → 悬浮窗 → 找到「帧率浮层」并打开
    （这一步多数 ROM 无法用 adb 授予，必须手动点一次）
 4. **一键部署**：双击 `tools/start-mobile.cmd`
@@ -117,7 +118,7 @@ bash tests/shell/run.sh                     # 只跑 awk/sh 侧（Git Bash 亦�
 
 测试不依赖手机：`tests/fixtures/` 里放了两份真实的 `timestats -dump` 快照，用来验证图层匹配（不会误取窗口层）、帧差计算、越界丢弃与刷新率钳制。详情见 [docs/testing.md](docs/testing.md)。
 
-CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 会构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases。
+CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 用 secret 里的固定 keystore 构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases（缺 keystore secret 会直接失败，不会发出调试签名的包）。发布签名的配置见 [docs/build.md](docs/build.md#发布签名)。
 
 ## 隐私
 

@@ -266,3 +266,58 @@ Describe 'Get-SmokeCheckState' {
         $s.Passed | Should -BeFalse
     }
 }
+
+Describe 'Resolve-SigningConfig' {
+    BeforeAll {
+        $script:dbg = Join-Path ([System.IO.Path]::GetTempPath()) 'debug.jks'
+    }
+
+    It '没给 keystore 时返回调试签名配置' {
+        $s = Resolve-SigningConfig -DebugKeystorePath $script:dbg
+        $s.Mode | Should -Be 'debug'
+        $s.Alias | Should -Be 'fps'
+        $s.Keystore | Should -Be $script:dbg
+        $s.StorePass | Should -Be 'android'
+        $s.KeyPass | Should -Be 'android'
+    }
+
+    It '调试口令可由 -DebugPass 覆盖' {
+        (Resolve-SigningConfig -DebugKeystorePath $script:dbg -DebugPass 'other').StorePass | Should -Be 'other'
+    }
+
+    It '-Release 缺 -KeystorePath 直接报错（不允许退回调试签名）' {
+        { Resolve-SigningConfig -Release -DebugKeystorePath $script:dbg } |
+            Should -Throw '*Release*KeystorePath*'
+    }
+
+    It '给了 keystore 路径但缺口令时报错' {
+        $ks = Join-Path $TestDrive 'r.jks'
+        Set-Content -LiteralPath $ks -Value 'x' -NoNewline
+        { Resolve-SigningConfig -KeystorePath $ks } | Should -Throw '*KeystorePass*'
+    }
+
+    It 'keystore 不存在时报错并带上路径' {
+        { Resolve-SigningConfig -KeystorePath (Join-Path $TestDrive 'nope.jks') -KeystorePass 'p' } |
+            Should -Throw '*keystore 不存在*'
+    }
+
+    It '完整发布参数返回 release 配置，keypass 默认跟随 storepass' {
+        $ks = Join-Path $TestDrive 'rel.jks'
+        Set-Content -LiteralPath $ks -Value 'x' -NoNewline
+        $s = Resolve-SigningConfig -Release -KeystorePath $ks -KeystorePass 'sp'
+        $s.Mode | Should -Be 'release'
+        $s.Alias | Should -Be 'fps'
+        $s.StorePass | Should -Be 'sp'
+        $s.KeyPass | Should -Be 'sp'
+        $s.Keystore | Should -Be ([System.IO.Path]::GetFullPath($ks))
+    }
+
+    It '单独给 -KeyPass 时优先使用它' {
+        $ks = Join-Path $TestDrive 'rel2.jks'
+        Set-Content -LiteralPath $ks -Value 'x' -NoNewline
+        $s = Resolve-SigningConfig -KeystorePath $ks -KeystorePass 'sp' -KeyPass 'kp' -KeyAlias 'game'
+        $s.Mode | Should -Be 'release'
+        $s.Alias | Should -Be 'game'
+        $s.KeyPass | Should -Be 'kp'
+    }
+}

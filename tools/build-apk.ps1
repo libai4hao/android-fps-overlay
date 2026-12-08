@@ -22,12 +22,28 @@
 
 .PARAMETER KeystorePass
     调试签名口令，默认 android。仅用于本机安装调试，不要用于发布。
+    给了 -KeystorePath 时，这个参数表示发布 keystore 的 storepass。
+
+.PARAMETER Release
+    发布构建：必须同时给 -KeystorePath，缺了直接报错，避免发布包退回调试签名。
+
+.PARAMETER KeystorePath
+    发布 keystore（.jks）路径。给了就按发布签名处理，不必再加 -Release。
+
+.PARAMETER KeyAlias
+    发布 keystore 里的别名，默认 fps。
+
+.PARAMETER KeyPass
+    发布 keystore 的 keypass。不填则与 -KeystorePass 相同（keytool 默认行为）。
 
 .EXAMPLE
     pwsh -File tools\build-apk.ps1
 
 .EXAMPLE
     pwsh -File tools/build-apk.ps1 -BuildTools 34.0.0 -OutDir /tmp/out
+
+.EXAMPLE
+    pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\fps-overlay.jks -KeystorePass ***
 #>
 [CmdletBinding()]
 param(
@@ -35,7 +51,11 @@ param(
     [string]$Jdk,
     [string]$BuildTools,
     [string]$OutDir,
-    [string]$KeystorePass = 'android'
+    [string]$KeystorePass,
+    [switch]$Release,
+    [string]$KeystorePath,
+    [string]$KeyAlias = 'fps',
+    [string]$KeyPass
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,6 +67,13 @@ if (-not $OutDir) { $OutDir = Join-Path $repoRoot 'build' }
 $OutDir   = [System.IO.Path]::GetFullPath($OutDir)
 
 function Write-Step([string]$msg) { Write-Host "[build] $msg" -ForegroundColor Cyan }
+
+# 先定签名：-Release 缺 keystore 这类配置错误要立刻报，不要等工具链探测完
+$keystore = Join-Path $OutDir 'debug.jks'
+$debugPass = 'android'
+if ($KeystorePass) { $debugPass = $KeystorePass }
+$sign = Resolve-SigningConfig -Release:$Release -KeystorePath $KeystorePath -KeystorePass $KeystorePass `
+    -KeyPass $KeyPass -KeyAlias $KeyAlias -DebugKeystorePath $keystore -DebugPass $debugPass
 
 $sdk        = Get-AndroidSdkRoot -Given $AndroidSdk
 $jdkDir     = Get-JdkRoot -Given $Jdk
@@ -84,8 +111,9 @@ $dexDir     = Join-Path $OutDir 'dex'
 $unsigned   = Join-Path $OutDir 'unsigned.apk'
 $aligned    = Join-Path $OutDir 'aligned.apk'
 $finalApk   = Join-Path $OutDir 'app.apk'
-$keystore   = Join-Path $OutDir 'debug.jks'
 $manifest   = Join-Path $appDir 'AndroidManifest.xml'
+
+Write-Step "签名模式 : $($sign.Mode) ($($sign.Keystore))"
 
 foreach ($p in @($classesDir, $dexDir)) {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
@@ -134,24 +162,29 @@ Write-Step 'zipalign 对齐'
 & $zipalign -f -p 4 $unsigned $aligned
 if ($LASTEXITCODE -ne 0) { throw "zipalign 失败（退出码 $LASTEXITCODE）" }
 
-# 6. 签名（首次生成调试 keystore）
-if (-not (Test-Path -LiteralPath $keystore)) {
-    Write-Step '生成调试 keystore（build/debug.jks，口令来自 -KeystorePass）'
-    & $keytool -genkeypair -keystore $keystore -storepass $KeystorePass -keypass $KeystorePass `
-        -alias fps -keyalg RSA -keysize 2048 -validity 10000 `
+# 6. 签名（调试模式下首次生成 keystore；发布模式用给定的固定 keystore）
+if ($sign.Mode -eq 'debug' -and -not (Test-Path -LiteralPath $sign.Keystore)) {
+    Write-Step "生成调试 keystore（$($sign.Keystore)，口令来自 -KeystorePass）"
+    & $keytool -genkeypair -keystore $sign.Keystore -storepass $sign.StorePass -keypass $sign.KeyPass `
+        -alias $sign.Alias -keyalg RSA -keysize 2048 -validity 10000 `
         -dname 'CN=FPS Overlay Debug, O=Debug, C=CN'
     if ($LASTEXITCODE -ne 0) { throw 'keytool 生成 keystore 失败' }
 }
 
-Write-Step 'apksigner 签名'
-& $apksigner sign --ks $keystore --ks-key-alias fps `
-    --ks-pass "pass:$KeystorePass" --key-pass "pass:$KeystorePass" `
+Write-Step "apksigner 签名（$($sign.Mode)）"
+& $apksigner sign --ks $sign.Keystore --ks-key-alias $sign.Alias `
+    --ks-pass "pass:$($sign.StorePass)" --key-pass "pass:$($sign.KeyPass)" `
     --out $finalApk $aligned
 if ($LASTEXITCODE -ne 0) { throw "apksigner 签名失败（退出码 $LASTEXITCODE）" }
 
 Write-Step '校验签名'
-& $apksigner verify --print-certs $finalApk
+$certOut = (& $apksigner verify --print-certs $finalApk 2>&1 | Out-String)
 if ($LASTEXITCODE -ne 0) { throw '签名校验未通过' }
+$certOut.Trim() -split "`r?`n" | Where-Object { $_ -match 'SHA-256|DN:' } | ForEach-Object { Write-Host "  $($_.Trim())" }
+
+if ($sign.Mode -eq 'debug') {
+    Write-Host '  [注意] 这是调试签名，只能本机自用；发布请加 -Release -KeystorePath <jks>。' -ForegroundColor Yellow
+}
 
 $sizeKb = [math]::Round((Get-Item -LiteralPath $finalApk).Length / 1KB, 1)
 Write-Host ''

@@ -25,9 +25,39 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: 构建
+      # 发布包必须用固定 keystore 签名，否则每次构建签名都不同，老用户覆盖安装会被
+      # INSTALL_FAILED_UPDATE_INCOMPATIBLE 拒掉。四个 secret 的配置方式见 docs/build.md。
+      - name: 还原发布签名
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KS_B64:-}" ]; then
+            echo "::error::缺少 secret ANDROID_KEYSTORE_BASE64（见 docs/build.md 的「发布签名」一节）"
+            exit 1
+          fi
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "keystore 已还原：$(wc -c < "$RUNNER_TEMP/release.jks") 字节"
+
+      - name: 构建（固定签名）
         shell: pwsh
-        run: pwsh -NoProfile -File tools/build-apk.ps1
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if (-not $env:KS_PASS) { throw '缺少 secret ANDROID_KEYSTORE_PASS' }
+          $alias = 'fps'
+          if ($env:KEY_ALIAS) { $alias = $env:KEY_ALIAS }
+          $p = @{
+              Release      = $true
+              KeystorePath = Join-Path $env:RUNNER_TEMP 'release.jks'
+              KeystorePass = $env:KS_PASS
+              KeyAlias     = $alias
+          }
+          if ($env:KEY_PASS) { $p.KeyPass = $env:KEY_PASS }
+          ./tools/build-apk.ps1 @p
 
       - name: 校验版本号与标签一致
         shell: bash

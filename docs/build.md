@@ -1,4 +1,4 @@
-# 构建 APK
+﻿# 构建 APK
 
 项目不用 Gradle，也不用 Android Studio 工程——只有 3 个 Java 文件、一个清单，直接用 SDK 里的命令行工具链打包装包，产物约 10 KB。
 
@@ -27,15 +27,49 @@ pwsh -File tools\build-apk.ps1
 | `-Jdk` | 手动指定 JDK 目录 |
 | `-BuildTools` | 指定 build-tools 版本，例如 `34.0.0` |
 | `-OutDir` | 产物目录，默认 `build/` |
-| `-KeystorePass` | 调试签名口令，默认 `android` |
+| `-KeystorePass` | 调试签名口令，默认 `android`；给了 `-KeystorePath` 时它是发布 keystore 的 storepass |
+| `-Release` | 发布构建，必须同时给 `-KeystorePath` |
+| `-KeystorePath` | 发布 keystore 路径，给了就按发布签名处理（不必再加 `-Release`） |
+| `-KeyAlias` / `-KeyPass` | 发布 keystore 的别名与 keypass，默认 `fps` / 与 storepass 相同 |
 
-产物：`build/app.apk`。首次运行会在 `build/debug.jks` 生成调试签名（已 gitignore，不要提交，也不要拿去发布）。
+产物：`build/app.apk`。首次运行会在 `build/debug.jks` 生成调试签名（已 gitignore，不要提交，也不要拿去发布）。构建结束会打印证书 DN 与 SHA-256 指纹，便于比对两次构建是不是同一把钥匙。
 
 安装：
 
 ```powershell
 adb install -r build\app.apk
 ```
+
+## 发布签名
+
+调试 keystore 只适合本机自用。它的口令是公开的、且在 CI 上每次运行都会重新生成，所以拿它发版的话，用户每升级一次都会被 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 挡住，只能卸载重装（等于清掉 `pos.txt` 和浮层设置）。
+
+发布包用一把固定的、自己保管的 keystore：
+
+```powershell
+# 1. 生成（会交互提示输入口令；有效期按需要给，别提交到仓库）
+& "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -keystore fps-overlay.jks `
+    -alias fps -keyalg RSA -keysize 2048 -validity 10000 `
+    -dname "CN=FPS Overlay, O=Personal, C=CN"
+
+# 2. 本地打发布包
+pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\fps-overlay.jks -KeystorePass <口令>
+```
+
+`-Release` 缺 `-KeystorePath`、或 keystore 路径不存在时脚本直接报错退出——发布流程不允许悄悄退回调试签名。
+
+CI 发布（`release.yml`）从仓库 secret 里取同一把 keystore，需要配置四项：
+
+| Secret | 内容 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | keystore 的 base64：`base64 -w0 fps-overlay.jks`（Windows：`[Convert]::ToBase64String([IO.File]::ReadAllBytes('fps-overlay.jks'))`） |
+| `ANDROID_KEYSTORE_PASS` | storepass |
+| `ANDROID_KEY_ALIAS` | 别名，例如 `fps`（不配则默认 `fps`） |
+| `ANDROID_KEY_PASS` | keypass（不配则与 storepass 相同） |
+
+缺 `ANDROID_KEYSTORE_BASE64` 或 `ANDROID_KEYSTORE_PASS` 时发布任务会直接失败并提示，不会产出一个调试签名的包。
+
+**一次性注意**：v1.2 及更早的发布包是 CI 当场生成的调试签名，与新的固定签名不匹配，从那些版本升级到固定签名的首个版本，需要卸载一次再装（`adb uninstall com.doubao.fpsoverlay`）。之后的版本都能直接覆盖安装。
 
 ## 跨平台
 
@@ -64,7 +98,9 @@ apksigner sign --ks build\debug.jks --out app.apk aligned.apk
 | `aapt2 link` 报 `failed to create archive: 数据无效 (13)` | 个别 build-tools 36 的 aapt2 在 Windows 上有回归（同一版本在别的机器又能用） | `-BuildTools 34.0.0` 回退一版即可 |
 | `d8` 报 `UnsupportedClassVersionError ... 52` | build-tools 34/35 的 d8 需要 JDK 11+，而 PATH 上是 JDK 8 | 用 JDK 11+，或改用 build-tools 28.0.2 的 d8 |
 | 装完启动崩溃 `ClassNotFoundException` | dex 没进包，或注入时覆盖了 `resources.arsc` | 只新增 `classes.dex` 条目，不要重建整个 zip |
-| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | 新 keystore 与已装应用的签名不一致 | 先 `adb uninstall <pkg>` 再装；或始终复用同一个 keystore |
+| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | 新 keystore 与已装应用的签名不一致 | 先 `adb uninstall <pkg>` 再装；发布包请用固定的发布 keystore（见上一节） |
+| 构建脚本报 `-Release 需要 -KeystorePath` | 有意为之：发布包不允许退回调试签名 | 补上 `-KeystorePath` 与 `-KeystorePass`，或去掉 `-Release` 打调试包 |
+| `keystore 不存在：...` | `-KeystorePath` 路径写错，或 CI 里 secret 没配 | 检查路径与 `ANDROID_KEYSTORE_BASE64` 是否配好 |
 | `INSTALL_FAILED_USER_RESTRICTED` | 部分国产 ROM 拦截侧载 | 打开"USB 安装 / 允许通过 USB 安装应用"，或把 APK 传到手机手动安装 |
 | 签名后 `apksigner verify` 提示 v3 未启用 | 只签了 v1/v2 | 用 build-tools ≥ 30 的 apksigner，默认会签 v1+v2+v3 |
 

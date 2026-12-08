@@ -375,3 +375,52 @@ function Find-AndroidTool {
     }
     return $null
 }
+
+function Resolve-SigningConfig {
+    <#
+    .SYNOPSIS 决定这次构建用哪套签名：默认调试 keystore，给了发布参数就用发布签名。
+    .DESCRIPTION
+        发布包必须用固定 keystore：调试 keystore 每次在 CI 上都是新生成的，签名一变，
+        手机上覆盖安装就会被 INSTALL_FAILED_UPDATE_INCOMPATIBLE 拒掉。
+        所以 -Release 下缺 keystore 或口令直接报错，不允许悄悄退回调试签名。
+        非 -Release 但提供了 -KeystorePath 时同样按发布签名处理，本地想用固定签名不必再加开关。
+        返回 Mode / Keystore / Alias / StorePass / KeyPass 五项；Mode 为 debug 时 Keystore 允许尚不存在（由构建脚本生成）。
+    #>
+    [CmdletBinding()]
+    param(
+        [switch]$Release,
+        [string]$KeystorePath,
+        [string]$KeystorePass,
+        [string]$KeyPass,
+        [string]$KeyAlias = 'fps',
+        [string]$DebugKeystorePath,
+        [string]$DebugPass = 'android'
+    )
+
+    if (-not $KeystorePath) {
+        if ($Release) { throw '-Release 需要 -KeystorePath：发布包不能用调试签名（见 docs/build.md 的发布签名一节）' }
+        return [pscustomobject]@{
+            Mode      = 'debug'
+            Keystore  = $DebugKeystorePath
+            Alias     = 'fps'
+            StorePass = $DebugPass
+            KeyPass   = $DebugPass
+        }
+    }
+
+    if (-not $KeystorePass) { throw '给了 -KeystorePath 但缺少 -KeystorePass' }
+    $full = [System.IO.Path]::GetFullPath($KeystorePath)
+    if (-not (Test-Path -LiteralPath $full)) { throw "keystore 不存在：$full" }
+
+    # 注意：PowerShell 变量名大小写不敏感，$keyPass 会覆盖参数 $KeyPass，所以换个名字
+    $keyPw = $KeystorePass
+    if ($KeyPass) { $keyPw = $KeyPass }
+
+    [pscustomobject]@{
+        Mode      = 'release'
+        Keystore  = $full
+        Alias     = $KeyAlias
+        StorePass = $KeystorePass
+        KeyPass   = $keyPw
+    }
+}
