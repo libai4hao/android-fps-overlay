@@ -10,5 +10,7 @@ if not defined PS (
     exit /b 1
 )
 "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-mobile.ps1" %*
+set "RC=%errorlevel%"
 echo.
 pause
+exit /b %RC%
