@@ -15,40 +15,44 @@
 # 不带 layerName 前缀、却带 totalFrames 的行，且紧跟匹配图层，该行会被误并入本层计数。
 { sub(/\r$/, "") }
 
-/^displayRefreshRate = / { hz = $3; on = 0; next }
+/^displayRefreshRate = / { hz = $3; in_layer = 0; next }
 
 /^layerName = / {
-    on = (index($0, pkg) > 0 && index($0, "SurfaceView") > 0)
-    if (on) {
-        id = $0
-        sub(/.*#/, "", id)
+    in_layer = (index($0, pkg) > 0 && index($0, "SurfaceView") > 0)
+    if (in_layer) {
+        layer_id = $0
+        sub(/.*#/, "", layer_id)
     }
     next
 }
 
-on && /^totalFrames = / {
-    cur = $3
-    n[id] += cur
-    b[id] = b[id] (b[id] ? "," : "") hz ":" cur
+in_layer && /^totalFrames = / {
+    block_frames = $3
+    frames[layer_id] += block_frames
+    buckets[layer_id] = buckets[layer_id] (buckets[layer_id] ? "," : "") hz ":" block_frames
 }
 
-on && /^droppedFrames = / { dr[id] += $3 }
+in_layer && /^droppedFrames = / { dropped[layer_id] += $3 }
 
-on && /^averageFPS = / {
+in_layer && /^averageFPS = / {
     # averageFPS 只对该块有效，按帧数加权才是合并后的平均值
     if ($3 > 0) {
-        f[id] += cur
-        s[id] += cur / $3
+        avg_frames[layer_id] += block_frames
+        avg_time[layer_id] += block_frames / $3
     }
-    on = 0
+    in_layer = 0
 }
 
 END {
-    for (i in n) {
-        if (n[i] > best) {
-            best = n[i]
-            k = i
+    # 同包名可能有多个 SurfaceView 实例，取帧数最多的那个
+    for (id in frames) {
+        if (frames[id] > best) {
+            best = frames[id]
+            best_id = id
         }
     }
-    if (best) print k, best, b[k], (s[k] ? sprintf("%.1f", f[k] / s[k]) : "-"), dr[k] + 0
+    if (best) {
+        avg = (avg_time[best_id] ? sprintf("%.1f", avg_frames[best_id] / avg_time[best_id]) : "-")
+        print best_id, best, buckets[best_id], avg, dropped[best_id] + 0
+    }
 }

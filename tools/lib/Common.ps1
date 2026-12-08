@@ -368,7 +368,7 @@ function Find-AndroidTool {
         [Parameter(Mandatory)][string]$Name
     )
 
-    $cands = if ($script:IsWindowsHost) { @("$Name.exe", "$Name.bat", $Name) } else { @($Name, "$Name.sh") }
+    $cands = if ($script:IsWindowsHost) { @("$Name.exe", "$Name.bat", $Name) } else { @($Name) }
     foreach ($c in $cands) {
         $p = Join-Path $Dir $c
         if (Test-Path -LiteralPath $p) { return $p }
