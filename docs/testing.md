@@ -75,7 +75,7 @@ pwsh -File tests\run-tests.ps1 -Only Shell   # 只 awk/sh
 pwsh -File tests\run-tests.ps1 -Only Pester  # 只 Pester
 ```
 
-- Windows 上 `-Only Shell` 会自动找 Git Bash（`system32\bash.exe` 是 WSL 启动器，被排除）
+- Windows 上 `-Only Shell` 先找 Git Bash（`C:\Program Files\Git\bin\bash.exe`）；一块都没有时退回 `system32\bash.exe`，即 WSL 的 bash（需要 WSL 能读到仓库所在盘符）
 - 没有 Pester 时该组标记为"未执行"并返回非零，不会假装通过
 
 ## CI

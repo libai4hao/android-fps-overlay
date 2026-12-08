@@ -1,6 +1,6 @@
 ﻿# 构建 APK
 
-项目不用 Gradle，也不用 Android Studio 工程——只有 3 个 Java 文件、一个清单，直接用 SDK 里的命令行工具链打包装包，产物约 10 KB。
+项目不用 Gradle，也不用 Android Studio 工程——只有 3 个 Java 文件、一个清单，直接用 SDK 里的命令行工具链打包装包，产物约 16 KB。
 
 ## 前置
 

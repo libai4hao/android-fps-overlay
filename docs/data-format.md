@@ -9,9 +9,11 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `/data/local/tmp/fps.txt` | 采集侧写的 `"<fps> <hz>"`，`0644`。**App 优先读这一份** |
-| `/sdcard/Android/data/<app>/files/fps.txt` | 同一份内容的镜像，兼容老版本；属主是 shell（`0660`），部分 ROM 的 FUSE/SELinux 会挡住 App 读取 |
+| `/sdcard/Android/data/<app>/files/fps.txt` | 采集侧**先**写这份（历史路径），属主是 shell（`0660`） |
+| `/data/local/tmp/fps.txt` | 同一份内容的镜像（`0644`），绕开部分 ROM 对 external files 的 FUSE/SELinux 限制 |
 | `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层 |
+
+App 不认固定优先级：两份都看，**按 `lastModified` 取最新的那份**（镜像写失败时旧的会停在原地），超过 6 秒没更新就隐藏浮层。
 
 ## 字段
 

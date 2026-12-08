@@ -22,22 +22,16 @@
 ## 架构
 
 ```
-             dumpsys SurfaceFlinger --timestats -dump
-┌──────────┐ ───────────────────────────────────────┐
-│ adb shell│   每秒一次，解析 totalFrames 并做差分    │
-│ fpsd.sh  │                                        │
-└────┬─────┘                                        │
-     │ 写 /data/local/tmp/fps.txt（0644，App 只读）  │
-     │ 格式："<fps> <hz>"                             │
-     ▼                                               ▼
-┌──────────────┐  每 500ms 读一次        /sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv
-│ Overlay App  │ ─────────────────► 屏幕角落的小数字        （每秒一行样本）
-└──────────────┘
-     ▲
-     │ guard 每 20s 巡检：进程没了就 `am start` 拉起来
-┌──────────────┐
-│fpsd_guard.sh │
-└──────────────┘
+dumpsys SurfaceFlinger --timestats -dump        （每秒一次）
+        │
+        ▼
+   fpsd.sh（在 adb shell 里跑，uid 2000）
+        ├─ 写 fps.txt：external files + /data/local/tmp（0644），内容 "<fps> <hz>"
+        │      └─► Overlay App 每 500ms 按更新时间择优读，屏幕上显示一个数字
+        └─ 追加 CSV：/sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv（每秒一行）
+
+fpsd_guard.sh（设备端，每 20s）：采集进程没了就拉起；fps.txt 卡死 120s 就重启
+keepalive.ps1（电脑端，每 5s）：连 guard 都被 ROM 清了，就经 adb 再拉起来
 ```
 
 三层职责划分是刻意的：**采集要 shell 权限，显示要悬浮窗权限，两者都拿不到时就无法工作**，拆开后任何一层挂了都能单独重启。
@@ -51,7 +45,7 @@
 3. **给悬浮窗权限**：设置 → 应用 → 特殊应用权限 → 悬浮窗 → 找到「帧率浮层」并打开
    （这一步多数 ROM 无法用 adb 授予，必须手动点一次）
 4. **一键部署**：双击 `tools/start-mobile.cmd`
-   脚本会自动找到 adb 和设备，推送 4 个设备端文件（2 个 shell 脚本 + 2 个 awk 解析器）、起守护、拉起浮层并自检
+   脚本会自动找到 adb 和设备，推送 6 个设备端文件（2 个 shell 脚本 + 4 个 awk 解析器）、起守护、拉起浮层并自检
 5. **进游戏**：屏幕左上角出现小数字；退到桌面或读数失效（超过 6 秒没更新）浮层自动隐藏
 
 脚本不写死任何路径和设备，`-Serial` / `-Package` 参数可覆盖；只装了 `adb` 没配环境变量也能自动探测常见安装位置。

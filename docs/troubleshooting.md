@@ -5,7 +5,8 @@
 ```powershell
 adb shell cat /data/local/tmp/fpsd.log          # 采集/看护自己的日志
 adb shell cat /data/local/tmp/fpsd.out          # 采集脚本的 stdout（异常堆栈在这里）
-adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
+adb shell cat /data/local/tmp/fps.txt           # 浮层优先读的那份（0644）
+adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt   # 镜像的那份
 ```
 
 ## 浮层不出现 / 一闪就没了
@@ -15,8 +16,8 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
 | 检查 | 命令 | 判断 |
 | --- | --- | --- |
 | 采集进程在不在 | `adb shell "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh'"` | 没有就是没启动，重跑 `start-mobile.cmd` |
-| 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（4 个文件都要在） |
-| 游戏是不是前台 | `adb shell "dumpsys activity activities \| grep -m1 topResumedActivity"`（部分 ROM 只输出 `mResumedActivity`，grep 不到时换 `grep -i resumedactivity`） | 不是前台时脚本故意写 `-- 0`，浮层也就隐藏 |
+| 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（6 个文件都要在：2 个 .sh + 4 个 .awk） |
+| 游戏是不是前台 | `adb shell "dumpsys activity activities" \| awk -f scripts/top_activity.awk`（脚本内部就是这么判的；手边没有仓库时可以退回 `grep -m1 topResumedActivity`，部分 ROM 只有 `mResumedActivity`） | 不是前台时脚本故意写 `-- 0`，浮层也就隐藏 |
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
 | 是否自己关掉了 | `adb shell "cat /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"` | 是 `off` 就一直不显示，点浮层 App 里的角标重新选位置即可 |
 
