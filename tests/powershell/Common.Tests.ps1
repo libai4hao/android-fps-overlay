@@ -126,6 +126,21 @@ Describe 'Get-FpsSummary' {
         $s = Get-FpsSummary -Rows $many -Top 2
         $s.LowRows.Count | Should -Be 2
     }
+
+    It 'stall（0 帧）计入条数与低帧占比，并排在低帧列表最前' {
+        $rows = ConvertFrom-FpsCsvLines -Lines @(
+            'time,fps,hz,sf_avg,note',
+            '21:00:01,120,120,121.0,ok',
+            '21:00:02,0,0,-,stall',
+            '21:00:03,3,60,3.0,stall',
+            '21:00:04,90,120,90.2,ok'
+        )
+        $s = Get-FpsSummary -Rows $rows
+        $s.Count | Should -Be 4
+        $s.Min | Should -Be 0
+        @($s.LowRows)[0].Fps | Should -Be 0
+        @($s.LowRows)[1].Fps | Should -Be 3
+    }
 }
 
 Describe 'Find-AndroidTool' {

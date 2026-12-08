@@ -1,22 +1,211 @@
 SurfaceFlinger TimeStats:
-   config = 0
-   statsStart = 1234567890
-   statsEnd = 1234569000
-   totalP2PTime = 0
-layerName = com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity#9527
-packageName = com.tencent.tmgp.dfm
-totalFrames = 999999
+Legacy stats are as follows:
+statsStart = 1796709844
+statsEnd = 1796709859
+totalFrames = 1640
+missedFrames = 1
+clientCompositionFrames = 0
+clientCompositionReusedFrames = 0
+refreshRateSwitches = 2
+compositionStrategyChanges = 0
+compositionStrategyPredicted = 0
+compositionStrategyPredictionSucceeded = 0
+compositionStrategyPredictionFailed = 0
+displayOnTime = 15175 ms
+displayConfigStats is as below:
+60fps = 1562ms
+120fps = 47440ms
+totalP2PTime = 14631 ms
+presentToPresent histogram is as below:
+averageFrameDuration = 1.138 ms
+frameDuration histogram is as below:
+averageRenderEngineTiming = 0.000 ms
+renderEngineTiming histogram is as below:
+
+Global aggregated jank payload (Timeline stats):
+displayRefreshRate = 60 fps
+renderRate = 60 fps
+totalTimelineFrames = 1
+jankyFrames = 0
+sfLongCpuJankyFrames = 0
+sfLongGpuJankyFrames = 0
+sfUnattributedJankyFrames = 0
+appUnattributedJankyFrames = 0
+sfSchedulingJankyFrames = 0
+sfPredictionErrorJankyFrames = 0
+appBufferStuffingJankyFrames = 0
+sfDeadlineMisses histogram is as below:
+sfPredictionErrors histogram is as below:
+
+displayRefreshRate = 120 fps
+renderRate = 120 fps
+totalTimelineFrames = 4
+jankyFrames = 0
+sfLongCpuJankyFrames = 0
+sfLongGpuJankyFrames = 0
+sfUnattributedJankyFrames = 0
+appUnattributedJankyFrames = 0
+sfSchedulingJankyFrames = 0
+sfPredictionErrorJankyFrames = 0
+appBufferStuffingJankyFrames = 0
+sfDeadlineMisses histogram is as below:
+sfPredictionErrors histogram is as below:
+
+displayRefreshRate = 120 fps
+renderRate = 120 fps
+uid = 10378
+layerName = ac66050 SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#5564
+packageName = 
+gameMode = Unsupported
+totalFrames = 1588
 droppedFrames = 0
-averageFPS = 1.2
-displayRefreshRate = 120.000000Hz
-layerName = SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#9528
-packageName = com.tencent.tmgp.dfm
-totalFrames = 5148
-droppedFrames = 6
-averageFPS = 122.8
-displayRefreshRate = 120.000000Hz
-layerName = SurfaceView[com.android.systemui/Keyguard](BLAST)#9529
-packageName = com.android.systemui
-totalFrames = 30
-averageFPS = 3.1
-displayRefreshRate = 120.000000Hz
+lateAcquireFrames = 0
+badDesiredPresentFrames = 0
+Jank payload for this layer:
+totalTimelineFrames = 0
+jankyFrames = 0
+sfLongCpuJankyFrames = 0
+sfLongGpuJankyFrames = 0
+sfUnattributedJankyFrames = 0
+appUnattributedJankyFrames = 0
+sfSchedulingJankyFrames = 0
+sfPredictionErrorJankyFrames = 0
+appBufferStuffingJankyFrames = 0
+SetFrameRate vote for this layer:
+frameRate = 0.00
+frameRateCompatibility = Undefined
+seamlessness = Undefined
+averageFPS = 121.295
+present2present histogram is as below:
+latch2present histogram is as below:
+desired2present histogram is as below:
+present2presentDelta histogram is as below:
+acquire2present histogram is as below:
+post2present histogram is as below:
+post2acquire histogram is as below:
+
+displayRefreshRate = 60 fps
+renderRate = 60 fps
+uid = 10378
+layerName = ac66050 SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#5564
+packageName = 
+gameMode = Unsupported
+totalFrames = 48
+droppedFrames = 0
+lateAcquireFrames = 0
+badDesiredPresentFrames = 0
+Jank payload for this layer:
+totalTimelineFrames = 0
+jankyFrames = 0
+sfLongCpuJankyFrames = 0
+sfLongGpuJankyFrames = 0
+sfUnattributedJankyFrames = 0
+appUnattributedJankyFrames = 0
+sfSchedulingJankyFrames = 0
+sfPredictionErrorJankyFrames = 0
+appBufferStuffingJankyFrames = 0
+SetFrameRate vote for this layer:
+frameRate = 0.00
+frameRateCompatibility = Undefined
+seamlessness = Undefined
+averageFPS = 31.149
+present2present histogram is as below:
+latch2present histogram is as below:
+desired2present histogram is as below:
+present2presentDelta histogram is as below:
+acquire2present histogram is as below:
+post2present histogram is as below:
+post2acquire histogram is as below:
+
+displayRefreshRate = 120 fps
+renderRate = 120 fps
+uid = 10216
+layerName = VRI-StatusBar#88
+packageName = 
+gameMode = Unsupported
+totalFrames = 2
+droppedFrames = 0
+lateAcquireFrames = 0
+badDesiredPresentFrames = 0
+Jank payload for this layer:
+totalTimelineFrames = 2
+jankyFrames = 0
+sfLongCpuJankyFrames = 0
+sfLongGpuJankyFrames = 0
+sfUnattributedJankyFrames = 0
+appUnattributedJankyFrames = 0
+sfSchedulingJankyFrames = 0
+sfPredictionErrorJankyFrames = 0
+appBufferStuffingJankyFrames = 0
+SetFrameRate vote for this layer:
+frameRate = 0.00
+frameRateCompatibility = Undefined
+seamlessness = Undefined
+averageFPS = 1.000
+present2present histogram is as below:
+latch2present histogram is as below:
+desired2present histogram is as below:
+present2presentDelta histogram is as below:
+acquire2present histogram is as below:
+post2present histogram is as below:
+post2acquire histogram is as below:
+
+displayRefreshRate = 60 fps
+renderRate = 60 fps
+uid = 10216
+layerName = VRI-StatusBar#88
+packageName = 
+gameMode = Unsupported
+totalFrames = 1
+droppedFrames = 0
+lateAcquireFrames = 0
+badDesiredPresentFrames = 0
+Jank payload for this layer:
+totalTimelineFrames = 1
+jankyFrames = 0
+sfLongCpuJankyFrames = 0
+sfLongGpuJankyFrames = 0
+sfUnattributedJankyFrames = 0
+appUnattributedJankyFrames = 0
+sfSchedulingJankyFrames = 0
+sfPredictionErrorJankyFrames = 0
+appBufferStuffingJankyFrames = 0
+SetFrameRate vote for this layer:
+frameRate = 0.00
+frameRateCompatibility = Undefined
+seamlessness = Undefined
+averageFPS = 4.000
+present2present histogram is as below:
+latch2present histogram is as below:
+desired2present histogram is as below:
+present2presentDelta histogram is as below:
+acquire2present histogram is as below:
+post2present histogram is as below:
+post2acquire histogram is as below:
+
+displayRefreshRate = 120 fps
+renderRate = 120 fps
+uid = 10216
+layerName = none
+packageName = 
+gameMode = Unsupported
+totalFrames = 0
+droppedFrames = 0
+lateAcquireFrames = 0
+badDesiredPresentFrames = 0
+Jank payload for this layer:
+totalTimelineFrames = 2
+jankyFrames = 0
+sfLongCpuJankyFrames = 0
+sfLongGpuJankyFrames = 0
+sfUnattributedJankyFrames = 0
+appUnattributedJankyFrames = 0
+sfSchedulingJankyFrames = 0
+sfPredictionErrorJankyFrames = 0
+appBufferStuffingJankyFrames = 0
+SetFrameRate vote for this layer:
+frameRate = 0.00
+frameRateCompatibility = Undefined
+seamlessness = Undefined
+
+

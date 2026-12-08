@@ -155,7 +155,8 @@ function Get-FpsSummary {
         [int]$Low = 60
     )
 
-    $valid = @($Rows | Where-Object { $_.Fps -gt 0 })
+    # stall（0–4 帧）也是真实样本，必须计入条数与低帧占比；只丢掉无效读数
+    $valid = @($Rows | Where-Object { $_.Fps -gt 0 -or $_.Note -eq 'stall' })
     if ($valid.Count -eq 0) {
         return [pscustomobject]@{
             Count = 0; Average = 0; Min = 0; Max = 0
@@ -173,7 +174,7 @@ function Get-FpsSummary {
         Max           = [int]$stats.Maximum
         PctHigh       = [math]::Round(100.0 * (@($fps | Where-Object { $_ -ge $High }).Count) / $fps.Count, 1)
         PctLow        = [math]::Round(100.0 * (@($fps | Where-Object { $_ -lt $Low }).Count) / $fps.Count, 1)
-        LowRows       = @($valid | Where-Object { $_.Fps -lt $Low } | Select-Object -First $Top)
+        LowRows       = @($valid | Where-Object { $_.Fps -lt $Low } | Sort-Object Fps | Select-Object -First $Top)
         ThresholdHigh = $High
         ThresholdLow  = $Low
     }
@@ -367,7 +368,7 @@ function Find-AndroidTool {
         [Parameter(Mandatory)][string]$Name
     )
 
-    $cands = if ($script:IsWindowsHost) { @("$Name.exe", "$Name.bat", $Name) } else { @($Name) }
+    $cands = if ($script:IsWindowsHost) { @("$Name.exe", "$Name.bat", $Name) } else { @($Name, "$Name.sh") }
     foreach ($c in $cands) {
         $p = Join-Path $Dir $c
         if (Test-Path -LiteralPath $p) { return $p }

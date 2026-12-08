@@ -67,7 +67,7 @@ Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
 & $adb -s $dev shell "chmod 644 /data/local/tmp/timestats.awk /data/local/tmp/fps_delta.awk; chmod 755 /data/local/tmp/fpsd.sh /data/local/tmp/fpsd_guard.sh" | Out-Null
 
 Write-Host '3) 重启采集与看护（先清旧进程）...'
-& $adb -s $dev shell "pkill -f 'sh /data/local/tmp/fpsd.sh'; pkill -f 'sh /data/local/tmp/fpsd_guard.sh'; sleep 1" | Out-Null
+& $adb -s $dev shell "pkill -f 'sh /data/local/tmp/[f]psd_guard[.]sh'; pkill -f 'sh /data/local/tmp/[f]psd[.]sh'; sleep 1" | Out-Null
 & $adb -s $dev shell 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & sleep 1; setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo started' | Out-Null
 
 Write-Host '4) 拉起浮层...'
@@ -88,7 +88,8 @@ function Invoke-Shell([string]$cmd) {
     return ''
 }
 
-$procN = Invoke-Shell "ps -A -o ARGS | grep -c 'sh /data/local/tmp/fpsd.sh'"
+# 用 pgrep + 字符类写法，避免 adb shell 自己的命令行把模式匹配上（自检误报的来源）
+$procN = Invoke-Shell "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l"
 $winN  = Invoke-Shell "dumpsys window windows | grep -c '$appPkg}'"
 $val   = Invoke-Shell "cat $fpsTxt 2>/dev/null"
 
@@ -107,7 +108,7 @@ Write-Host "   当前读数：$val"
 
 if ($state.Passed) {
     Write-Host ''
-    Write-Host '完成。进游戏后角落会显示数字；游戏不在前台时显示 --。' -ForegroundColor Green
+    Write-Host '完成。进游戏后角落会显示数字；游戏不在前台或读数失效时浮层隐藏。' -ForegroundColor Green
 } else {
     Write-Host ''
     Write-Host '自检未全部通过，退出码 1（CI/脚本可据此判断失败）。' -ForegroundColor Yellow

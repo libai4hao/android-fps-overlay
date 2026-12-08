@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.util.TypedValue;
@@ -27,7 +28,7 @@ import java.io.FileReader;
  */
 public class OverlayService extends Service {
 
-    /** 超过这个时长没更新，视为采集侧断了，显示灰色旧值 */
+    /** 超过这个时长没更新，视为采集侧断了，隐藏浮层 */
     private static final long STALE_MS = 6000;
 
     private WindowManager wm;
@@ -37,7 +38,6 @@ public class OverlayService extends Service {
     private final Handler h = new Handler();
     private String curPos = "";
     private boolean attached = false;
-    private int lastFps = 0;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -63,11 +63,15 @@ public class OverlayService extends Service {
 
     private Notification buildNotification() {
         String ch = "fps";
-        NotificationChannel c = new NotificationChannel(ch, "帧率浮层", NotificationManager.IMPORTANCE_MIN);
-        c.setShowBadge(false);
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm != null) nm.createNotificationChannel(c);
-        Notification.Builder b = new Notification.Builder(this, ch);
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel c = new NotificationChannel(ch, "帧率浮层", NotificationManager.IMPORTANCE_MIN);
+            c.setShowBadge(false);
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.createNotificationChannel(c);
+        }
+        Notification.Builder b = (Build.VERSION.SDK_INT >= 26)
+                ? new Notification.Builder(this, ch)
+                : new Notification.Builder(this);
         b.setContentTitle("帧率浮层").setContentText("正在显示").setSmallIcon(android.R.drawable.ic_menu_info_details);
         return b.build();
     }
@@ -98,7 +102,9 @@ public class OverlayService extends Service {
         tvFps.setGravity(Gravity.CENTER);
         box.addView(tvFps);
 
-        int type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+        int type = Build.VERSION.SDK_INT >= 26
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
         lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -111,6 +117,7 @@ public class OverlayService extends Service {
         lp.alpha = 0.8f;
 
         root = box;
+        root.setVisibility(View.GONE);   // 有读数才显示
         curPos = read("pos.txt", "top_left");
         applyPos(curPos, false);
         try {
@@ -142,13 +149,13 @@ public class OverlayService extends Service {
     /** 返回 true 表示本服务该停了 */
     private boolean usePos(String pos) {
         if (pos == null) pos = "top_left";
-        if (pos.equals(curPos)) return false;
         if ("off".equals(pos)) {
             try { if (root != null && wm != null) wm.removeView(root); } catch (Throwable ignored) { }
             attached = false;
             stopSelf();
             return true;
         }
+        if (pos.equals(curPos)) return false;
         curPos = pos;
         applyPos(pos, true);
         return false;
@@ -160,9 +167,9 @@ public class OverlayService extends Service {
         return d;
     }
 
-    /** 读文件首行；读不到返回 null。 */
-    private String readFirstLine(File f) {
-        if (!f.exists()) return null;
+    private String read(String name, String def) {
+        File f = new File(dir(), name);
+        if (!f.exists()) return def;
         BufferedReader r = null;
         try {
             r = new BufferedReader(new FileReader(f));
@@ -172,17 +179,22 @@ public class OverlayService extends Service {
         } finally {
             try { if (r != null) r.close(); } catch (Throwable ignored) { }
         }
-        return null;
-    }
-
-    private String read(String name, String def) {
-        String s = readFirstLine(new File(dir(), name));
-        return s != null ? s : def;
+        return def;
     }
 
     private void refresh() {
         File f = new File(dir(), "fps.txt");
-        String line = readFirstLine(f);
+        String line = null;
+        if (f.exists()) {
+            BufferedReader r = null;
+            try {
+                r = new BufferedReader(new FileReader(f));
+                line = r.readLine();
+            } catch (Throwable ignored) {
+            } finally {
+                try { if (r != null) r.close(); } catch (Throwable ignored) { }
+            }
+        }
         if (line == null) { showIdle(); return; }
         String[] p = line.trim().split("\\s+");
         if (p.length < 1 || p[0].equals("--")) { showIdle(); return; }
@@ -190,25 +202,15 @@ public class OverlayService extends Service {
         try { fps = (int) Float.parseFloat(p[0]); } catch (Throwable t) { showIdle(); return; }
 
         long now = System.currentTimeMillis();
-        if (Math.abs(now - f.lastModified()) > STALE_MS) { showStale(); return; }
+        if (Math.abs(now - f.lastModified()) > STALE_MS) { showIdle(); return; }
 
-        lastFps = fps;
+        root.setVisibility(View.VISIBLE);
         tvFps.setText(String.valueOf(fps));
         tvFps.setTextColor(Color.parseColor(fps >= 110 ? "#8CFFA8" : (fps >= 80 ? "#FFD166" : "#FF8A80")));
     }
 
-    private void showStale() {
-        if (lastFps > 0) {
-            tvFps.setText(String.valueOf(lastFps));
-            tvFps.setTextColor(Color.parseColor("#8A8A8A"));
-            return;
-        }
-        showIdle();
-    }
-
     private void showIdle() {
-        tvFps.setText("--");
-        tvFps.setTextColor(Color.parseColor("#9A9A9A"));
+        root.setVisibility(View.GONE);
     }
 
     @Override

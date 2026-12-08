@@ -35,13 +35,10 @@ command -v awk >/dev/null 2>&1 || { echo 'awk 不可用，跳过'; exit 1; }
 # ---------- timestats.awk ----------
 
 got=$(awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$fixtures/timestats_a.txt")
-eq '解析单次快照：字段顺序与取值' '5148 120 122.8 6' "$got"
+eq '真机样本：两个刷新率桶累加' '5564 1636 120:1588,60:48 111.8 0' "$got"
 
-got=$(awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$fixtures/timestats_b.txt")
-eq '解析另一份快照' '5266 120 122.5 9' "$got"
-
-first=$(awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$fixtures/timestats_a.txt" | cut -d' ' -f1)
-eq '忽略窗口层，只取 SurfaceView 层' '5148' "$first"
+got=$(sed 's/$/\r/' "$fixtures/timestats_a.txt" | awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" | cut -d' ' -f2)
+eq 'CRLF 输入也能解析' '1636' "$got"
 
 got=$(awk -v pkg='com.tencent.tmgp.notexist' -f "$parse" "$fixtures/timestats_a.txt")
 eq '包名不匹配时无输出' '' "$got"
@@ -53,26 +50,27 @@ eq '空输入无输出' '' "$got"
 
 calc() { awk -v d="$1" -v t="$2" -v hz="$3" -f "$fpsawk"; }
 
-eq '正常一帧不差：118/1000ms' '118 ok' "$(calc 118 1000 120)"
-eq '四舍五入到整数（118.75 -> 119）' '119 ok' "$(calc 475 4000 120)"
-eq '超过刷新率被钳制' '120 clamp' "$(calc 130 1000 120)"
-eq '刷新率未知时不钳制' '130 ok' "$(calc 130 1000 0)"
+eq '正常一帧不差：118/1000ms' '118 ok 120' "$(calc 118 1000 120)"
+eq '四舍五入到整数（118.75 -> 119）' '119 ok 120' "$(calc 475 4000 120)"
+eq '超过刷新率被钳制' '120 clamp 120' "$(calc 130 1000 120)"
+eq '刷新率未知时不钳制' '130 ok 0' "$(calc 130 1000 0)"
 eq '采样间隔过短丢弃' '' "$(calc 118 100 120)"
 eq '采样间隔过长丢弃' '' "$(calc 118 5000 120)"
-eq '帧数不增长丢弃' '' "$(calc 2 1000 120)"
+eq '零帧记为卡顿' '0 stall 120' "$(calc 0 1000 120)"
 eq '异常高值丢弃' '' "$(calc 190 1000 0)"
-eq '边界 400ms 保留' '118 ok' "$(calc 47 400 120)"
+eq '边界 400ms 保留' '118 ok 120' "$(calc 47 400 120)"
 
 # ---------- 端到端：两份快照 -> 一次读数 ----------
 
 a=$(awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$fixtures/timestats_a.txt")
 b=$(awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$fixtures/timestats_b.txt")
-ta=$(echo "$a" | cut -d' ' -f1)
-tb=$(echo "$b" | cut -d' ' -f1)
-hz=$(echo "$b" | cut -d' ' -f2)
+ta=$(echo "$a" | cut -d' ' -f2)
+tb=$(echo "$b" | cut -d' ' -f2)
+pb=$(echo "$a" | cut -d' ' -f3)
+cb=$(echo "$b" | cut -d' ' -f3)
 d=$((tb - ta))
 eq '两份快照相减得到 118 帧差' '118' "$d"
-eq '端到端读数' '118 ok' "$(calc "$d" 1000 "$hz")"
+eq '端到端读数与刷新率' '118 ok 120' "$(awk -v d="$d" -v t=1000 -v pb="$pb" -v cb="$cb" -f "$fpsawk")"
 
 # ---------- 脚本本身 ----------
 

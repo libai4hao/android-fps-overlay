@@ -61,7 +61,7 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 | localhost socket | 可行但多一层进程和端口，收益不大 |
 | **写到 App 的 external files 目录** | **可行**：`/sdcard/Android/data/<pkg>/files/` shell 可写、App 可读 |
 
-于是约定一个极简协议：文件里一行 `"<fps> <hz>"`，游戏不在前台时写 `"-- 0"`。App 每 500ms 读一次，超过 6 秒没更新就判定数据过期（显示灰色旧值）。
+于是约定一个极简协议：文件里一行 `"<fps> <hz>"`，游戏不在前台时写 `"-- 0"`。App 每 500ms 读一次，超过 6 秒没更新、读到 `--`、或没有文件时，直接隐藏浮层（不留灰色旧值）。
 
 ## 5. 前台判断
 

@@ -8,20 +8,21 @@ adb shell cat /data/local/tmp/fpsd.out          # 采集脚本的 stdout（异�
 adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
 ```
 
-## 浮层显示 `--`
+## 浮层不出现 / 一闪就没了
 
-表示数据文件里没有可用帧率，九成是下面几种情况：
+现在没有有效读数时浮层是**隐藏**而不是显示 `--`：游戏不在前台、`fps.txt` 超过 6 秒没更新、或采样本身失败，都会让浮层消失。九成是下面几种情况：
 
 | 检查 | 命令 | 判断 |
 | --- | --- | --- |
-| 采集进程在不在 | `adb shell "ps -A \| grep fpsd"` | 没有就是没启动，重跑 `start-mobile.cmd` |
+| 采集进程在不在 | `adb shell "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh'"` | 没有就是没启动，重跑 `start-mobile.cmd` |
 | 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（4 个文件都要在） |
-| 游戏是不是前台 | `adb shell "dumpsys activity activities \| grep -m1 topResumedActivity"`（部分 ROM 只输出 `mResumedActivity`，grep 不到时换 `grep -i resumedactivity`） | 不是前台时脚本故意写 `--` |
+| 游戏是不是前台 | `adb shell "dumpsys activity activities \| grep -m1 topResumedActivity"`（部分 ROM 只输出 `mResumedActivity`，grep 不到时换 `grep -i resumedactivity`） | 不是前台时脚本故意写 `-- 0`，浮层也就隐藏 |
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
+| 是否自己关掉了 | `adb shell "cat /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"` | 是 `off` 就一直不显示，点浮层 App 里的角标重新选位置即可 |
 
 ## 数字一直是 0 / 12
 
-- **一直 0**：`totalFrames` 冻结（部分 ROM 的 timestats 计数会停），脚本每 110 秒 `-clear` 重建基线一次；如果仍然 0，手动执行一次看差值：
+- **一直是 0**：连续零帧现在会记为 `stall`，所以 CSV 里出现 stall 是正常记录；但如果整局都是 stall，通常是 `totalFrames` 冻结（部分 ROM 的 timestats 计数会停），脚本每 110 秒 `-clear` 重建基线一次，连续 3 秒零帧也会立刻重建。仍不行就手动执行一次看差值：
   ```
   adb shell "dumpsys SurfaceFlinger --timestats -dump | grep -A3 'layerName.*SurfaceView' | grep totalFrames"
   sleep 2
@@ -34,7 +35,7 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
 
 采样间隔抖动会放大差分结果。脚本已做两道保护：`dt` 限定 400–4000ms、结果钳制到 `displayRefreshRate`。若仍出现，说明 `displayRefreshRate` 没读到（个别 ROM 该字段缺失），可临时在 `fpsd.sh` 里把它换成固定值。
 
-## 浮层不显示
+## 窗口根本没出现（权限相关）
 
 | 现象 | 处理 |
 | --- | --- |
@@ -61,7 +62,7 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
 
 ## 重启手机后没有数字
 
-预期行为。无 root 时 shell 进程不能开机自启，重跑一次 `tools\start-mobile.cmd` 即可。浮层 App 自身有 `BOOT_COMPLETED`，但没有采集就没有数据，所以显示 `--`。
+预期行为。无 root 时 shell 进程不能开机自启，重跑一次 `tools\start-mobile.cmd` 即可。浮层 App 自身有 `BOOT_COMPLETED`，但没有采集就没有读数，浮层会一直隐藏（不会显示 `--`）。另外若关机前点过「关闭浮层」，`pos.txt` 里是 `off`，开机后服务会立刻自停，需要重新选一次角标。
 
 ## adb 相关
 

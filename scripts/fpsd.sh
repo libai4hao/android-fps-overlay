@@ -55,6 +55,9 @@ lastclear=0
 fg_checked_at=0
 fg=-1
 lastidle=0
+zeros=0
+previd=""
+prevb=""
 
 echo "$(date +%T) daemon start pid=$$" >> "$SLOG"
 csv_init
@@ -100,35 +103,36 @@ while true; do
   # 只取带 SurfaceView 的图层：窗口层只在 UI 变化时出帧，会把数字拉得很低
   res=$(dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE")
 
-  # total_frames / hz / avg;第 4 列是 droppedFrames，目前只落在 awk 输出里不参与计算
-  total_frames=""; hz=0; avg=""
+  # id / 总帧数 / 刷新率分桶 / 合并 averageFPS；第 5 列 droppedFrames 只进 CSV 不进计算
+  id=""; tf=""; bk=""; avg=""
   if [ -n "$res" ]; then
     set -- $res
-    total_frames=$1; hz=$2; avg=$3
-    [ -z "$hz" ] && hz=0
+    id=$1; tf=$2; bk=$3; avg=$4
   fi
 
-  if [ -n "$prev" ] && [ -n "$total_frames" ] && [ "$total_frames" -ge "$prev" ]; then
-    d=$((total_frames - prev))
+  # 只在同一图层之间做差分：切图层时累计值不是同一个基数
+  if [ -n "$prev" ] && [ -n "$tf" ] && [ "$id" = "$previd" ] && [ "$tf" -ge "$prev" ]; then
+    d=$((tf - prev))
     t=$((now - prevt))
     # 合法性与钳制都在 fps_delta.awk 里，非法样本不输出
-    cal=$(awk -v d="$d" -v t="$t" -v hz="$hz" -f "$AWK_FPS")
+    cal=$(awk -v d="$d" -v t="$t" -v pb="$prevb" -v cb="$bk" -f "$AWK_FPS")
     if [ -n "$cal" ]; then
       set -- $cal
-      fps=$1
-      note=$2
-      printf -- "%s %s\n" "$fps" "$hz" > "$TMP"
+      printf -- "%s %s\n" "$1" "$3" > "$TMP"
       mv -f "$TMP" "$OUT"
-      echo "$(date +%T),$fps,$hz,$avg,$note" >> "$(csv_path)"
+      echo "$(date +%T),$1,$3,$avg,$2" >> "$(csv_path)"
     fi
+    if [ "$d" -eq 0 ]; then zeros=$((zeros + 1)); else zeros=0; fi
   fi
 
-  if [ -n "$total_frames" ]; then
-    prev=$total_frames
-    prevt=$now
+  if [ -n "$tf" ]; then
+    prev=$tf; prevt=$now; previd=$id; prevb=$bk
   else
     prev=""; prevt=0
   fi
+
+  # 连续 3 秒零帧：可能锁在旧图层上，下一轮重建基线
+  if [ "$zeros" -ge 3 ]; then lastclear=-110000; zeros=0; fi
 
   sleep 1
 done
