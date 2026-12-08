@@ -3,7 +3,8 @@
 #
 # 做什么：
 #   1) 每秒读一次 `dumpsys SurfaceFlinger --timestats -dump`，按包名匹配出帧的
-#      SurfaceView 图层，对 totalFrames 做差分，用 /proc/uptime 的毫秒时间算速率
+#      SurfaceView 图层，挑出这一秒还在出帧的那个，对 totalFrames 做差分，
+#      用 /proc/uptime 的毫秒时间算速率
 #   2) 结果写给浮层 App（共享文件），同时每秒追加一行 CSV 便于事后复盘
 #
 # 产物：
@@ -15,9 +16,11 @@
 TARGET_PKG=com.tencent.tmgp.dfm
 # 浮层 App 包名，同时决定共享文件目录
 APP_PKG=com.doubao.fpsoverlay
-# 两个解析器（与脚本一起推到 /data/local/tmp）
+# 四个解析器（与脚本一起推到 /data/local/tmp）
 AWK_PARSE=/data/local/tmp/timestats.awk
+AWK_SEL=/data/local/tmp/select_layer.awk
 AWK_FPS=/data/local/tmp/fps_delta.awk
+AWK_ACT=/data/local/tmp/top_activity.awk
 # =====================
 
 D=/sdcard/Android/data/$APP_PKG/files
@@ -29,6 +32,9 @@ OUT2=/data/local/tmp/fps.txt
 TMP2=/data/local/tmp/fps.txt.tmp
 LOGDIR=/sdcard/Download/DFM-FPS
 SLOG=/data/local/tmp/fpsd.log
+# 上一拍的解析结果（每个图层一行），用来算帧差、挑这一秒在出帧的图层
+SNAP=/data/local/tmp/fpsd-snap.txt
+SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
 
 # 落盘：先写外部目录（历史路径），再镜像到 /data/local/tmp
 publish() {
@@ -40,12 +46,20 @@ publish() {
   fi
 }
 
+# 清掉差分基线：换图层、退到后台、计数器被 -clear 重置之后，累计帧数不是同一个基数
+reset_baseline() {
+  rm -f "$SNAP"
+  previd=""
+  prevb=""
+  prevt=0
+}
+
 mkdir -p "$D" "$LOGDIR" 2>/dev/null
 renice 10 $$ >/dev/null 2>&1
 
 # 解析器缺失时直接退出，避免每秒钟静默空转
-if [ ! -f "$AWK_PARSE" ] || [ ! -f "$AWK_FPS" ]; then
-  echo "$(date +%T) missing awk parser: $AWK_PARSE / $AWK_FPS" >> "$SLOG"
+if [ ! -f "$AWK_PARSE" ] || [ ! -f "$AWK_SEL" ] || [ ! -f "$AWK_FPS" ] || [ ! -f "$AWK_ACT" ]; then
+  echo "$(date +%T) missing awk parser: $AWK_PARSE / $AWK_SEL / $AWK_FPS / $AWK_ACT" >> "$SLOG"
   exit 1
 fi
 
@@ -63,7 +77,6 @@ csv_init() {
   [ -f "$f" ] || echo "time,fps,hz,sf_avg,note" > "$f"
 }
 
-prev=""
 prevt=0
 tick=0
 need_clear=0
@@ -83,9 +96,10 @@ while true; do
 
   # 前台判断：最多 10 秒一次，且只 dump 一次（每次 dumpsys activity 都要拿 AM/WM 的锁，
   # 3 秒一轮、还带一次补偿调用，在 120fps 游戏里会变成周期性卡顿）
-  # 各 ROM/版本输出标签不同：topResumedActivity= / mResumedActivity: / ResumedActivity:
+  # 各 ROM/版本输出标签不同：topResumedActivity= / mResumedActivity: / ResumedActivity:，
+  # 优先 topResumedActivity，其余写法只在没有 top 时回退（见 scripts/top_activity.awk）
   if [ "$fg" = "-1" ] || [ $((now - fg_checked_at)) -ge 10000 ]; then
-    act=$(timeout 5 dumpsys activity activities 2>/dev/null | grep -m1 -iE 'topResumedActivity|resumedactivity')
+    act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
     case "$act" in
       *$TARGET_PKG*) fg=1 ;;
       *)             fg=0 ;;
@@ -97,7 +111,7 @@ while true; do
   # 不在前台：写 "-- 0"，清掉基线，一分钟记一条退出标记
   if [ "$fg" = "0" ]; then
     printf -- "-- 0\n" > "$TMP"; publish
-    prev=""; prevt=0
+    reset_baseline
     if [ $((now - lastidle)) -ge 60000 ]; then
       echo "$(date +%T),,,,exit_game" >> "$(csv_path)"
       lastidle=$now
@@ -115,44 +129,57 @@ while true; do
     timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
     timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
     need_clear=0
-    prev=""; prevt=0
+    reset_baseline
   fi
 
-  # 只取带 SurfaceView 的图层：窗口层只在 UI 变化时出帧，会把数字拉得很低
-  res=$(timeout 5 dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE")
+  # 只取带 SurfaceView 的图层：窗口层只在 UI 变化时出帧，会把数字拉得很低。
+  # timestats.awk 报出所有候选图层的累计值，select_layer.awk 用上一拍快照的差值挑出
+  # 这一秒还在出帧的那个：累计帧数最多的图层可能是已经停止出帧的旧实例（Activity 重建、
+  # ROM 保留旧统计），按总量挑会一直锁死在它上面。
+  snap=$(timeout 5 dumpsys SurfaceFlinger --timestats -dump 2>/dev/null |
+         awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE")
   # 差分用"取完快照"的时刻，而不是这一拍的起点：dump 本身要 150–300ms，
   # 用起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高（clamp 的主因）
   dump_at=$(now_ms)
 
-  # id / 总帧数 / 刷新率分桶 / 合并 averageFPS；第 5 列 droppedFrames 只进 CSV 不进计算
-  id=""; tf=""; bk=""; avg=""
-  if [ -n "$res" ]; then
-    set -- $res
-    id=$1; tf=$2; bk=$3; avg=$4
+  # id / 总帧数 / 刷新率分桶 / 合并 averageFPS / droppedFrames / 与上一拍的帧差
+  # （第 5 列只进 CSV 不进计算；第 6 列为 - 表示上一拍没有这个图层，基线待建）
+  id=""; bk=""; avg=""; df=""
+  if [ -n "$snap" ]; then
+    printf '%s\n' "$snap" > "$SNAPT"
+    # 第一拍没有上一份快照，别把不存在的路径丢给 awk（有的 awk 会往 stderr 抱怨）
+    prev_arg=""
+    [ -f "$SNAP" ] && prev_arg=$SNAP
+    res=$(awk -v prev="$prev_arg" -v last="$previd" -f "$AWK_SEL" "$SNAPT")
+    if [ -n "$res" ]; then
+      set -- $res
+      id=$1; bk=$3; avg=$4; df=$6
+    fi
   fi
 
-  # 只在同一图层之间做差分：切图层时累计值不是同一个基数
-  if [ -n "$prev" ] && [ -n "$tf" ] && [ "$id" = "$previd" ] && [ "$tf" -ge "$prev" ]; then
-    d=$((tf - prev))
+  # 只有"同一个图层 + 上一拍有它的帧数"才做差分：换图层后累计值不是同一个基数
+  if [ -n "$id" ] && [ "$id" = "$previd" ] && [ "$df" != "-" ] && [ "$prevt" -gt 0 ]; then
     t=$((dump_at - prevt))
     # 合法性与钳制都在 fps_delta.awk 里，非法样本不输出
-    cal=$(awk -v d="$d" -v t="$t" -v pb="$prevb" -v cb="$bk" -f "$AWK_FPS")
+    cal=$(awk -v d="$df" -v t="$t" -v pb="$prevb" -v cb="$bk" -f "$AWK_FPS")
     if [ -n "$cal" ]; then
       set -- $cal
       printf -- "%s %s\n" "$1" "$3" > "$TMP"
       publish
       echo "$(date +%T),$1,$3,$avg,$2" >> "$(csv_path)"
     fi
-    if [ "$d" -eq 0 ]; then zeros=$((zeros + 1)); else zeros=0; fi
+    if [ "$df" -eq 0 ]; then zeros=$((zeros + 1)); else zeros=0; fi
   fi
 
-  if [ -n "$tf" ]; then
-    prev=$tf; prevt=$dump_at; previd=$id; prevb=$bk
+  # 本拍快照留档给下一拍算帧差；没有匹配到图层就清掉，避免下一拍拿旧基线乱减
+  if [ -n "$snap" ]; then
+    mv -f "$SNAPT" "$SNAP" 2>/dev/null
+    previd=$id; prevb=$bk; prevt=$dump_at
   else
-    prev=""; prevt=0
+    reset_baseline
   fi
 
-  # 连续 3 秒零帧：可能锁在旧图层上，下一轮重建基线
+  # 连续 3 秒零帧：可能锁在不出帧的图层上，或计数器冻结，下一轮重建基线
   if [ "$zeros" -ge 3 ]; then need_clear=1; zeros=0; fi
 
   # 固定 1 秒节拍用绝对锚点推进，而不是"每轮补差额"：补差额会把每轮的 fork/sleep

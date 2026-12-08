@@ -1,0 +1,6 @@
+ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+Display #0 (activities from top to bottom):
+
+  Task{8f2c1d #123 type=standard A=10378:com.tencent.tmgp.dfm}
+    topResumedActivity=null
+    mResumedActivity: ActivityRecord{9999 u0 com.android.launcher3/.Launcher t1}

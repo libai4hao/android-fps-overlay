@@ -1,8 +1,12 @@
-# 从一次 `dumpsys SurfaceFlinger --timestats -dump` 快照里，取出目标应用的出帧图层计数。
+# 从一次 `dumpsys SurfaceFlinger --timestats -dump` 快照里，取出目标应用的出帧图层。
 #
 # 用法：awk -v pkg=com.example.game -f timestats.awk < snapshot.txt
-# 输出：<图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames>
+# 输出：每个匹配图层一行 —— <图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames>
 #       没有匹配到图层时不输出任何内容。
+#
+# 这里只负责"把每个图层的计数抠干净"，不决定用哪个图层：同一个包可能有多个 SurfaceView
+# （Activity 重建、分屏、旧实例残留、ROM 保留已销毁图层的统计），要按两次快照的差值才能
+# 判断哪个还在出帧，见 scripts/select_layer.awk。
 #
 # 同一图层的统计会按刷新率切成多块（120Hz / 60Hz 各一块），帧数必须逐块累加：只看最后
 # 一块的话，一旦出现 60Hz 块读数就停在那里，回到 120Hz 也不再增长。
@@ -44,15 +48,8 @@ in_layer && /^averageFPS = / {
 }
 
 END {
-    # 同包名可能有多个 SurfaceView 实例，取帧数最多的那个
     for (id in frames) {
-        if (frames[id] > best) {
-            best = frames[id]
-            best_id = id
-        }
-    }
-    if (best) {
-        avg = (avg_time[best_id] ? sprintf("%.1f", avg_frames[best_id] / avg_time[best_id]) : "-")
-        print best_id, best, buckets[best_id], avg, dropped[best_id] + 0
+        avg = (avg_time[id] ? sprintf("%.1f", avg_frames[id] / avg_time[id]) : "-")
+        print id, frames[id], buckets[id], avg, dropped[id] + 0
     }
 }

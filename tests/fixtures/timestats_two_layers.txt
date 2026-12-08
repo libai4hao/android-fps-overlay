@@ -1,0 +1,57 @@
+SurfaceFlinger TimeStats:
+Legacy stats are as follows:
+statsStart = 1796710000
+statsEnd = 1796710015
+totalFrames = 50200
+missedFrames = 7
+refreshRateSwitches = 0
+displayOnTime = 15000 ms
+totalP2PTime = 14500 ms
+
+Global aggregated jank payload (Timeline stats):
+displayRefreshRate = 120 fps
+renderRate = 120 fps
+totalTimelineFrames = 4
+jankyFrames = 0
+
+displayRefreshRate = 120 fps
+renderRate = 120 fps
+uid = 10378
+layerName = bb12000 SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#4001
+packageName = 
+gameMode = Unsupported
+totalFrames = 50000
+droppedFrames = 7
+lateAcquireFrames = 0
+badDesiredPresentFrames = 0
+averageFPS = 121.000
+present2present histogram is as below:
+latch2present histogram is as below:
+
+displayRefreshRate = 120 fps
+renderRate = 120 fps
+uid = 10378
+layerName = cc22000 SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#4002
+packageName = 
+gameMode = Unsupported
+totalFrames = 180
+droppedFrames = 0
+lateAcquireFrames = 0
+badDesiredPresentFrames = 0
+averageFPS = 120.000
+present2present histogram is as below:
+latch2present histogram is as below:
+
+displayRefreshRate = 120 fps
+renderRate = 120 fps
+uid = 10378
+layerName = com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity#4003
+packageName = 
+gameMode = Unsupported
+totalFrames = 3
+droppedFrames = 0
+lateAcquireFrames = 0
+badDesiredPresentFrames = 0
+averageFPS = 1.000
+present2present histogram is as below:
+latch2present histogram is as below:
