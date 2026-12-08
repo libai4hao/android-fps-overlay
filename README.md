@@ -1,4 +1,4 @@
-# 安卓实时帧率浮层（免 root）
+﻿# 安卓实时帧率浮层（免 root）
 
 [![CI](https://github.com/libai4hao/android-fps-overlay/actions/workflows/ci.yml/badge.svg)](https://github.com/libai4hao/android-fps-overlay/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/libai4hao/android-fps-overlay)](https://github.com/libai4hao/android-fps-overlay/releases)
@@ -27,7 +27,7 @@
 │ adb shell│   每秒一次，解析 totalFrames 并做差分    │
 │ fpsd.sh  │                                        │
 └────┬─────┘                                        │
-     │ 写 /sdcard/Android/data/<app>/files/fps.txt   │
+     │ 写 /data/local/tmp/fps.txt（0644，App 只读）  │
      │ 格式："<fps> <hz>"                             │
      ▼                                               ▼
 ┌──────────────┐  每 500ms 读一次        /sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv

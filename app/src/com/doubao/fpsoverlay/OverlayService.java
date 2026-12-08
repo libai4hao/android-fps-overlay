@@ -50,6 +50,8 @@ public class OverlayService extends Service {
     private boolean stopping = false;
     /** 上一次是否显示数字，只在翻转时打日志，避免刷屏 */
     private Boolean shown = null;
+    /** tick 计数，用来出心跳日志 */
+    private int beats = 0;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -57,6 +59,8 @@ public class OverlayService extends Service {
             try {
                 if (usePos(read("pos.txt", "top_left"))) return;
                 if (attached) refresh();
+                // 每 30 秒留一条心跳：真机排查时能立刻判断 handler 是否还活着
+                if (++beats % 60 == 0) Log.d(TAG, "心跳 " + beats + " attached=" + attached);
             } catch (Throwable t) {
                 Log.w(TAG, "tick 失败", t);
             } finally {
@@ -81,6 +85,37 @@ public class OverlayService extends Service {
 
     @Override
     public IBinder onBind(Intent i) { return null; }
+
+    /**
+     * 位置/关闭走显式命令，不再依赖"每 500ms 读 pos.txt"这一条路：
+     * 真机上发现文件轮询在个别 ROM 上会停摆（进程没冻结、handler 却不再回调），
+     * 关浮层就成了"点了没反应"。
+     */
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String pos = intent == null ? null : intent.getStringExtra("pos");
+        if (pos != null) {
+            Log.i(TAG, "收到位置命令 " + pos);
+            if ("off".equals(pos)) { shutdown(); return START_NOT_STICKY; }
+            curPos = pos;
+            if (attached) applyPos(pos, true);
+            return START_STICKY;
+        }
+        return START_STICKY;
+    }
+
+    /** 关浮层：撤视图、停服务；pos.txt 由调用方写好，看护脚本据此不再拉起 */
+    private void shutdown() {
+        stopping = true;
+        h.removeCallbacksAndMessages(null);
+        try {
+            if (attached && root != null && wm != null) wm.removeView(root);
+        } catch (Throwable t) {
+            Log.w(TAG, "removeView 失败", t);
+        }
+        attached = false;
+        stopSelf();
+    }
 
     @Override
     public void onCreate() {
@@ -185,15 +220,7 @@ public class OverlayService extends Service {
         // 先判 off：位置没变时会被相等判断挡掉，关闭就永远不生效
         if ("off".equals(pos)) {
             Log.i(TAG, "读到 off，隐藏并停止");
-            stopping = true;
-            h.removeCallbacks(addRetryTask);
-            try {
-                if (attached && root != null && wm != null) wm.removeView(root);
-            } catch (Throwable t) {
-                Log.w(TAG, "removeView 失败", t);
-            }
-            attached = false;
-            stopSelf();
+            shutdown();
             return true;
         }
         if (pos.equals(curPos)) return false;
@@ -229,10 +256,17 @@ public class OverlayService extends Service {
         return s != null ? s : def;
     }
 
+    /** 外部目录里的 fps.txt 属主是 shell（0660），部分 ROM 会挡住 App 读取；优先读 /data/local/tmp 那份 */
+    private File fpsFile() {
+        File alt = new File("/data/local/tmp/fps.txt");
+        if (alt.exists() && alt.canRead()) return alt;
+        return new File(dir(), "fps.txt");
+    }
+
     private void refresh() {
-        File f = new File(dir(), "fps.txt");
+        File f = fpsFile();
         String line = readFirstLine(f);
-        if (line == null) { showIdle("没有 fps.txt"); return; }
+        if (line == null) { showIdle("读不到 " + f.getPath()); return; }
         String[] p = line.trim().split("\\s+");
         if (p.length < 1 || p[0].equals("--")) { showIdle("读数为 --"); return; }
         int fps;

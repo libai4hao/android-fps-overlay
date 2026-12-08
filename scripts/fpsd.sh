@@ -23,8 +23,22 @@ AWK_FPS=/data/local/tmp/fps_delta.awk
 D=/sdcard/Android/data/$APP_PKG/files
 OUT="$D/fps.txt"
 TMP="$D/fps.txt.tmp"
+# 外部目录里的文件属主是 shell（0660），部分 ROM 的 FUSE/SELinux 会挡住 App 读取，
+# 所以再同步一份到 /data/local/tmp（0644，App 可读），App 优先读这一份
+OUT2=/data/local/tmp/fps.txt
+TMP2=/data/local/tmp/fps.txt.tmp
 LOGDIR=/sdcard/Download/DFM-FPS
 SLOG=/data/local/tmp/fpsd.log
+
+# 落盘：先写外部目录（历史路径），再镜像到 /data/local/tmp
+publish() {
+  mv -f "$TMP" "$OUT" 2>/dev/null
+  if [ -f "$OUT" ]; then
+    cat "$OUT" > "$TMP2" 2>/dev/null || return 0
+    chmod 644 "$TMP2" 2>/dev/null
+    mv -f "$TMP2" "$OUT2" 2>/dev/null
+  fi
+}
 
 mkdir -p "$D" "$LOGDIR" 2>/dev/null
 renice 10 $$ >/dev/null 2>&1
@@ -65,11 +79,11 @@ csv_init
 while true; do
   now=$(now_ms)
 
-  # 前台判断：最多 3 秒一次，避免 dumpsys activity 太费
+  # 前台判断：最多 10 秒一次，且只 dump 一次（每次 dumpsys activity 都要拿 AM/WM 的锁，
+  # 3 秒一轮、还带一次补偿调用，在 120fps 游戏里会变成周期性卡顿）
   # 各 ROM/版本输出标签不同：topResumedActivity= / mResumedActivity: / ResumedActivity:
-  if [ "$fg" = "-1" ] || [ $((now - fg_checked_at)) -ge 3000 ]; then
-    act=$(dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity)
-    [ -z "$act" ] && act=$(dumpsys activity activities 2>/dev/null | grep -m1 -i resumedactivity)
+  if [ "$fg" = "-1" ] || [ $((now - fg_checked_at)) -ge 10000 ]; then
+    act=$(timeout 5 dumpsys activity activities 2>/dev/null | grep -m1 -iE 'topResumedActivity|resumedactivity')
     case "$act" in
       *$TARGET_PKG*) fg=1 ;;
       *)             fg=0 ;;
@@ -80,7 +94,7 @@ while true; do
 
   # 不在前台：写 "-- 0"，清掉基线，一分钟记一条退出标记
   if [ "$fg" = "0" ]; then
-    printf -- "-- 0\n" > "$TMP"; mv -f "$TMP" "$OUT"
+    printf -- "-- 0\n" > "$TMP"; publish
     prev=""; prevt=0
     if [ $((now - lastidle)) -ge 60000 ]; then
       echo "$(date +%T),,,,exit_game" >> "$(csv_path)"
@@ -92,8 +106,8 @@ while true; do
 
   # timestats 的累计计数在部分 ROM 上会冻结（表现为一直显示 0），定期重建基线
   if [ $((now - lastclear)) -ge 110000 ]; then
-    dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
-    dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
+    timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+    timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
     lastclear=$now
     prev=""; prevt=0
     sleep 1
@@ -101,7 +115,7 @@ while true; do
   fi
 
   # 只取带 SurfaceView 的图层：窗口层只在 UI 变化时出帧，会把数字拉得很低
-  res=$(dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE")
+  res=$(timeout 5 dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE")
 
   # id / 总帧数 / 刷新率分桶 / 合并 averageFPS；第 5 列 droppedFrames 只进 CSV 不进计算
   id=""; tf=""; bk=""; avg=""
@@ -119,7 +133,7 @@ while true; do
     if [ -n "$cal" ]; then
       set -- $cal
       printf -- "%s %s\n" "$1" "$3" > "$TMP"
-      mv -f "$TMP" "$OUT"
+      publish
       echo "$(date +%T),$1,$3,$avg,$2" >> "$(csv_path)"
     fi
     if [ "$d" -eq 0 ]; then zeros=$((zeros + 1)); else zeros=0; fi

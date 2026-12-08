@@ -5,6 +5,14 @@
 - 手机：`/sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv`（按天滚动，跨天自动新建）
 - 电脑：`tools\export-logs.ps1` 拉到 `logs/` 后可直接用 Excel 打开
 
+浮层读的是另一条通路（每秒覆盖写，不累积）：
+
+| 路径 | 作用 |
+| --- | --- |
+| `/data/local/tmp/fps.txt` | 采集侧写的 `"<fps> <hz>"`，`0644`。**App 优先读这一份** |
+| `/sdcard/Android/data/<app>/files/fps.txt` | 同一份内容的镜像，兼容老版本；属主是 shell（`0660`），部分 ROM 的 FUSE/SELinux 会挡住 App 读取 |
+| `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层 |
+
 ## 字段
 
 | 列 | 示例 | 含义 |

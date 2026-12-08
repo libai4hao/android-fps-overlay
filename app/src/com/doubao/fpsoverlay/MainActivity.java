@@ -120,7 +120,8 @@ public class MainActivity extends Activity {
         t.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 writePos(pos);
-                if (!"off".equals(pos)) startSvc();
+                // 直接把命令送给服务：不再指望它去轮询 pos.txt
+                startForegroundService(new Intent(MainActivity.this, OverlayService.class).putExtra("pos", pos));
                 finish();
             }
         });
