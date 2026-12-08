@@ -82,3 +82,11 @@ adb shell 'echo top_left > /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.
 - `no devices`：先 `adb devices` 看列表；无线调试需要先 `adb connect <ip:5555>`，且手机与电脑需在同一网段（很多路由器开了 AP 隔离会连不上）
 - `adb server version doesn't match`：`adb kill-server` 后重试
 - 端口被占用：`adb -P 5038 start-server`
+
+## 采集进程在游戏里被清掉
+
+现象：CSV 在某秒之后直接断掉、`fps.txt` 不再更新，`ps` 里 `fpsd.sh` 和 `fpsd_guard.sh` 都不在。
+
+设备端 guard 每 20 秒自检，但它本身也是 shell 进程；实测游戏启动、系统负载 10+ 时，guard 会和采集进程一起被清掉，没人再拉起它们。
+
+处理：在电脑上跑 `tools\keepalive.cmd`（或 `pwsh -File tools\keepalive.ps1 -IntervalSec 5`），它每 5 秒通过 adb 检查一次，缺了就 `setsid` 拉起来，adb 掉线会自动 reconnect。打局时挂着它即可，Ctrl+C 停。

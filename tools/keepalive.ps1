@@ -1,0 +1,98 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    电脑侧看门狗：手机上的采集/看护进程被 ROM 清掉时，立刻通过 adb 重新拉起。
+
+.DESCRIPTION
+    设备端 fpsd_guard.sh 每 20 秒自检一次，但它自己也是 shell 进程——真机上出现过
+    游戏启动后 shell 进程连同 guard 一起被清理的情况（load 10+，16:02 之后 CSV 直接断掉）。
+    这个脚本跑在电脑上，不依赖设备端任何常驻进程：
+      - 每 N 秒检查 fpsd.sh / fpsd_guard.sh 是否在跑，缺了就 setsid 拉起
+      - adb 掉线时自动 reconnect，避免整轮检查白跑
+    手机重启后也可以用它代替手动重跑 start-mobile（脚本已推送过的话）。
+
+.PARAMETER Serial
+    指定设备序列号。多设备在线时必填。
+
+.PARAMETER Adb
+    adb 路径，默认自动探测。
+
+.PARAMETER IntervalSec
+    巡检间隔，默认 5 秒。
+
+.PARAMETER Once
+    只检查并补齐一次，不进入循环。
+
+.EXAMPLE
+    pwsh -File tools\keepalive.ps1
+
+.EXAMPLE
+    pwsh -File tools\keepalive.ps1 -IntervalSec 10 -Once
+#>
+[CmdletBinding()]
+param(
+    [string]$Serial,
+    [string]$Adb,
+    [int]$IntervalSec = 5,
+    [switch]$Once
+)
+
+$ErrorActionPreference = 'Continue'
+. (Join-Path $PSScriptRoot 'lib\Common.ps1')
+
+$adb = Resolve-AdbPath -Given $Adb
+# 字符类写法：避免 pgrep 自己的命令行把模式匹配上，导致"看起来还活着"
+$probeDaemon = "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l"
+$probeGuard  = "pgrep -f 'sh /data/local/tmp/[f]psd_guard[.]sh' | wc -l"
+$startDaemon = 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & echo ok'
+$startGuard  = 'setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo ok'
+
+function Get-Dev {
+    param([string]$Want)
+    $devices = Get-AdbDeviceList -AdbPath $script:adb
+    if ($devices.Count -eq 0) {
+        & $script:adb reconnect offline 2>$null | Out-Null
+        Start-Sleep -Seconds 2
+        $devices = Get-AdbDeviceList -AdbPath $script:adb
+    }
+    return (Select-AdbDevice -Devices $devices -Serial $Want)
+}
+
+function Invoke-Dev([string]$cmd) {
+    $r = & $script:adb -s $script:dev shell $cmd 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    return ($r | Out-String).Trim()
+}
+
+Write-Host "看门狗启动：间隔 ${IntervalSec}s，Ctrl+C 结束" -ForegroundColor Cyan
+
+while ($true) {
+    $stamp = Get-Date -Format 'HH:mm:ss'
+    try {
+        $dev = Get-Dev -Want $Serial
+        if (-not $dev) {
+            Write-Host "[$stamp] 设备不在线，等待重连…" -ForegroundColor Yellow
+        } else {
+            $script:dev = $dev
+            $nD = Invoke-Dev $probeDaemon
+            $nG = Invoke-Dev $probeGuard
+            $restarted = @()
+            if ($nD -eq $null -or [int]$nD -lt 1) {
+                if ((Invoke-Dev $startDaemon) -ne $null) { $restarted += 'fpsd' }
+            }
+            if ($nG -eq $null -or [int]$nG -lt 1) {
+                if ((Invoke-Dev $startGuard) -ne $null) { $restarted += 'guard' }
+            }
+            if ($restarted.Count -gt 0) {
+                Write-Host "[$stamp] 已重启：$($restarted -join ' / ')" -ForegroundColor Green
+            } else {
+                Write-Host "[$stamp] 进程都在（fpsd=$nD guard=$nG）"
+            }
+        }
+    } catch {
+        Write-Host "[$stamp] 异常：$($_.Exception.Message)" -ForegroundColor Yellow
+    }
+
+    if ($Once) { break }
+    Start-Sleep -Seconds $IntervalSec
+}
