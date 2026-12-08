@@ -111,6 +111,7 @@ while true; do
   # 早期版本每 110 秒无条件 -clear 一次，实测每轮会丢掉 3–4 秒样本（clear + 立即 dump 拿不到增量），
   # 一局 20 分钟掉十几次，看起来就是"偶尔卡一下、数字断一下"。
   if [ "$need_clear" = "1" ]; then
+    echo "$(date +%T) need_clear：连续零帧，重建基线" >> "$SLOG"
     timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
     timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
     need_clear=0

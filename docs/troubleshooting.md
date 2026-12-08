@@ -47,7 +47,34 @@ pwsh -NoProfile -Command "Get-Content fps-YYYYMMDD.csv | Select-Object -Skip 1 |
 - **出现重复时间戳（同一秒两行，一行 `clamp` 一行 `ok`）**：设备上同时跑了两个 `fpsd.sh`。两个进程各 dump 一次、各写一行。查 `pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l`，大于 1 就是这个问题；`fpsd_guard.sh` 和 `tools\keepalive.ps1` 现在都会只保留最新的那个。
 - **中间整整断掉几分钟**：采集进程被 ROM 清了，见下一节。
 
-## 窗口根本没出现（权限相关）
+## 对局中偶发掉到 30 帧、刷新率同时切到 60Hz
+
+现象：整局大多数秒都在 110–120，但每隔一到两分钟出现 2–6 秒的 27–31 帧，`hz` 同时变 60，之后自己回到 120。
+
+这是**系统在切刷新率**，不是采集丢样本，也不是浮层影响。一加（ColorOS/OxygenOS）的 VRR 场景策略会直接下命令：
+
+```
+W/RefreshRate: setGameRefreshRate: rate=2
+D/OplusVrrScenePolicy: VRR WMS setGameRefreshRate [com.tencent.tmgp.dfm, 60.0]
+D/RefreshRate: Refresh rate changing from 120.00001 to 60.000004
+```
+
+判断依据：把 `adb logcat -d` 里 `Refresh rate changing` 的时间点和 CSV 的 `hz=60` 对齐，能逐条对上；并且这类切换在采集进程根本没跑的时候也会发生（本轮 16:06:22、16:06:49 两次，而 CSV 当时已经断了 4 分钟）。
+
+想看现场就挂着这条命令打一局：
+
+```powershell
+adb logcat -c
+adb logcat -v time -s RefreshRate:V OplusVrrScenePolicy:V DisplayModeDirector:V > vrr.txt
+```
+
+能缓解的方向（都在手机设置里，与本工具无关）：屏幕刷新率选「高」而不是「智能切换」；游戏助手里关掉智能帧率 / 自适应一类的开关。
+
+## 结算界面的数据不要算进对局均值
+
+一局打完后停在结算/仓库界面时，游戏自己锁 30fps、屏幕跟着跑 60Hz，CSV 会连续出现 29–31 的读数（本轮 16:11:15 之后 41 秒全是 29.7）。算平均帧率前先按时间把这段切掉，否则均值会被拉低十几帧。
+
+
 
 | 现象 | 处理 |
 | --- | --- |
