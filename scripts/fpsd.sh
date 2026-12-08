@@ -102,11 +102,18 @@ while true; do
   # 优先 topResumedActivity，其余写法只在没有 top 时回退（见 scripts/top_activity.awk）
   if [ "$fg" = "-1" ] || [ $((now - fg_checked_at)) -ge 10000 ]; then
     act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
-    case "$act" in
-      *$TARGET_PKG*) fg=1 ;;
-      *)             fg=0 ;;
-    esac
-    fg_checked_at=$now
+    if [ -n "$act" ]; then
+      case "$act" in
+        *$TARGET_PKG*) fg=1 ;;
+        *)             fg=0 ;;
+      esac
+      fg_checked_at=$now
+    else
+      # dumpsys 被限流 / 超时的时候输出是空的，不能当成"退到后台"——那会让浮层白藏 10 秒。
+      # 保持上一次判断，3 秒后再试；首轮就拿不到输出时先按前台试采样。
+      [ "$fg" = "-1" ] && fg=1
+      fg_checked_at=$((now - 7000))
+    fi
     csv_init
   fi
 
