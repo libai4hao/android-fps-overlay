@@ -130,4 +130,6 @@ apksigner sign --ks build\debug.jks --out app.apk aligned.apk
 6. 等 Release 工作流跑完（约 20–35 秒），**顺手看一眼 CI 是不是绿的**——tag 指到红提交上等于没发完
 7. `gh release view vX.Y` 确认 `app.apk` 与 `app.apk.sha256`，下载后用 `apksigner verify --print-certs` 复核指纹
 
+补发或重跑走 `workflow_dispatch` 时，输入框里的 tag 就是检出目标：工作流先校验格式、再按 `ref` 检出该标签，并比对 `HEAD` 与 `refs/tags/<tag>` 的 SHA。标签不存在或填错会直接失败，不会悄悄拿主分支的源码打出同版本号的包。
+
 本地与 CI 的 APK 字节通常不同（v1 签名带时间戳），只要证书指纹一致就能互相覆盖安装。

@@ -33,9 +33,9 @@ fps = (totalFrames_now - totalFrames_prev) / (t_now - t_prev)
 除此之外还做了两道校验：
 
 - 采样间隔 `dt` 必须落在 400ms–4000ms，否则丢弃（dumpsys 卡顿时不写脏数据）
-- 结果必须在 5–180fps，且不超过刷新率（超过说明是采样抖动，直接钳到刷新率）
+- 结果超过 180fps 直接丢弃（只可能是采样抖动）；读数高于当前刷新率时钳到刷新率；低于 5fps 不丢，记为 `stall` 并计入导出汇总
 
-解析与算速率拆成了两个 awk 文件（`scripts/timestats.awk`、`scripts/fps_delta.awk`），`fpsd.sh` 只负责调度与落盘。拆开的原因不只是好读：这两个文件可以用真实快照在电脑上直接跑单测，不需要手机（见 [testing.md](testing.md)）。
+解析与算速率拆成了几个 awk 文件（`scripts/timestats.awk` 抠每层计数、`select_layer.awk` 选活跃图层、`fps_delta.awk` 算速率），`fpsd.sh` 只负责调度与落盘。拆开的原因不只是好读：这些文件可以用真实快照在电脑上直接跑单测，不需要手机（见 [testing.md](testing.md)）。
 
 ## 3. 图层匹配
 
@@ -48,6 +48,25 @@ pkg/Activity#123457                        <- 窗口层，只在 UI 变化时出
 
 必须匹配带 `SurfaceView` 的那层，否则拿到的是窗口层的零星帧。同时 `#id` 每次启动会变，所以匹配用包名 + `SurfaceView` 关键字，不用固定 id。
 
+同一时刻可能有**多个**匹配的 SurfaceView：Activity 重建后旧实例可能还留在 dump 里、分屏、或者 ROM 干脆保留已销毁图层的累计统计。这时不能按"累计帧数最多"挑：
+
+```
+图层            累计帧数   这一秒
+旧 SurfaceView   50000     0        <- 已经不出帧
+新 SurfaceView     180     120      <- 当前真正在出帧
+```
+
+按总量挑会一直锁死在旧图层上，读到 0 然后触发重建基线，来回抖。所以 `timestats.awk` 只负责把每个图层的计数抠出来，`select_layer.awk` 拿上一拍的快照比**帧差**再选：
+
+1. 帧差 > 0 的优先（这一秒还在长）
+2. 上一拍没有的（新图层）次之：基线待建，这一拍只记基线不出读数
+3. 帧差为 0 的最后
+4. 同档再比帧差、累计帧数，最后回退到上次选中的图层，避免两拍之间来回跳
+
+图层切换时 `fpsd.sh` 自动重建差分基线（换图层后累计值不是同一个基数），代价是切层那一拍没有读数。
+
+这套逻辑是否必要取决于 ROM：如果 `-clear` 之后旧图层会从 dump 里消失，多图层只是理论问题；如果 ROM 保留旧统计，这就是读数停住的直接原因。两种都要在目标机上验证。
+
 ## 4. 数据怎么送到 App
 
 App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名权限），所以采集必须在 `adb shell`（uid 2000）里跑。
@@ -57,15 +76,25 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 | 方案 | 结论 |
 | --- | --- |
 | App 直接 `Runtime.exec("dumpsys ...")` | 权限拒绝 |
-| 写到 `/data/local/tmp/` 让 App 读 | SELinux 拦截，App 读不到 |
 | localhost socket | 可行但多一层进程和端口，收益不大 |
-| **写到 App 的 external files 目录** | **可行**：`/sdcard/Android/data/<pkg>/files/` shell 可写、App 可读 |
+| 只写 App 的 external files 目录 | `/sdcard/Android/data/<pkg>/files/` shell 可写、App 名义上可读；真机上文件属主是 shell（0660），部分 ROM 的 FUSE/SELinux 会把 App 挡在外面 |
+| 写 `/data/local/tmp/fps.txt` | 0644，App 可读（实测可行），`shell` 与 `adb shell` 都能写 |
 
-于是约定一个极简协议：文件里一行 `"<fps> <hz>"`，游戏不在前台时写 `"-- 0"`。App 每 500ms 读一次，超过 6 秒没更新、读到 `--`、或没有文件时，直接隐藏浮层（不留灰色旧值）。
+所以**两份都写**：先更新 external files（历史路径，`export-logs` 与 CSV 同目录，便于对照），再镜像一份到 `/data/local/tmp/fps.txt`。
+
+协议是一行 `"<fps> <hz>"`，游戏不在前台时写 `"-- 0"`。App 每 500ms 读一次，**按更新时间挑新鲜的那份**：
+
+- 两个候选按 `lastModified` 从新到旧排，最新的一份超过 6 秒没更新就直接判过期、隐藏浮层
+- 新鲜的里读到 `--` 就隐藏，不拿另一份的旧数字顶上
+- 一份读不到（权限 / 空文件 / 半截写入）就试下一份；只有两份都过期才隐藏
+
+早期版本只判 `/data/local/tmp/fps.txt`「存在且可读」，镜像写失败时那份会停在旧内容，external files 明明在更新，浮层却按过期隐藏。现在按新鲜度选，并在 logcat 里打实际读的路径。
 
 ## 5. 前台判断
 
-每 10 秒执行一次 `dumpsys activity activities | grep topResumedActivity`，命中目标包名才开始采样。这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。
+每 10 秒执行一次 `dumpsys activity activities`，只 dump 一次，然后交给 `scripts/top_activity.awk` 取前台行：先找 `topResumedActivity`，没有（或为 `null`）才依次退回 `mResumedActivity:` / `ResumedActivity:` 等写法。命中目标包名才开始采样，这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。
+
+不用 `grep -m1` 的原因：有的 ROM 会同时输出多个相关字段、还按 Display 分段各来一份，取"第一个匹配"可能正好是别的 Display 的 resumed 行，前台判断就翻了。优先级写死之后，多种排列顺序都有 fixture 覆盖。
 
 频率是压出来的：`dumpsys activity` 要拿 ActivityManager / WindowManager 的锁，3 秒一次（还带一次补偿调用）在 120fps 游戏里会变成肉眼可见的周期性卡顿。现在 10 秒一次、只 dump 一次。
 
@@ -101,3 +130,16 @@ alpha = 0.8f;
 - **1 秒窗口**：突发掉帧会被平均，短于 1 秒的尖峰可能只体现为一次偏低读数
 - **presented ≠ rendered**：统计的是上屏帧，如果应用渲染了但没提交（buffer 复用），不计入
 - **计数器精度**：部分 ROM 的 `totalFrames` 是批量更新，会出现连续两秒 0 再突然补上，这也是需要 `dt` 合法性校验的原因
+
+## 10. 前台服务与 target SDK
+
+当前 `minSdkVersion=26`、`targetSdkVersion=30`，是刻意停在这里的：`OverlayService` 用 `startForeground()` 常驻，但 Manifest 里没有 `android:foregroundServiceType`。target 30 下这不构成运行故障，但往上就要重新设计：
+
+| target | 影响 |
+| --- | --- |
+| 31（Android 12） | 后台启动前台服务受限，开机广播里 `startForegroundService` 可能被拒 |
+| 34（Android 14+） | 必须声明 `foregroundServiceType` 与对应权限，否则启动即崩 |
+
+升级前要做的：先确定这个服务算哪一类（悬浮窗常驻更适合 `specialUse`，需要在 Play 上说明用途）、补 `FOREGROUND_SERVICE_SPECIAL_USE` 权限、回归开机广播与后台拉起、确认悬浮窗与通知的行为。**不要先提 target 再补兼容**，那会把"能跑"变成"开机崩"。
+
+`BootReceiver` 目前保持 `exported="true"`（部分 ROM 的开机广播只投递给导出组件），靠 Action 白名单收口，异常也会写 logcat（`FpsOverlay`）。如果目标 ROM 能把 `BOOT_COMPLETED` 投给非导出 Receiver，可以改成 `false` 进一步收窄。

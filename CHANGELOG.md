@@ -2,6 +2,25 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 未发布
+
+第二轮代码复查的修复，偏向可靠性与发布安全，读数口径不变。
+
+**修复**
+
+- **图层选择改按帧差**：同包存在多个 SurfaceView 时（Activity 重建、旧实例残留、ROM 保留已销毁图层的统计），旧实现按"累计帧数最多"选，会一直锁死在已经不出帧的旧图层上，读到 0 再触发重建基线、来回抖。现在 `timestats.awk` 报出所有候选图层，`select_layer.awk` 用上一拍快照的帧差挑"这一秒还在出帧"的那个；切层那一拍只重建基线、不出读数。
+- **手动发布按标签检出源码**：`release.yml` 的 `workflow_dispatch` 以前只校验 `versionName` 与输入的 tag 相同，但 `checkout` 没指定 `ref`，构建的可能是触发时所在分支——同版本号的分支代码能通过校验。现在按输入的 tag 检出，并比对 `HEAD` 与 `refs/tags/<tag>` 的 SHA。
+- **浮层按新鲜度读文件**：以前只判 `/data/local/tmp/fps.txt` 是否存在、可读，镜像写失败时它停在旧内容，external files 明明在更新，浮层却被判过期隐藏。现在两份候选按 `lastModified` 择优，新鲜的里读到 `--` 就隐藏，一份读不到再试另一份，并记录实际来源路径。
+- **前台判断固定优先级**：`dumpsys activity` 的输出改由 `top_activity.awk` 解析，先取 `topResumedActivity`，为 `null` 或缺失时才退回 `mResumedActivity:` / `ResumedActivity:`，避免 `grep -m1` 命中别的 Display 的 resumed 行。
+- **部署脚本 fail-fast**：`adb push` / `chmod` / 起进程 / `am start` 逐个检查退出码，失败立即抛出并停止；临时目录清理放进 `finally`。
+- **包名校验**：`-Package` 在写入设备端脚本前按 `^标识符(\.标识符)+$` 校验，挡住分号、换行、`$()` 这类能拼出额外命令的输入。
+- **日志导出检查 `adb pull`**：拉取失败不再打印"已导出"，也只把本次成功的文件计入汇总；跨天趋势用新增的 `-AllDays` 显式打开。
+- `BootReceiver` 加 Action 白名单，拉起失败写 logcat（以前所有异常静默吞掉）。
+
+**文档**
+
+- `docs/architecture.md` 的图层匹配、数据传递、前台判断三节按实际实现重写，并补了「前台服务与 target SDK」：target 30 是刻意停的版本，升 31/34 前要先定前台服务类型与权限。
+
 ## 1.3 — 2026-12-08
 
 真机实测驱动的一轮：解析口径、浮层可靠性、采集存活三块。

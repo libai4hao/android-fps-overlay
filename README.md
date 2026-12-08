@@ -79,7 +79,7 @@
 
 - **重启手机后要重跑一次 `start-mobile.cmd`**：无 root 时 shell 进程不会开机自启；浮层 App 有开机广播自启（`BOOT_COMPLETED` 等系统广播，ROM 可能裁剪），但没有采集脚本就没有数据
 - **敏感界面会被系统隐藏**：悬浮窗授权页、安装器等界面会强制隐藏第三方悬浮窗（防点击劫持），这是系统行为，不是 bug
-- **只统计指定包的 SurfaceView 图层**：分屏、小窗、多实例场景需要自行调整匹配规则（`scripts/fpsd.sh` 顶部）
+- **只统计指定包的 SurfaceView 图层**：同包有多个 SurfaceView 时按帧差选当前出帧的那个；分屏、小窗、多实例场景需要自行调整匹配规则（`scripts/fpsd.sh` 顶部）
 - **采集精度约 ±1 帧**：1 秒窗口的固有误差；需要更细粒度可自行把窗口改长或加平滑
 - **画面长时间完全冻结时日志有空档**：连续 3 秒零帧会重建基线，因此只保证记下开头几条 `stall`，之后到重新出帧前可能没有样本行
 - **点了「关闭浮层」就不会自己回来**：位置记在 `files/pos.txt`，写成 `off` 后守护脚本也不再拉起；想恢复改回 `top_left` 或重跑 `start-mobile.cmd`
@@ -96,8 +96,10 @@ app/            Android 悬浮窗工程（无第三方依赖，纯 framework API
 scripts/        推到手机 /data/local/tmp 后常驻
   fpsd.sh         采集：读 timestats → 写共享文件 + CSV
   fpsd_guard.sh   看护：进程不在 / 数据卡死就重启
-  timestats.awk   解析一次 timestats 快照，取出目标图层计数
+  timestats.awk   解析一次 timestats 快照，取出所有候选 SurfaceView 图层的计数
+  select_layer.awk 用两拍之间的帧差挑出当前出帧的图层
   fps_delta.awk   由帧差与耗时算速率，做区间过滤与钳制
+  top_activity.awk 从 dumpsys activity 里取前台 Activity（topResumedActivity 优先）
 tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
   lib/Common.ps1  纯函数：设备解析、日志统计、SDK/JDK 定位
   build-apk.ps1   一条命令构建签名 APK
@@ -120,9 +122,9 @@ pwsh -File tests\run-tests.ps1 -Only Pester # 只跑 PowerShell 侧
 bash tests/shell/run.sh                     # 只跑 awk/sh 侧（Git Bash 亦可）
 ```
 
-测试不依赖手机：`tests/fixtures/` 里放了两份真实的 `timestats -dump` 快照，用来验证图层匹配（不会误取窗口层）、帧差计算、越界丢弃与刷新率钳制。详情见 [docs/testing.md](docs/testing.md)。
+测试不依赖手机：`tests/fixtures/` 里放了真实的 `timestats -dump` 快照和构造的双图层快照，用来验证图层匹配（不会误取窗口层）、多图层按帧差选层、帧差计算、越界丢弃、刷新率钳制与前台 Activity 解析。详情见 [docs/testing.md](docs/testing.md)。
 
-CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 用 secret 里的固定 keystore 构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases（缺 keystore secret 会直接失败，不会发出调试签名的包）。发布签名的配置见 [docs/build.md](docs/build.md#发布签名)。
+CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 按标签检出源码（并核对 SHA）、用 secret 里的固定 keystore 构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases（缺 keystore secret 会直接失败，不会发出调试签名的包）。发布签名的配置见 [docs/build.md](docs/build.md#发布签名)。
 
 ## 隐私
 

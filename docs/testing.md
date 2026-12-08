@@ -6,19 +6,27 @@
 
 | 层 | 位置 | 依赖 | 覆盖内容 |
 | --- | --- | --- | --- |
-| awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配、帧差、过滤与钳制、脚本语法与换行 |
+| awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、脚本语法与换行 |
 | Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测 |
 | 真机冒烟 | `tools/start-mobile.ps1` 的第 5 步 | 一台手机 | 按下限：进程在、窗口在、读数非空 |
 
-## 两个解析器的契约
+## 解析器的契约
 
-`scripts/timestats.awk` 吃一次 `dumpsys SurfaceFlinger --timestats -dump` 的快照，吐一行：
+`scripts/timestats.awk` 吃一次 `dumpsys SurfaceFlinger --timestats -dump` 的快照，**每个匹配图层吐一行**：
 
 ```
 <图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames>
 ```
 
-同一图层在 dump 里会按刷新率切成多块（120Hz / 60Hz），解析器逐块累加，并给出去重后的分桶串（如 `120:1588,60:48`）供下一步判断"这段时间到底跑在几 Hz"。
+同一图层在 dump 里会按刷新率切成多块（120Hz / 60Hz），解析器逐块累加，并给出去重后的分桶串（如 `120:1588,60:48`）供下一步判断"这段时间到底跑在几 Hz"。它不决定用哪个图层 —— 一个包可能同时有多个 SurfaceView，判活跃要看两拍之间的差值。
+
+`scripts/select_layer.awk` 读这一拍的图层清单（stdin/文件）和上一拍快照（`-v prev=`），吐一行：
+
+```
+<图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames> <帧差|->
+```
+
+选层规则：帧差 > 0 的 > 上一拍没有的（新图层）> 帧差为 0 的；同档比帧差、累计帧数，最后回退上次选中的图层。帧差为 `-` 表示基线待建（新图层或计数器被 `-clear` 重置），调用方只记基线、不出读数。
 
 `scripts/fps_delta.awk` 吃 `d = 帧差`、`t = 毫秒`、可选 `pb` / `cb`（前后两次分桶串）或 `hz`，吐 `<fps> <note> <hz>`，或者**什么都不吐**（表示这条样本该丢弃）。丢弃规则：
 
@@ -27,21 +35,27 @@
 - fps 超过 `hz` 时钳到 `hz`，`note` 标成 `clamp`
 - 只有 0–4 帧时 `note` 为 `stall`（照常输出，计入汇总）
 
-这两条契约是测试的锚点：只要输出格式不变，内部实现怎么改都不会惊到调用方（`fpsd.sh` 用 `set -- $res` 取值）。
+`scripts/top_activity.awk` 吃 `dumpsys activity activities` 的输出，吐**一行**前台 Activity 记录：优先 `topResumedActivity`，为 `null` 或不存在时退回 `mResumedActivity:` / `ResumedActivity:` 等写法，都没有则不输出。
+
+这些契约是测试的锚点：只要输出格式不变，内部实现怎么改都不会惊到调用方（`fpsd.sh` 用 `set -- $res` 取值）。
 
 ## 覆盖的用例
 
-shell 侧（21 条，全部不需要网络）：
+shell 侧（35 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）
-- 两份快照相减 = 118 帧差，端到端读数 `118 ok 120`
+- 双图层：旧实例累计 50000、已停止出帧，当前实例累计 180 → 选当前实例；窗口层（不带 SurfaceView）不进候选
+- 新图层未出现在上一拍 → 选中它且帧差为 `-`；首拍无基线 → 退回累计帧数最多的图层
+- 计数器被重置（帧差为负）→ 帧差记 `-`，不出读数
+- 三拍端到端：冷启动建基线 → 图层切换（帧差 120）→ 同图层出读数 `120 ok 120`
 - 钳制（130 → 120 `clamp`）、刷新率未知时不钳制
 - 区间过滤：`t=100`、`t=5000`、`d=190` 均无输出；`t=400` 边界保留；`d=0` 输出 `0 stall`
 - 四舍五入（117.5 → 118、118.75 → 119）
-- `sh -n` 语法检查；四个设备端文件不得含 CRLF
+- 前台解析：`topResumedActivity` 优先于更早出现的 `ResumedActivity`；无 top 时回退；top 为 `null` 时回退；完全没有时不输出
+- `sh -n` 语法检查；六个设备端文件不得含 CRLF
 
-Pester 侧（38 条）：
+Pester 侧（41 条）：
 
 - `adb devices` 输出解析：表头、守护进程日志、`offline` / `unauthorized` 都要正确处理
 - 设备选择：唯一在线、指定序列号、指定了离线设备、无设备、多台在线（后三种必须报错）
@@ -50,6 +64,7 @@ Pester 侧（38 条）：
 - 路径探测：build-tools 取最高版本、android.jar 优先 34 且能回退、非 SDK 目录与缺 javac 的 JDK 必须报错
 - JDK 版本：`javac 1.8.0_221` / `17.0.21` / `21` 三种写法都要解析成主版本，解析失败返回 0（由探测逻辑判为不达标）
 - 启动自检：进程/窗口/读数三项判空与计数为 0 的失败路径
+- 包名校验：常见包名通过；单段、数字开头、空串，以及带 `;`、`&&`、换行、`$()` 的注入尝试全部拒绝
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
 
 ## 本地运行
@@ -71,7 +86,7 @@ pwsh -File tests\run-tests.ps1 -Only Pester  # 只 Pester
 2. `pester`：安装 Pester 后跑 `tests/run-tests.ps1 -Only Pester`
 3. `apk`：JDK 17 + runner 自带 Android SDK，跑 `tools/build-apk.ps1`，再断言包内有 `classes.dex`、签名可验、`aapt2 dump badging` 正常，产物上传为 artifact
 
-`release.yml` 在 `v*` 标签上复用同一构建，额外做两件事：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1），以及生成 `app.apk.sha256` 一并上传。
+`release.yml` 在 `v*` 标签上复用同一构建，额外做三件事：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1）、生成 `app.apk.sha256` 一并上传、**手动触发时按输入的标签检出源码**（`checkout` 带 `ref`，并核对 HEAD 与 `refs/tags/<tag>` 的 SHA 一致，避免在同版本号的分支上构建出"看起来合法"的包）。
 
 ## 加用例
 
