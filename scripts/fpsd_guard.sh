@@ -26,6 +26,10 @@ while true; do
   n=$(pgrep -f "sh $DAEMON" | wc -l)
   if [ "$n" -lt 1 ]; then
     start_daemon
+  elif [ "$n" -gt 1 ]; then
+    # 两个采集进程会同时写 CSV，产生重复行/跳秒：只留最新的（pid 升序，旧的在前面）
+    echo "$(date +%T) guard: 发现 ${n} 个 fpsd，保留最新" >> "$LOG"
+    kill $(pgrep -f "sh $DAEMON" | awk 'NR>1') 2>/dev/null
   else
     # mtime 取不到（文件尚未生成/不支持 -r）视为新鲜：宁可不杀也不误判 stale 重启
     mt=$(date -r "$FPSFILE" +%s 2>/dev/null)

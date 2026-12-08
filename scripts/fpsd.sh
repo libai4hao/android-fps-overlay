@@ -65,6 +65,7 @@ csv_init() {
 
 prev=""
 prevt=0
+tick=0
 need_clear=0
 fg_checked_at=0
 fg=-1
@@ -75,10 +76,10 @@ prevb=""
 
 echo "$(date +%T) daemon start pid=$$" >> "$SLOG"
 csv_init
+tick=$(now_ms)
 
 while true; do
   now=$(now_ms)
-  loop_start=$now
 
   # 前台判断：最多 10 秒一次，且只 dump 一次（每次 dumpsys activity 都要拿 AM/WM 的锁，
   # 3 秒一轮、还带一次补偿调用，在 120fps 游戏里会变成周期性卡顿）
@@ -102,6 +103,7 @@ while true; do
       lastidle=$now
     fi
     sleep 2
+    tick=$(now_ms)
     continue
   fi
 
@@ -117,6 +119,9 @@ while true; do
 
   # 只取带 SurfaceView 的图层：窗口层只在 UI 变化时出帧，会把数字拉得很低
   res=$(timeout 5 dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE")
+  # 差分用"取完快照"的时刻，而不是这一拍的起点：dump 本身要 150–300ms，
+  # 用起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高（clamp 的主因）
+  dump_at=$(now_ms)
 
   # id / 总帧数 / 刷新率分桶 / 合并 averageFPS；第 5 列 droppedFrames 只进 CSV 不进计算
   id=""; tf=""; bk=""; avg=""
@@ -128,7 +133,7 @@ while true; do
   # 只在同一图层之间做差分：切图层时累计值不是同一个基数
   if [ -n "$prev" ] && [ -n "$tf" ] && [ "$id" = "$previd" ] && [ "$tf" -ge "$prev" ]; then
     d=$((tf - prev))
-    t=$((now - prevt))
+    t=$((dump_at - prevt))
     # 合法性与钳制都在 fps_delta.awk 里，非法样本不输出
     cal=$(awk -v d="$d" -v t="$t" -v pb="$prevb" -v cb="$bk" -f "$AWK_FPS")
     if [ -n "$cal" ]; then
@@ -141,7 +146,7 @@ while true; do
   fi
 
   if [ -n "$tf" ]; then
-    prev=$tf; prevt=$now; previd=$id; prevb=$bk
+    prev=$tf; prevt=$dump_at; previd=$id; prevb=$bk
   else
     prev=""; prevt=0
   fi
@@ -149,9 +154,11 @@ while true; do
   # 连续 3 秒零帧：可能锁在旧图层上，下一轮重建基线
   if [ "$zeros" -ge 3 ]; then need_clear=1; zeros=0; fi
 
-  # 固定 1 秒节拍：dump 本身要花几百毫秒，直接 sleep 1 会让周期变成 1.4 秒左右，
-  # 采样点越走越偏、clamp 变多。这里只补差额，最短留 0.1 秒。
-  spent=$(( $(now_ms) - loop_start ))
-  wait=$(awk -v s="$spent" 'BEGIN { w = (1000 - s) / 1000; if (w < 0.1) w = 0.1; printf "%.2f", w }')
-  sleep "$wait"
+  # 固定 1 秒节拍用绝对锚点推进，而不是"每轮补差额"：补差额会把每轮的 fork/sleep
+  # 开销（约 50–60ms）累加进去，实测周期变成 1.06 秒，约 18 秒就越过一个整秒，
+  # CSV 里表现为规律性缺一条。锚点法不受单轮开销影响，落过的整秒直接跳过、不补拍。
+  tick=$((tick + 1000))
+  cur=$(now_ms)
+  while [ "$tick" -le "$cur" ]; do tick=$((tick + 1000)); done
+  sleep $(awk -v d=$((tick - cur)) 'BEGIN { printf "%.2f", d / 1000 }')
 done

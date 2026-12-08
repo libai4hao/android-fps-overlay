@@ -35,6 +35,18 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
 
 采样间隔抖动会放大差分结果。脚本已做两道保护：`dt` 限定 400–4000ms、结果钳制到 `displayRefreshRate`。若仍出现，说明 `displayRefreshRate` 没读到（个别 ROM 该字段缺失），可临时在 `fpsd.sh` 里把它换成固定值。
 
+## CSV 里时间戳不是逐秒 / 每十几秒缺一条
+
+用这个一眼判断：
+
+```powershell
+pwsh -NoProfile -Command "Get-Content fps-YYYYMMDD.csv | Select-Object -Skip 1 | ForEach-Object { ($_ -split ',')[0] } | Group-Object | Where-Object Count -gt 1"
+```
+
+- **约每 18 秒缺一条、整局平均 1.06 秒一行**：旧版按"每轮补差额"排节拍（`sleep 1000-本轮耗时`），单轮的 fork/sleep 开销会累加进周期。已改为绝对锚点推进，正常情况下应当逐秒连续。
+- **出现重复时间戳（同一秒两行，一行 `clamp` 一行 `ok`）**：设备上同时跑了两个 `fpsd.sh`。两个进程各 dump 一次、各写一行。查 `pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l`，大于 1 就是这个问题；`fpsd_guard.sh` 和 `tools\keepalive.ps1` 现在都会只保留最新的那个。
+- **中间整整断掉几分钟**：采集进程被 ROM 清了，见下一节。
+
 ## 窗口根本没出现（权限相关）
 
 | 现象 | 处理 |

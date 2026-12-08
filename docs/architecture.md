@@ -65,7 +65,9 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 
 ## 5. 前台判断
 
-每 3 秒执行一次 `dumpsys activity activities | grep topResumedActivity`，命中目标包名才开始采样。这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。
+每 10 秒执行一次 `dumpsys activity activities | grep topResumedActivity`，命中目标包名才开始采样。这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。
+
+频率是压出来的：`dumpsys activity` 要拿 ActivityManager / WindowManager 的锁，3 秒一次（还带一次补偿调用）在 120fps 游戏里会变成肉眼可见的周期性卡顿。现在 10 秒一次、只 dump 一次。
 
 ## 6. 悬浮窗
 
@@ -88,7 +90,13 @@ alpha = 0.8f;
 - `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；`fps.txt` 超过 120 秒没更新也重启；浮层 App 进程不在就 `am start --ez silent true`（静默模式，不弹界面）
 - 采集进程用 `setsid` 启动，父进程挂到 init 下，`adb disconnect` 后继续运行
 
-## 8. 误差来源
+## 8. 采样节拍
+
+1 秒一拍，用**绝对锚点**推进（`tick += 1000`，睡到下一个 tick），不是"每轮补差额（1000 - 本轮耗时）"。补差额会把每轮的 fork/sleep 开销（约 50–60ms）累加进去：实测周期变成 1.06 秒，约 18 秒就越过一个整秒，CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响；某一拍超时就直接跳到下一个整秒，不补拍（补拍会产生重复时间戳）。
+
+帧数差分的时间窗取"两次 dump 各自完成的时刻"，不是这一拍的起点。`dumpsys --timestats -dump` 本身要 150–300ms，拿起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高、撞上刷新率上限被钳制（CSV 里 `clamp`）。
+
+## 9. 误差来源
 
 - **1 秒窗口**：突发掉帧会被平均，短于 1 秒的尖峰可能只体现为一次偏低读数
 - **presented ≠ rendered**：统计的是上屏帧，如果应用渲染了但没提交（buffer 复用），不计入
