@@ -321,3 +321,26 @@ Describe 'Resolve-SigningConfig' {
         $s.KeyPass | Should -Be 'kp'
     }
 }
+
+Describe 'Test-AndroidPackageName' {
+    It '接受常见包名' {
+        Test-AndroidPackageName -Name 'com.tencent.tmgp.dfm' | Should -BeTrue
+        Test-AndroidPackageName -Name 'com.example.game_2' | Should -BeTrue
+        Test-AndroidPackageName -Name 'a.b' | Should -BeTrue
+    }
+
+    It '拒绝单段、数字开头、空串' {
+        Test-AndroidPackageName -Name 'game' | Should -BeFalse
+        Test-AndroidPackageName -Name 'com.2game.app' | Should -BeFalse
+        Test-AndroidPackageName -Name '' | Should -BeFalse
+        Test-AndroidPackageName -Name '  ' | Should -BeFalse
+    }
+
+    It '拒绝能拼出 shell 命令的字符' {
+        Test-AndroidPackageName -Name 'com.example.game; reboot' | Should -BeFalse
+        Test-AndroidPackageName -Name 'com.example.game && rm -rf /data/local/tmp/x' | Should -BeFalse
+        Test-AndroidPackageName -Name "com.example.game`nreboot" | Should -BeFalse
+        Test-AndroidPackageName -Name 'com.example.$(reboot)' | Should -BeFalse
+        Test-AndroidPackageName -Name 'com.example.`game' | Should -BeFalse
+    }
+}

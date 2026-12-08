@@ -32,13 +32,23 @@ param(
     [string]$Adb
 )
 
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
+# 原生命令的退出码由下面的 Invoke-AdbChecked 逐个判，不让 PS 7.4+ 的这个开关抢先抛通用异常
+$PSNativeCommandUseErrorActionPreference = $false
 . (Join-Path $PSScriptRoot 'lib\Common.ps1')
+
+# 包名会原样写进设备端脚本的 TARGET_PKG= 行，必须先校验：
+# 带空格、分号、换行、$() 的"包名"能直接在设备上拼出额外命令。
+if (-not (Test-AndroidPackageName -Name $Package)) {
+    throw "非法 Android 包名：$Package（应形如 com.example.game）"
+}
 
 $appPkg = 'com.doubao.fpsoverlay'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $fpsTxt = "/sdcard/Android/data/$appPkg/files/fps.txt"
-$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats.awk', 'fps_delta.awk')
+$fpsTxtAlt = '/data/local/tmp/fps.txt'
+$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk')
+$remoteAwks = @('timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk')
 
 Write-Host '1) 查找 adb 与设备...'
 $adb = Resolve-AdbPath -Given $Adb
@@ -47,32 +57,51 @@ $dev = Select-AdbDevice -Devices $devices -Serial $Serial
 Write-Host "   adb : $adb"
 Write-Host "   设备: $dev" -ForegroundColor Green
 
+# 每个 adb 操作都单独判退出码：静默失败会让设备上跑着新旧混搭的脚本，
+# 或者权限没设上、进程没起来却照样打印"完成"。
+function Invoke-AdbChecked {
+    param(
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [Parameter(Mandatory)][string]$Action
+    )
+    $out = & $script:adb -s $script:dev @Arguments 2>&1
+    $code = $LASTEXITCODE
+    if ($out) { $out | ForEach-Object { Write-Host "   $($_.ToString())" } }
+    if ($code -ne 0) { throw "$Action 失败（adb 退出码 $code）" }
+}
+
 Write-Host '2) 部署脚本与解析器...'
 # 目标包名写进推送副本，设备端脚本保持通用
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ('fpsd-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-foreach ($name in $remoteFiles) {
-    $src = Join-Path $repoRoot "scripts\$name"
-    $text = Get-Content -LiteralPath $src -Raw -Encoding UTF8
-    if ($name -eq 'fpsd.sh') {
-        $text = $text -replace '(?m)^TARGET_PKG=.*$', "TARGET_PKG=$Package"
+try {
+    New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    foreach ($name in $remoteFiles) {
+        $src = Join-Path $repoRoot "scripts\$name"
+        $text = Get-Content -LiteralPath $src -Raw -Encoding UTF8
+        if ($name -eq 'fpsd.sh') {
+            $text = $text -replace '(?m)^TARGET_PKG=.*$', "TARGET_PKG=$Package"
+        }
+        # 设备端按 LF 解析，Windows 的 CRLF 会让 #!/system/bin/sh 带 \r
+        $dst = Join-Path $tmpDir $name
+        [System.IO.File]::WriteAllText($dst, ($text -replace "`r`n", "`n"), $utf8NoBom)
+        Invoke-AdbChecked -Arguments @('push', $dst, "/data/local/tmp/$name") -Action "推送 $name"
     }
-    # 设备端按 LF 解析，Windows 的 CRLF 会让 #!/system/bin/sh 带 \r
-    $dst = Join-Path $tmpDir $name
-    [System.IO.File]::WriteAllText($dst, ($text -replace "`r`n", "`n"), $utf8NoBom)
-    & $adb -s $dev push $dst "/data/local/tmp/$name" | Out-Null
+
+    $awkList = ($remoteAwks | ForEach-Object { "/data/local/tmp/$_" }) -join ' '
+    Invoke-AdbChecked -Arguments @('shell', "chmod 644 $awkList; chmod 755 /data/local/tmp/fpsd.sh /data/local/tmp/fpsd_guard.sh") -Action '设置设备端权限'
+
+    Write-Host '3) 重启采集与看护（先清旧进程）...'
+    # pkill 没有匹配进程时返回 1，后面跟一条 true 兜住，不让它算部署失败
+    Invoke-AdbChecked -Arguments @('shell', "pkill -f 'sh /data/local/tmp/[f]psd_guard[.]sh'; pkill -f 'sh /data/local/tmp/[f]psd[.]sh'; sleep 1; true") -Action '清理旧采集进程'
+    Invoke-AdbChecked -Arguments @('shell', 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & sleep 1; setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo started') -Action '启动采集与看护'
+
+    Write-Host '4) 拉起浮层...'
+    Invoke-AdbChecked -Arguments @('shell', "am start -n $appPkg/.MainActivity --ez silent true") -Action '拉起浮层 App'
+    Start-Sleep -Seconds 3
+} finally {
+    Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }
-Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
-& $adb -s $dev shell "chmod 644 /data/local/tmp/timestats.awk /data/local/tmp/fps_delta.awk; chmod 755 /data/local/tmp/fpsd.sh /data/local/tmp/fpsd_guard.sh" | Out-Null
-
-Write-Host '3) 重启采集与看护（先清旧进程）...'
-& $adb -s $dev shell "pkill -f 'sh /data/local/tmp/[f]psd_guard[.]sh'; pkill -f 'sh /data/local/tmp/[f]psd[.]sh'; sleep 1" | Out-Null
-& $adb -s $dev shell 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & sleep 1; setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo started' | Out-Null
-
-Write-Host '4) 拉起浮层...'
-& $adb -s $dev shell "am start -n $appPkg/.MainActivity --ez silent true" | Out-Null
-Start-Sleep -Seconds 3
 
 Write-Host '5) 自检...'
 # USB 侧偶发掉线，自检前重新确认设备，失败则重试
@@ -91,7 +120,9 @@ function Invoke-Shell([string]$cmd) {
 # 用 pgrep + 字符类写法，避免 adb shell 自己的命令行把模式匹配上（自检误报的来源）
 $procN = Invoke-Shell "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l"
 $winN  = Invoke-Shell "dumpsys window windows | grep -c '$appPkg}'"
-$val   = Invoke-Shell "cat $fpsTxt 2>/dev/null"
+# 与 App 的读取顺序一致：先 /data/local/tmp（0644，绕开 FUSE），再 external files
+$val   = Invoke-Shell "cat $fpsTxtAlt 2>/dev/null"
+if ([string]::IsNullOrWhiteSpace($val)) { $val = Invoke-Shell "cat $fpsTxt 2>/dev/null" }
 
 $state = Get-SmokeCheckState -ProcLine $procN -WinLine $winN -Reading $val
 

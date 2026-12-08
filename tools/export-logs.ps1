@@ -20,6 +20,9 @@
 .PARAMETER Top
     列出多少条低帧样本，默认 15。
 
+.PARAMETER AllDays
+    汇总 logs/ 下所有 CSV（含历史），默认只汇总本次成功拉取的文件。
+
 .EXAMPLE
     pwsh -File tools\export-logs.ps1 -Top 30
 #>
@@ -28,7 +31,8 @@ param(
     [string]$Serial,
     [string]$Adb,
     [string]$OutDir,
-    [int]$Top = 15
+    [int]$Top = 15,
+    [switch]$AllDays
 )
 
 $ErrorActionPreference = 'Continue'
@@ -48,16 +52,33 @@ if ($files.Count -eq 0) {
     exit 1
 }
 
+$pulled = @()
 foreach ($f in $files) {
     $name = ($f -split '/')[-1]
-    & $adb -s $dev pull $f (Join-Path $OutDir $name) 2>$null | Out-Null
+    $dest = Join-Path $OutDir $name
+    & $adb -s $dev pull $f $dest 2>$null | Out-Null
+    $code = $LASTEXITCODE
+    # 不看退出码就打印"已导出"，失败时会把目录里上次留下的同名文件当成这次的结果
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $dest)) {
+        Write-Host "导出失败：$name（adb 退出码 $code，文件未落盘）" -ForegroundColor Yellow
+        continue
+    }
+    $pulled += $dest
     Write-Host "已导出：$name" -ForegroundColor Green
 }
 
-# 汇总本次导出的全部文件（按天累积，便于看趋势）
+if ($pulled.Count -eq 0) {
+    Write-Host '没有一个文件拉取成功，不做汇总（避免拿旧文件冒充本次导出）。' -ForegroundColor Yellow
+    exit 1
+}
+
+# 默认只汇总本次成功拉取的文件；跨天趋势用 -AllDays 显式打开
+$sources = $pulled
+if ($AllDays) { $sources = @(Get-ChildItem -LiteralPath $OutDir -Filter *.csv | ForEach-Object { $_.FullName }) }
+
 $rows = @()
-Get-ChildItem -LiteralPath $OutDir -Filter *.csv | ForEach-Object {
-    $rows += ConvertFrom-FpsCsvLines -Lines (Get-Content -LiteralPath $_.FullName)
+foreach ($p in $sources) {
+    $rows += ConvertFrom-FpsCsvLines -Lines (Get-Content -LiteralPath $p)
 }
 
 $s = Get-FpsSummary -Rows $rows -Top $Top
@@ -77,4 +98,7 @@ if ($s.LowRows.Count -gt 0) {
 }
 
 Write-Host ''
+$allCount = @(Get-ChildItem -LiteralPath $OutDir -Filter *.csv).Count
+if ($AllDays) { Write-Host "汇总范围：目录内全部 $allCount 个 CSV（含历史）" }
+else { Write-Host "汇总范围：本次导出 $($pulled.Count) 个文件；目录内另有 $($allCount - $pulled.Count) 个历史文件（需 -AllDays 才汇总）" }
 Write-Host "CSV 在：$OutDir" -ForegroundColor Green

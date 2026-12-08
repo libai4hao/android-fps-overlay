@@ -180,6 +180,20 @@ function Get-FpsSummary {
     }
 }
 
+function Test-AndroidPackageName {
+    <#
+    .SYNOPSIS 校验 Android 包名，用于把包名写进设备端脚本前拦截注入。
+    .DESCRIPTION
+        只接受点分标识符：字母开头，段内字母/数字/下划线，至少两段。
+        空格、分号、换行、$() 这类字符一律不通过——它们能拼出额外的 shell 命令。
+    #>
+    [CmdletBinding()]
+    param([string]$Name)
+
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
+    return ($Name -match '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$')
+}
+
 function Get-SmokeCheckState {
     <#
     .SYNOPSIS 把启动自检的三项原始输出归一成布尔状态。
