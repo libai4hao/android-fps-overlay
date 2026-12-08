@@ -21,6 +21,8 @@ import android.widget.TextView;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.util.Arrays;
+import java.util.Comparator;
 
 /**
  * 极简帧率浮层：屏幕上只有一个很小的数字，不拦截触摸、不抢焦点、不遮挡视野。
@@ -50,6 +52,8 @@ public class OverlayService extends Service {
     private boolean stopping = false;
     /** 上一次是否显示数字，只在翻转时打日志，避免刷屏 */
     private Boolean shown = null;
+    /** 上一次读的读数文件，切换时打一条日志 */
+    private String lastPath = "";
     /** tick 计数，用来出心跳日志 */
     private int beats = 0;
 
@@ -256,27 +260,58 @@ public class OverlayService extends Service {
         return s != null ? s : def;
     }
 
-    /** 外部目录里的 fps.txt 属主是 shell（0660），部分 ROM 会挡住 App 读取；优先读 /data/local/tmp 那份 */
-    private File fpsFile() {
-        File alt = new File("/data/local/tmp/fps.txt");
-        if (alt.exists() && alt.canRead()) return alt;
-        return new File(dir(), "fps.txt");
+    /**
+     * 两个候选读数文件：/data/local/tmp 那份权限 0644，绕开部分 ROM 对 external files 的 FUSE 限制；
+     * external files 是历史路径，采集脚本先写它再镜像过去。
+     */
+    private File[] fpsCandidates() {
+        return new File[] { new File("/data/local/tmp/fps.txt"), new File(dir(), "fps.txt") };
     }
 
     private void refresh() {
-        File f = fpsFile();
-        String line = readFirstLine(f);
-        if (line == null) { showIdle("读不到 " + f.getPath()); return; }
-        String[] p = line.trim().split("\\s+");
-        if (p.length < 1 || p[0].equals("--")) { showIdle("读数为 --"); return; }
-        int fps;
-        try { fps = (int) Float.parseFloat(p[0]); } catch (Throwable t) { showIdle("读数无法解析"); return; }
-
         long now = System.currentTimeMillis();
-        // 采集侧断了就藏起来：留旧数字会被误读成当前帧率
-        if (Math.abs(now - f.lastModified()) > STALE_MS) { showIdle("读数过期"); return; }
+        File[] cands = fpsCandidates();
+        // 按更新时间从新到旧试。镜像写 /data/local/tmp 失败时，那份会停在旧内容上，
+        // 只判"存在且可读"会一直读到过期读数、把浮层藏掉，而更新鲜的那份就在旁边。
+        Arrays.sort(cands, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                return Long.compare(b.lastModified(), a.lastModified());
+            }
+        });
 
-        if (shown == null || !shown) Log.i(TAG, "开始显示读数 " + fps + " " + line);
+        long newestAge = now - cands[0].lastModified();
+        if (newestAge > STALE_MS) {
+            showIdle("读数过期（最新 " + cands[0].getPath() + " 已 " + newestAge + "ms 未更新）");
+            return;
+        }
+
+        for (File f : cands) {
+            long age = now - f.lastModified();
+            if (age > STALE_MS) break;              // 后面的只会更旧，不用再看
+            String line = readFirstLine(f);
+            if (line == null) continue;             // 读不到（权限 / 空文件），试下一份
+            String[] p = line.trim().split("\\s+");
+            // "--" 表示游戏不在前台：这份是新鲜的，按它隐藏，不要拿另一份的旧数字顶上
+            if (p.length >= 1 && "--".equals(p[0])) {
+                showIdle("读数为 --（" + f.getPath() + "）");
+                return;
+            }
+            int fps;
+            try { fps = (int) Float.parseFloat(p[0]); } catch (Throwable t) { continue; }
+            showReading(f, fps, age);
+            return;
+        }
+        showIdle("两份读数都不可用");
+    }
+
+    private void showReading(File f, int fps, long age) {
+        String path = f.getPath();
+        if (!path.equals(lastPath)) {
+            Log.i(TAG, "读数来源切到 " + path + "（" + age + "ms 前更新）");
+            lastPath = path;
+        }
+        if (shown == null || !shown) Log.i(TAG, "开始显示读数 " + fps + " from " + path);
         shown = true;
         root.setVisibility(View.VISIBLE);
         tvFps.setText(String.valueOf(fps));

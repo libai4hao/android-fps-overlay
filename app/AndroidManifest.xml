@@ -4,6 +4,9 @@
     android:versionCode="4"
     android:versionName="1.3">
 
+    <!-- 刻意停在 target 30：Service 用 startForeground() 但没有声明 foregroundServiceType。
+         升级 target 之前要先确定前台服务类型（如 specialUse）与对应权限，并回归开机广播、
+         后台启动、悬浮窗生命周期，见 docs/architecture.md 的「前台服务与 target SDK」一节。 -->
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="30" />
 
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -36,6 +39,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
