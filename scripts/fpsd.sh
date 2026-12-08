@@ -65,7 +65,7 @@ csv_init() {
 
 prev=""
 prevt=0
-lastclear=0
+need_clear=0
 fg_checked_at=0
 fg=-1
 lastidle=0
@@ -78,6 +78,7 @@ csv_init
 
 while true; do
   now=$(now_ms)
+  loop_start=$now
 
   # 前台判断：最多 10 秒一次，且只 dump 一次（每次 dumpsys activity 都要拿 AM/WM 的锁，
   # 3 秒一轮、还带一次补偿调用，在 120fps 游戏里会变成周期性卡顿）
@@ -104,14 +105,14 @@ while true; do
     continue
   fi
 
-  # timestats 的累计计数在部分 ROM 上会冻结（表现为一直显示 0），定期重建基线
-  if [ $((now - lastclear)) -ge 110000 ]; then
+  # 计数器冻结的自愈：只在"连续零帧"标记需要时重建基线。
+  # 早期版本每 110 秒无条件 -clear 一次，实测每轮会丢掉 3–4 秒样本（clear + 立即 dump 拿不到增量），
+  # 一局 20 分钟掉十几次，看起来就是"偶尔卡一下、数字断一下"。
+  if [ "$need_clear" = "1" ]; then
     timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
     timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
-    lastclear=$now
+    need_clear=0
     prev=""; prevt=0
-    sleep 1
-    continue
   fi
 
   # 只取带 SurfaceView 的图层：窗口层只在 UI 变化时出帧，会把数字拉得很低
@@ -146,7 +147,11 @@ while true; do
   fi
 
   # 连续 3 秒零帧：可能锁在旧图层上，下一轮重建基线
-  if [ "$zeros" -ge 3 ]; then lastclear=-110000; zeros=0; fi
+  if [ "$zeros" -ge 3 ]; then need_clear=1; zeros=0; fi
 
-  sleep 1
+  # 固定 1 秒节拍：dump 本身要花几百毫秒，直接 sleep 1 会让周期变成 1.4 秒左右，
+  # 采样点越走越偏、clamp 变多。这里只补差额，最短留 0.1 秒。
+  spent=$(( $(now_ms) - loop_start ))
+  wait=$(awk -v s="$spent" 'BEGIN { w = (1000 - s) / 1000; if (w < 0.1) w = 0.1; printf "%.2f", w }')
+  sleep "$wait"
 done

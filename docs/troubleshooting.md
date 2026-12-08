@@ -1,4 +1,4 @@
-# 排错
+﻿# 排错
 
 先看三个现场：
 
@@ -22,7 +22,7 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
 
 ## 数字一直是 0 / 12
 
-- **一直是 0**：连续零帧现在会记为 `stall`，所以 CSV 里出现 stall 是正常记录；但如果整局都是 stall，通常是 `totalFrames` 冻结（部分 ROM 的 timestats 计数会停），脚本每 110 秒 `-clear` 重建基线一次，连续 3 秒零帧也会立刻重建。仍不行就手动执行一次看差值：
+- **一直是 0**：连续零帧现在会记为 `stall`，所以 CSV 里出现 stall 是正常记录；但如果整局都是 stall，通常是 `totalFrames` 冻结（部分 ROM 的 timestats 计数会停），脚本在连续 3 秒零帧时会 `-clear` 重建基线（不再周期性清理，避免丢样本）。仍不行就手动执行一次看差值：
   ```
   adb shell "dumpsys SurfaceFlinger --timestats -dump | grep -A3 'layerName.*SurfaceView' | grep totalFrames"
   sleep 2

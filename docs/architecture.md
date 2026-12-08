@@ -1,4 +1,4 @@
-# 原理说明
+﻿# 原理说明
 
 ## 1. 为什么难：无 root 拿不到帧统计
 
@@ -28,7 +28,7 @@ fps = (totalFrames_now - totalFrames_prev) / (t_now - t_prev)
    ```sh
    now_ms() { awk '{ printf "%d", $1 * 1000 }' /proc/uptime; }
    ```
-2. **计数器冻结**。`timestats` 的累计值在某些 ROM 上会停更（观察到 `totalFrames` 卡住不动，差分恒为 0，表现为浮层一直显示 `0`）。对策是每 110 秒做一次 `--timestats -clear` 重建基线，并立刻重新取基线，避免出现读数空档。
+2. **计数器冻结**。`timestats` 的累计值在某些 ROM 上会停更（观察到 `totalFrames` 卡住不动，差分恒为 0，表现为浮层一直显示 `0`）。对策是检测到"连续 3 秒零帧"时做一次 `--timestats -clear` 重建基线（早期版本是无条件每 110 秒清一次，每次会丢 3–4 秒样本，已去掉）。
 
 除此之外还做了两道校验：
 
