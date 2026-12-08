@@ -161,5 +161,6 @@ while true; do
   tick=$((tick + 1000))
   cur=$(now_ms)
   while [ "$tick" -le "$cur" ]; do tick=$((tick + 1000)); done
-  sleep $(awk -v d=$((tick - cur)) 'BEGIN { printf "%.2f", d / 1000 }')
+  wait_s=$(awk -v d=$((tick - cur)) 'BEGIN { printf "%.2f", d / 1000 }')
+  sleep "$wait_s"
 done

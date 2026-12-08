@@ -47,7 +47,7 @@ $probeGuard  = "pgrep -f 'sh /data/local/tmp/[f]psd_guard[.]sh' | wc -l"
 $startDaemon = 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & echo ok'
 $startGuard  = 'setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo ok'
 # 两个采集进程会同时写 CSV，产生重复行：只保留最新的那个（pgrep 按 pid 升序，旧的在前面）
-$dedupeDaemon = "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | awk 'NR>1' | xargs -r kill 2>/dev/null; echo done"
+$dedupeDaemon = 'for p in $(pgrep -f ''sh /data/local/tmp/[f]psd[.]sh'' | awk ''NR>1''); do kill "$p"; done; echo done'
 
 function Get-Dev {
     param([string]$Want)
