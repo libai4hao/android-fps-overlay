@@ -133,3 +133,5 @@ CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 单测、用 
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
+
+变更记录见 [CHANGELOG.md](CHANGELOG.md)。
