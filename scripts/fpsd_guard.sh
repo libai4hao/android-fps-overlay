@@ -12,6 +12,7 @@ DAEMON=/data/local/tmp/fpsd.sh
 
 LOG=/data/local/tmp/fpsd.log
 FPSFILE=/sdcard/Android/data/$APP_PKG/files/fps.txt
+POSFILE=/sdcard/Android/data/$APP_PKG/files/pos.txt
 
 echo "$(date +%T) guard start pid=$$" >> "$LOG"
 
@@ -39,8 +40,14 @@ while true; do
   fi
 
   if ! pidof $APP_PKG >/dev/null 2>&1; then
-    echo "$(date +%T) guard: start overlay app" >> "$LOG"
-    am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+    # 用户点过「关闭浮层」就别再拉起，否则每 20 秒复活一次
+    pos=$(cat "$POSFILE" 2>/dev/null)
+    if [ "$pos" = "off" ]; then
+      echo "$(date +%T) guard: pos=off, 不拉起浮层" >> "$LOG"
+    else
+      echo "$(date +%T) guard: start overlay app" >> "$LOG"
+      am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+    fi
   fi
 
   sleep 20

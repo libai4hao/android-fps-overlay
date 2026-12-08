@@ -10,6 +10,7 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.IBinder;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -24,11 +25,18 @@ import java.io.FileReader;
 /**
  * 极简帧率浮层：屏幕上只有一个很小的数字，不拦截触摸、不抢焦点、不遮挡视野。
  * 数据来自 shell 侧 fpsd.sh 写入的 fps.txt，内容 "<fps> <hz>"，游戏不在前台时为 "-- 0"。
+ *
+ * 日志：adb logcat -s FpsOverlay 可以看到授权失败、位置切换、生命周期等关键状态。
  */
 public class OverlayService extends Service {
 
+    private static final String TAG = "FpsOverlay";
+
     /** 超过这个时长没更新，视为采集侧断了，隐藏浮层 */
     private static final long STALE_MS = 6000;
+    /** 没拿到悬浮窗权限时 addView 必然失败，按这个间隔重试，授权后自动出现 */
+    private static final long ADD_RETRY_MS = 3000;
+    private static final int ADD_RETRY_MAX = 40;
 
     private WindowManager wm;
     private View root;
@@ -37,15 +45,37 @@ public class OverlayService extends Service {
     private final Handler h = new Handler();
     private String curPos = "";
     private boolean attached = false;
+    private int addRetry = 0;
+    /** pos.txt 写了 off（或读到 off）后置位，tick 不再排队 */
+    private boolean stopping = false;
+    /** 上一次是否显示数字，只在翻转时打日志，避免刷屏 */
+    private Boolean shown = null;
 
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
             try {
                 if (usePos(read("pos.txt", "top_left"))) return;
-                refresh();
-            } catch (Throwable ignored) { }
-            h.postDelayed(this, 500);
+                if (attached) refresh();
+            } catch (Throwable t) {
+                Log.w(TAG, "tick 失败", t);
+            } finally {
+                if (!stopping) h.postDelayed(this, 500);
+            }
+        }
+    };
+
+    private final Runnable addRetryTask = new Runnable() {
+        @Override
+        public void run() {
+            if (stopping || attached) return;
+            if (addRetry >= ADD_RETRY_MAX) {
+                Log.w(TAG, "重试 " + ADD_RETRY_MAX + " 次仍无法添加浮层，退出；请检查悬浮窗权限");
+                stopSelf();
+                return;
+            }
+            addRetry++;
+            tryAddView();
         }
     };
 
@@ -55,6 +85,7 @@ public class OverlayService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        Log.i(TAG, "service create");
         startForeground(1, buildNotification());
         buildOverlay();
         h.post(tick);
@@ -97,11 +128,10 @@ public class OverlayService extends Service {
         tvFps.setGravity(Gravity.CENTER);
         box.addView(tvFps);
 
-        int type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
         lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
-                type,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
@@ -113,12 +143,22 @@ public class OverlayService extends Service {
         root.setVisibility(View.GONE);   // 有读数才显示
         curPos = read("pos.txt", "top_left");
         applyPos(curPos, false);
+        tryAddView();
+    }
+
+    /** 加不上就重试：没授权时 addView 一定失败，用户去打开开关后不该还得手动重启服务 */
+    private void tryAddView() {
+        if (attached || stopping) return;
         try {
             wm.addView(root, lp);
             attached = true;
+            addRetry = 0;
+            Log.i(TAG, "浮层已挂载，pos=" + curPos);
         } catch (Throwable t) {
-            // 没有悬浮窗权限时 addView 抛异常，直接结束，避免前台服务空转
-            stopSelf();
+            attached = false;
+            Log.w(TAG, "addView 失败（第 " + (addRetry + 1) + " 次），多半是没给悬浮窗权限", t);
+            h.removeCallbacks(addRetryTask);
+            h.postDelayed(addRetryTask, ADD_RETRY_MS);
         }
     }
 
@@ -135,7 +175,7 @@ public class OverlayService extends Service {
         lp.x = x;
         lp.y = y;
         if (update && attached) {
-            try { wm.updateViewLayout(root, lp); } catch (Throwable ignored) { }
+            try { wm.updateViewLayout(root, lp); } catch (Throwable t) { Log.w(TAG, "updateViewLayout 失败", t); }
         }
     }
 
@@ -144,12 +184,20 @@ public class OverlayService extends Service {
         if (pos == null) pos = "top_left";
         // 先判 off：位置没变时会被相等判断挡掉，关闭就永远不生效
         if ("off".equals(pos)) {
-            try { if (root != null && wm != null) wm.removeView(root); } catch (Throwable ignored) { }
+            Log.i(TAG, "读到 off，隐藏并停止");
+            stopping = true;
+            h.removeCallbacks(addRetryTask);
+            try {
+                if (attached && root != null && wm != null) wm.removeView(root);
+            } catch (Throwable t) {
+                Log.w(TAG, "removeView 失败", t);
+            }
             attached = false;
             stopSelf();
             return true;
         }
         if (pos.equals(curPos)) return false;
+        Log.i(TAG, "位置切换 " + curPos + " -> " + pos);
         curPos = pos;
         applyPos(pos, true);
         return false;
@@ -184,29 +232,36 @@ public class OverlayService extends Service {
     private void refresh() {
         File f = new File(dir(), "fps.txt");
         String line = readFirstLine(f);
-        if (line == null) { showIdle(); return; }
+        if (line == null) { showIdle("没有 fps.txt"); return; }
         String[] p = line.trim().split("\\s+");
-        if (p.length < 1 || p[0].equals("--")) { showIdle(); return; }
+        if (p.length < 1 || p[0].equals("--")) { showIdle("读数为 --"); return; }
         int fps;
-        try { fps = (int) Float.parseFloat(p[0]); } catch (Throwable t) { showIdle(); return; }
+        try { fps = (int) Float.parseFloat(p[0]); } catch (Throwable t) { showIdle("读数无法解析"); return; }
 
         long now = System.currentTimeMillis();
         // 采集侧断了就藏起来：留旧数字会被误读成当前帧率
-        if (Math.abs(now - f.lastModified()) > STALE_MS) { showIdle(); return; }
+        if (Math.abs(now - f.lastModified()) > STALE_MS) { showIdle("读数过期"); return; }
 
+        if (shown == null || !shown) Log.i(TAG, "开始显示读数 " + fps + " " + line);
+        shown = true;
         root.setVisibility(View.VISIBLE);
         tvFps.setText(String.valueOf(fps));
         tvFps.setTextColor(Color.parseColor(fps >= 110 ? "#8CFFA8" : (fps >= 80 ? "#FFD166" : "#FF8A80")));
     }
 
-    private void showIdle() {
+    private void showIdle(String why) {
+        if (shown == null || shown) Log.i(TAG, "隐藏浮层：" + why);
+        shown = false;
         root.setVisibility(View.GONE);
     }
 
     @Override
     public void onDestroy() {
-        h.removeCallbacks(tick);
-        try { if (root != null && wm != null) wm.removeView(root); } catch (Throwable ignored) { }
+        Log.i(TAG, "service destroy");
+        stopping = true;
+        h.removeCallbacksAndMessages(null);
+        try { if (attached && root != null && wm != null) wm.removeView(root); } catch (Throwable ignored) { }
+        attached = false;
         super.onDestroy();
     }
 }

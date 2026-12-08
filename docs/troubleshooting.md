@@ -40,9 +40,22 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt
 | 现象 | 处理 |
 | --- | --- |
 | `am start` 后无窗口 | 悬浮窗权限没开。设置 → 应用 → 特殊应用权限 → 悬浮窗 → 「帧率浮层」 |
+| 打开权限后仍然没有 | 1.3 起 `addView` 失败会每 3 秒重试（最多 40 次），打开开关后通常几秒内自己出现；老版本会直接 `stopSelf`，必须再 `am start` 一次 |
+| 想看它到底哪一步失败 | `adb logcat -s FpsOverlay`：`addView 失败` / `浮层已挂载` / `隐藏浮层：原因` 都有 |
 | 用 `appops set` 想绕过 | 不行，shell（uid 2000）没有 `MANAGE_APP_OPS_MODES`，会抛 SecurityException，必须走 UI |
 | 在权限设置页/安装器里看不到 | 系统对敏感界面强制隐藏第三方悬浮窗，防点击劫持，退出这些界面即恢复 |
 | 窗口有了但被状态栏压住 | 换到左右下角，或改 `OverlayService.applyPos` 的 `y` 偏移 |
+
+## 点了「关闭浮层」又自己回来了
+
+浮层 App 由 `fpsd_guard.sh` 每 20 秒巡检拉起。1.3 起见 `pos.txt` 写成 `off` 就不再拉起：
+
+```bash
+adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt   # 期望 off
+adb shell 'echo top_left > /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt'  # 想恢复就改回来
+```
+
+再跑一次 `tools/start-mobile.cmd` 也会把位置恢复成左上角。
 
 ## 数字被游戏画面挡住看不见
 
