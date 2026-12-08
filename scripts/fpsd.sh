@@ -90,6 +90,8 @@ prevb=""
 echo "$(date +%T) daemon start pid=$$" >> "$SLOG"
 csv_init
 tick=$(now_ms)
+# 上一轮留下的快照不能当基线：进程刚重启，计数与时间都对不上
+rm -f "$SNAP"
 
 while true; do
   now=$(now_ms)
