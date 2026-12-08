@@ -117,3 +117,17 @@ apksigner sign --ks build\debug.jks --out app.apk aligned.apk
 ## 不构建，直接用现成 APK
 
 如果只是想用，不需要自己编：Release 页面附带了签名好的 `app.apk`，`adb install -r` 即可。自己构建的意义在于可审计（源码只有几百行）和可改包名。
+
+## 发一次版本（checklist）
+
+顺序别跳，2 和 6 是这次真踩到的：
+
+1. 工作区干净；`app/AndroidManifest.xml` 的 `versionName` 与要打的 tag 一致（工作流会校验 `v$versionName == tag`）
+2. 本地先跑 `pwsh -File tests/run-tests.ps1`，以及 `shellcheck -s sh -S warning scripts/*.sh`。CI 的 shellcheck 是 `-S warning`，`cmd $(...)` 这种会触发 SC2046 直接红
+3. 本地出发布包并按上面「发布签名」核对证书 SHA-256
+4. `adb install -r build\app.apk`，进游戏确认浮层出数字（这一步能挡住「空壳发版」）
+5. `git tag -a vX.Y -m "..."`、`git push`、`git push origin vX.Y`
+6. 等 Release 工作流跑完（约 20–35 秒），**顺手看一眼 CI 是不是绿的**——tag 指到红提交上等于没发完
+7. `gh release view vX.Y` 确认 `app.apk` 与 `app.apk.sha256`，下载后用 `apksigner verify --print-certs` 复核指纹
+
+本地与 CI 的 APK 字节通常不同（v1 签名带时间戳），只要证书指纹一致就能互相覆盖安装。
