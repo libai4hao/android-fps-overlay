@@ -65,17 +65,17 @@ eq '窗口层（不带 SurfaceView）不进候选' '0' "$got"
 # ---------- select_layer.awk：按帧差挑活跃图层 ----------
 
 got=$(awk -v prev="$fixtures/timestats_two_layers_prev.txt" -v last=4001 -f "$sel" "$tmp/two.txt")
-eq '双图层：选本秒出帧的新图层，而不是累计帧数最多的旧图层' '4002 180 120:180 120.0 0 120' "$got"
+eq '双图层：选本秒出帧的新图层，而不是累计帧数最多的旧图层' '4002 180 120:180 120.0 0 120 120:60' "$got"
 
 got=$(awk -v prev="$fixtures/timestats_old_only_prev.txt" -f "$sel" "$tmp/two.txt")
-eq '新图层未出现在上一拍：选中它且帧差记 -' '4002 180 120:180 120.0 0 -' "$got"
+eq '新图层未出现在上一拍：选中它且帧差记 -' '4002 180 120:180 120.0 0 - -' "$got"
 
 got=$(awk -v prev='' -f "$sel" "$tmp/two.txt")
-eq '首拍无基线：退回累计帧数最多的图层（只为建基线）' '4001 50000 120:50000 121.0 7 -' "$got"
+eq '首拍无基线：退回累计帧数最多的图层（只为建基线）' '4001 50000 120:50000 121.0 7 - -' "$got"
 
 # 计数器被 -clear 重置（帧数为负差）：按基线待建处理，输出 - 而不是负数
 got=$(awk -v prev="$fixtures/timestats_reset_prev.txt" -f "$sel" "$tmp/two.txt")
-eq '帧数为负差时不出读数（帧差记 -）' '4002 180 120:180 120.0 0 -' "$got"
+eq '帧数为负差时不出读数（帧差记 -）' '4002 180 120:180 120.0 0 - -' "$got"
 
 # ---------- fps_delta.awk ----------
 
@@ -94,7 +94,8 @@ eq '边界 400ms 保留' '118 ok 120' "$(calc 47 400 120)"
 # ---------- 端到端：三拍快照 -> 选图层 -> 帧差 -> 一次读数 ----------
 
 # 第一拍（无基线）：4001=50000、4002=60，只能拿累计帧数建基线，不出读数
-# 第二拍：4002 增长到 180 -> 切到新图层，这一拍只重建基线
+# 第二拍：4002 增长到 180 -> 切到新图层，用第 7 列（4002 在上一拍的分桶 120:60）当基线，
+#         这一拍就能出读数，不再白丢一秒
 # 第三拍：4002 增长到 300 -> 与第二拍同图层，出读数 120
 sed 's/^totalFrames = 180$/totalFrames = 60/' "$fixtures/timestats_two_layers.txt" > "$tmp/t1.txt"
 parse_of timestats_two_layers.txt > "$tmp/t2.txt"
@@ -109,9 +110,16 @@ pick3=$(awk -v prev="$tmp/t2.txt" -v last=4002 -f "$sel" "$tmp/t3.parsed")
 eq '冷启动：只用累计帧数建基线' '4001' "$(echo "$pick1" | cut -d' ' -f1)"
 eq '图层切换：改选新出帧的图层，帧差仍是 120' '4002 120' "$(echo "$pick2" | cut -d' ' -f1,6)"
 eq '切换后保持同一图层' '4002 120' "$(echo "$pick3" | cut -d' ' -f1,6)"
+eq '第 7 列给出所选图层上一拍的分桶' '120:60' "$(echo "$pick2" | cut -d' ' -f7)"
+
+# 切层那一拍就能出读数：d 用本拍帧差，pb 用第 7 列（同一图层上一拍的分桶）
+got=$(awk -v d="$(echo "$pick2" | cut -d' ' -f6)" -v t=1000 \
+          -v pb="$(echo "$pick2" | cut -d' ' -f7)" -v cb="$(echo "$pick2" | cut -d' ' -f3)" \
+          -f "$fpsawk")
+eq '切层那一拍出读数（不再丢一秒）' '120 ok 120' "$got"
 
 got=$(awk -v d="$(echo "$pick3" | cut -d' ' -f6)" -v t=1000 \
-          -v pb="$(echo "$pick2" | cut -d' ' -f3)" -v cb="$(echo "$pick3" | cut -d' ' -f3)" \
+          -v pb="$(echo "$pick3" | cut -d' ' -f7)" -v cb="$(echo "$pick3" | cut -d' ' -f3)" \
           -f "$fpsawk")
 eq '端到端读数与刷新率' '120 ok 120' "$got"
 

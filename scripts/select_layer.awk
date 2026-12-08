@@ -2,7 +2,7 @@
 #
 # 用法：awk -v prev=<上一拍快照文件> [-v last=<上次选中的图层id>] \
 #           -f select_layer.awk < 本拍快照（timestats.awk 的输出）>
-# 输出：<图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames> <帧差|->
+# 输出：<图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames> <帧差|-> <该图层上一拍的分桶|->
 #       没有候选图层时不输出任何内容。
 #
 # 为什么要比帧差而不是比累计帧数：同一个包可能同时存在多个 SurfaceView（Activity 重建、
@@ -13,12 +13,18 @@
 #
 # 帧差为 - 表示上一拍快照里没有这个图层（新出现、或计数器被 -clear 重置），
 # fpsd.sh 见到 - 只重建基线、不出读数，否则会把几十秒的累计帧当成 1 秒的量。
+#
+# 第 7 列是"选中的这个图层"在上一拍的分桶串：换图层那一拍，调用方要的基线是同一图层
+# 上一次快照，而不是上一拍选中的那个图层，所以由这里一并给出。第 6 列为 - 时第 7 列也是 -。
 
 BEGIN {
     if (prev != "") {
         while ((getline pline < prev) > 0) {
             n = split(pline, pf, " ")
-            if (n >= 2) { prev_frames[pf[1]] = pf[2] + 0 }
+            if (n >= 2) {
+                prev_frames[pf[1]] = pf[2] + 0
+                if (n >= 3) { prev_buckets[pf[1]] = pf[3] }
+            }
         }
         close(prev)
     }
@@ -66,6 +72,11 @@ END {
 
     if (best_id != "") {
         delta_out = (best_delta < 0 ? "-" : best_delta + 0)
-        print best_id, frames[best_id], buckets[best_id], avg[best_id], dropped[best_id], delta_out
+        # 帧差不可用时基线也没意义，一起记 -
+        pout = "-"
+        if (best_delta >= 0 && (best_id in prev_buckets) && prev_buckets[best_id] != "") {
+            pout = prev_buckets[best_id]
+        }
+        print best_id, frames[best_id], buckets[best_id], avg[best_id], dropped[best_id], delta_out, pout
     }
 }

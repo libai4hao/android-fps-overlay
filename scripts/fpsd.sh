@@ -27,7 +27,7 @@ D=/sdcard/Android/data/$APP_PKG/files
 OUT="$D/fps.txt"
 TMP="$D/fps.txt.tmp"
 # 外部目录里的文件属主是 shell（0660），部分 ROM 的 FUSE/SELinux 会挡住 App 读取，
-# 所以再同步一份到 /data/local/tmp（0644，App 可读），App 优先读这一份
+# 所以再同步一份到 /data/local/tmp（0644，App 可读）；App 两份都看，按 mtime 取新的
 OUT2=/data/local/tmp/fps.txt
 TMP2=/data/local/tmp/fps.txt.tmp
 LOGDIR=/sdcard/Download/DFM-FPS
@@ -46,11 +46,10 @@ publish() {
   fi
 }
 
-# 清掉差分基线：换图层、退到后台、计数器被 -clear 重置之后，累计帧数不是同一个基数
+# 清掉差分基线：退到后台、计数器被 -clear 重置之后，累计帧数不是同一个基数
 reset_baseline() {
   rm -f "$SNAP"
   previd=""
-  prevb=""
   prevt=0
 }
 
@@ -85,7 +84,6 @@ fg=-1
 lastidle=0
 zeros=0
 previd=""
-prevb=""
 
 echo "$(date +%T) daemon start pid=$$" >> "$SLOG"
 csv_init
@@ -151,9 +149,10 @@ while true; do
   # 用起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高（clamp 的主因）
   dump_at=$(now_ms)
 
-  # id / 总帧数 / 刷新率分桶 / 合并 averageFPS / droppedFrames / 与上一拍的帧差
+  # id / 总帧数 / 刷新率分桶 / 合并 averageFPS / droppedFrames / 与上一拍的帧差 /
+  # 该图层上一拍的分桶
   # （第 5 列只进 CSV 不进计算；第 6 列为 - 表示上一拍没有这个图层，基线待建）
-  id=""; bk=""; avg=""; df=""
+  id=""; bk=""; avg=""; df=""; pb=""
   if [ -n "$snap" ]; then
     printf '%s\n' "$snap" > "$SNAPT"
     # 第一拍没有上一份快照，别把不存在的路径丢给 awk（有的 awk 会往 stderr 抱怨）
@@ -162,15 +161,16 @@ while true; do
     res=$(awk -v prev="$prev_arg" -v last="$previd" -f "$AWK_SEL" "$SNAPT")
     if [ -n "$res" ]; then
       set -- $res
-      id=$1; bk=$3; avg=$4; df=$6
+      id=$1; bk=$3; avg=$4; df=$6; pb=$7
     fi
   fi
 
-  # 只有"同一个图层 + 上一拍有它的帧数"才做差分：换图层后累计值不是同一个基数
-  if [ -n "$id" ] && [ "$id" = "$previd" ] && [ "$df" != "-" ] && [ "$prevt" -gt 0 ]; then
+  # 基线按图层各取各的（第 7 列就是这个图层上一拍的分桶），所以换图层那一拍也能直接
+  # 出读数；只有这一拍才冒出来的图层（Activity 重建出的新实例）才没有基线，下一拍再说。
+  if [ -n "$id" ] && [ "$df" != "-" ] && [ -n "$pb" ] && [ "$pb" != "-" ] && [ "$prevt" -gt 0 ]; then
     t=$((dump_at - prevt))
     # 合法性与钳制都在 fps_delta.awk 里，非法样本不输出
-    cal=$(awk -v d="$df" -v t="$t" -v pb="$prevb" -v cb="$bk" -f "$AWK_FPS")
+    cal=$(awk -v d="$df" -v t="$t" -v pb="$pb" -v cb="$bk" -f "$AWK_FPS")
     if [ -n "$cal" ]; then
       set -- $cal
       printf -- "%s %s\n" "$1" "$3" > "$TMP"
@@ -183,7 +183,7 @@ while true; do
   # 本拍快照留档给下一拍算帧差；没有匹配到图层就清掉，避免下一拍拿旧基线乱减
   if [ -n "$snap" ]; then
     mv -f "$SNAPT" "$SNAP" 2>/dev/null
-    previd=$id; prevb=$bk; prevt=$dump_at
+    previd=$id; prevt=$dump_at
   else
     reset_baseline
   fi
