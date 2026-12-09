@@ -43,14 +43,16 @@ $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'lib\Common.ps1')
 
 $adb = Resolve-AdbPath -Given $Adb
-# 字符类写法：避免 pgrep 自己的命令行把模式匹配上，导致"看起来还活着"
-$probeDaemon = "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l"
-$probeGuard  = "pgrep -f 'sh /data/local/tmp/[f]psd_guard[.]sh' | wc -l"
+# 锚定匹配：只认 "sh /data/local/tmp/fpsd.sh" 这一条命令行。
+# 宽匹配会命中任何命令行里带这个路径的进程——包括本脚本自己发出的
+# `setsid sh /data/local/tmp/fpsd.sh ...`，那会被数成"多了一个采集进程"。
+$probeDaemon = 'pgrep -f ''^sh /data/local/tmp/fpsd\.sh$'' | wc -l'
+$probeGuard  = 'pgrep -f ''^sh /data/local/tmp/fpsd_guard\.sh$'' | wc -l'
 $startDaemon = 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & echo ok'
 $startGuard  = 'setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo ok'
 # 两个采集进程会同时写 CSV，产生重复行：只保留最新的那个（pgrep 按 pid 升序，旧的在前面）。
 # 先 CONT 再 TERM：被 SIGSTOP/freezer 挂住的进程收不到 TERM，不先放它跑一下会一直留在进程表里
-$dedupeDaemon = 'for p in $(pgrep -f ''sh /data/local/tmp/[f]psd[.]sh'' | awk ''NR>1{print p} {p=$1}''); do kill -CONT "$p" 2>/dev/null; kill "$p" 2>/dev/null; done; echo done'
+$dedupeDaemon = 'for p in $(pgrep -f ''^sh /data/local/tmp/fpsd\.sh$'' | awk ''NR>1{print p} {p=$1}''); do kill -CONT "$p" 2>/dev/null; kill "$p" 2>/dev/null; done; echo done'
 
 function Get-Dev {
     param([string]$Want)

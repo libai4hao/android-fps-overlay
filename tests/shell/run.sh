@@ -359,6 +359,21 @@ eq '去重保留最新进程' '在' "$got"
 kill -9 "$p1" "$p2" 2>/dev/null
 wait 2>/dev/null
 
+# 部署命令的命令行里也带 "sh /data/local/tmp/fpsd.sh"（setsid sh /data/local/tmp/fpsd.sh ...），
+# 宽匹配会把它数成采集进程，guard 于是把正在部署的 shell 当重复进程杀掉——真机上表现为
+# start-mobile.ps1 报 "启动采集与看护 失败（adb 退出码 143）"。锚定匹配只能命中采集进程本身。
+deploy_line='/system/bin/sh -c setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 & echo started'
+daemon_line='sh /data/local/tmp/fpsd.sh'
+got=$(printf '%s\n%s\n' "$deploy_line" "$daemon_line" | grep -cE '^sh /data/local/tmp/fpsd\.sh$')
+eq '锚定匹配只认采集进程本身' '1' "$got"
+
+got=$(grep -cE '(pgrep|pkill) -f "sh \$DAEMON"' "$root/scripts/fpsd_guard.sh")
+eq '守护不再用宽匹配找采集进程' '0' "$got"
+
+got=$(grep -c 'pgrep -f "\$DAEMON_RE"' "$root/scripts/fpsd_guard.sh")
+[ "$got" -ge 2 ] && got='>=2'
+eq '守护用锚定模式找采集进程' '>=2' "$got"
+
 
 
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do

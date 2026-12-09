@@ -11,6 +11,7 @@
 - **旧读数冒充新读数**：`fpsd.sh` 落盘时先替换 external 的 `fps.txt`，再把它复制成 `/data/local/tmp` 那份备用；替换失败时复制过去的是上一轮的内容，还刷新了 mtime —— App 按新鲜度挑文件，于是把旧 FPS 当成这一秒的读数一直显示。现在两份都从本拍刚生成的临时文件各自发布、各自判失败，失败只写 `publish failed` 日志，不再动旧文件的时间戳。
 - **守护脚本判活不一致**：`fpsd_guard.sh` 只看 external 那份 `fps.txt`，而 App 实际按 mtime 优先读 `/data/local/tmp` 那份。现在 `fpsd.sh` 每拍写一个不经过发布链路的采集心跳 `fpsd.beat`，guard 以心跳（超过 120 秒未更新）作为重启依据；只更新 guard、没重推采集脚本时自动退回看两份输出里较新的那份。判活同时移出了"去重"分支之外，留着一个杀不掉的旧进程也不会让心跳检查停摆。
 - **挂起的进程杀不掉**：被 `SIGSTOP` / 系统 freezer 挂住的采集进程收不到 `TERM`，去重与重启时都先 `CONT` 再 `TERM`，否则它会一直留在进程表里、让 pid 计数长期为 2。
+- **部署时把自己杀掉**：守护原来用 `pgrep/pkill -f "sh /data/local/tmp/fpsd.sh"` 找采集进程，而部署命令自己的命令行里也带着这串路径（`setsid sh /data/local/tmp/fpsd.sh ...`）。guard 一启动就把正在部署的 shell 当成"多出来的采集进程"杀掉，`start-mobile.ps1` 于是报 `启动采集与看护 失败（adb 退出码 143）`。guard、`keepalive.ps1`、部署脚本的自检都改成锚定匹配 `^sh /data/local/tmp/fpsd\.sh$`，只认采集进程本身。
 - **Release 没有测试门禁**：`release.yml` 以前只依赖 CI 的结论，而 CI 是并行跑的另一个工作流——单测全挂、只要 APK 能构建，标签照样能发出去。现在发布前重跑 shellcheck、awk 单测、Pester，失败即停。
 - **启动自检可能误报成功**：三项检查只判"进程/窗口/读数非空"，上一轮留下的 `fps.txt` 能让自检在采集已卡死时照样打印"完成"。现在还要读数格式合法（`<fps> <hz>` 或 `-- 0`）、6 秒内更新过，并补检守护进程；失败时指出卡在哪一项。
 - **包名按子串匹配**：目标 `com.example.game` 会命中 `com.example.game.beta` / `com.example.game2`，同机装了相似包名的应用时可能采错 SurfaceView，或把别的应用当前台。图层匹配与前台判断都改成包名边界匹配。

@@ -96,7 +96,7 @@ try {
 
     Write-Host '3) 重启采集与看护（先清旧进程）...'
     # pkill 没有匹配进程时返回 1，后面跟一条 true 兜住，不让它算部署失败
-    Invoke-AdbChecked -Arguments @('shell', "pkill -f 'sh /data/local/tmp/[f]psd_guard[.]sh'; pkill -f 'sh /data/local/tmp/[f]psd[.]sh'; sleep 1; true") -Action '清理旧采集进程'
+    Invoke-AdbChecked -Arguments @('shell', "pkill -f '^sh /data/local/tmp/fpsd_guard\.sh$'; pkill -f '^sh /data/local/tmp/fpsd\.sh$'; sleep 1; true") -Action '清理旧采集进程'
     Invoke-AdbChecked -Arguments @('shell', 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & sleep 1; setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo started') -Action '启动采集与看护'
 
     Write-Host '4) 拉起浮层...'
@@ -120,9 +120,10 @@ function Invoke-Shell([string]$cmd) {
     return ''
 }
 
-# 用 pgrep + 字符类写法，避免 adb shell 自己的命令行把模式匹配上（自检误报的来源）
-$procN  = Invoke-Shell "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l"
-$guardN = Invoke-Shell "pgrep -f 'sh /data/local/tmp/[f]psd_guard[.]sh' | wc -l"
+# 锚定匹配：只认 "sh /data/local/tmp/fpsd.sh" 这一条命令行。
+# 宽匹配会命中部署命令自己的 `setsid sh /data/local/tmp/fpsd.sh ...`，把部署进程数成采集进程。
+$procN  = Invoke-Shell 'pgrep -f ''^sh /data/local/tmp/fpsd\.sh$'' | wc -l'
+$guardN = Invoke-Shell 'pgrep -f ''^sh /data/local/tmp/fpsd_guard\.sh$'' | wc -l'
 $winN   = Invoke-Shell "dumpsys window windows | grep -c '$appPkg}'"
 
 # 新鲜度必须在设备侧算：电脑与手机的时钟可能差几分钟，用电脑时间减手机 mtime 会得出负值。

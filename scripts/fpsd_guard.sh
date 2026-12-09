@@ -8,6 +8,11 @@
 # ======== 配置（与 fpsd.sh 保持一致）========
 APP_PKG=com.doubao.fpsoverlay
 DAEMON=/data/local/tmp/fpsd.sh
+# 采集进程的命令行精确匹配。
+# 宽匹配（只写 "sh $DAEMON"）会命中任何命令行里带这个路径的进程：部署脚本的
+# `setsid sh /data/local/tmp/fpsd.sh ...`、guard 自己的 pgrep 都在其中。真机上出现过
+# guard 把正在部署的 shell 当成"第二个采集进程"杀掉（adb 退出码 143）。
+DAEMON_RE="^sh $DAEMON\$"
 # 采集心跳：fpsd.sh 每拍无条件刷新，不经过 publish
 BEAT=/data/local/tmp/fpsd.beat
 # ===========================================
@@ -58,7 +63,7 @@ start_daemon() {
 # 被 SIGSTOP / 系统 freezer 挂住的进程收不到 TERM（信号会一直挂着），必须先 CONT 放它跑一下
 # 才能杀掉；否则它名字一直在，`pgrep | wc -l` 长期是 2，guard 会卡在去重分支不再判活。
 kill_dups() {
-  for p in $(pgrep -f "sh $DAEMON" | awk 'NR>1{print p} {p=$1}'); do
+  for p in $(pgrep -f "$DAEMON_RE" | awk 'NR>1{print p} {p=$1}'); do
     kill -CONT "$p" 2>/dev/null
     kill "$p" 2>/dev/null
   done
@@ -66,7 +71,7 @@ kill_dups() {
 
 while true; do
   # 用 pgrep 而不是 grep，避免把 grep 自身的命令行算成一个进程
-  n=$(pgrep -f "sh $DAEMON" | wc -l)
+  n=$(pgrep -f "$DAEMON_RE" | wc -l)
   if [ "$n" -lt 1 ]; then
     start_daemon
   else
@@ -81,10 +86,10 @@ while true; do
     age=$(beat_age)
     if [ -n "$age" ] && [ "$age" -gt 120 ]; then
       echo "$(date +%T) guard: 采集心跳 ${age}s 未更新，重启" >> "$LOG"
-      pkill -f "sh $DAEMON"
+      pkill -f "$DAEMON_RE"
       sleep 1
       # 同上：挂起状态的老进程 TERM 杀不掉，CONT 之后补一刀
-      for p in $(pgrep -f "sh $DAEMON"); do
+      for p in $(pgrep -f "$DAEMON_RE"); do
         kill -CONT "$p" 2>/dev/null
         kill "$p" 2>/dev/null
       done

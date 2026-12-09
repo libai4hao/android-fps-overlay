@@ -15,7 +15,7 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt   # 镜�
 
 | 检查 | 命令 | 判断 |
 | --- | --- | --- |
-| 采集进程在不在 | `adb shell "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh'"` | 没有就是没启动，重跑 `start-mobile.cmd` |
+| 采集进程在不在 | `adb shell "pgrep -f '^sh /data/local/tmp/fpsd\.sh$'"` | 没有就是没启动，重跑 `start-mobile.cmd` |
 | 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（6 个文件都要在：2 个 .sh + 4 个 .awk） |
 | 游戏是不是前台 | `adb shell "dumpsys activity activities" \| awk -f scripts/top_activity.awk`（脚本内部就是这么判的；手边没有仓库时可以退回 `grep -m1 topResumedActivity`，部分 ROM 只有 `mResumedActivity`） | 不是前台时脚本故意写 `-- 0`，浮层也就隐藏 |
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
@@ -31,7 +31,7 @@ adb shell "date -r /data/local/tmp/fpsd.beat +%s; date +%s"    # 心跳不走了
 ```
 
 - **心跳在走、`publish failed` 反复出现**：`/sdcard/Android/data/<pkg>/files/` 或 `/data/local/tmp` 写不进去（空间满、FUSE/SELinux 拒绝、目录被别的进程占住）。两份文件现在各自从本拍内容发布，一份失败不影响另一份，`publish failed` 行会写出这两个路径。
-- **心跳也停了**：采集循环卡死（`dumpsys` 长时间不返回等）。`fpsd_guard.sh` 会在 120 秒后重启它；也可以手动 `pkill -f 'sh /data/local/tmp/[f]psd[.]sh'`，guard 立刻拉起。
+- **心跳也停了**：采集循环卡死（`dumpsys` 长时间不返回等）。`fpsd_guard.sh` 会在 120 秒后重启它；也可以手动 `pkill -f '^sh /data/local/tmp/fpsd\.sh$'`，guard 立刻拉起。
 - **心跳正常、CSV 有新行，浮层仍不更新**：`adb shell "ls -l /data/local/tmp/fps.txt /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"` 看哪份在更新。App 按 mtime 读较新的那份，写入失败的那份会停在旧内容上。
 
 ## 数字一直是 0 / 12
@@ -58,7 +58,7 @@ pwsh -NoProfile -Command "Get-Content fps-YYYYMMDD.csv | Select-Object -Skip 1 |
 ```
 
 - **约每 18 秒缺一条、整局平均 1.06 秒一行**：旧版按"每轮补差额"排节拍（`sleep 1000-本轮耗时`），单轮的 fork/sleep 开销会累加进周期。已改为绝对锚点推进，正常情况下应当逐秒连续。
-- **出现重复时间戳（同一秒两行，一行 `clamp` 一行 `ok`）**：设备上同时跑了两个 `fpsd.sh`。两个进程各 dump 一次、各写一行。查 `pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l`，大于 1 就是这个问题；`fpsd_guard.sh` 和 `tools\keepalive.ps1` 现在都会只保留最新的那个。
+- **出现重复时间戳（同一秒两行，一行 `clamp` 一行 `ok`）**：设备上同时跑了两个 `fpsd.sh`。两个进程各 dump 一次、各写一行。查 `pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | wc -l`，大于 1 就是这个问题；`fpsd_guard.sh` 和 `tools\keepalive.ps1` 现在都会只保留最新的那个。
 - **中间整整断掉几分钟**：采集进程被 ROM 清了，见下一节。
 
 ## 对局中偶发掉到 30 帧、刷新率同时切到 60Hz
