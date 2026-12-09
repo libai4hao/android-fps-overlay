@@ -71,6 +71,26 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # 发布前的测试门禁。CI 是并行跑的另一个工作流，它的红点不会拦住发布：
+      # 只要标签指向的提交能编译出 APK，即使单测全挂也会照样发出去。这里把同样的
+      # 检查重跑一遍（与 ci.yml 的 shell / pester 两个 job 同参数），失败就停。
+      - name: 静态检查（shellcheck）
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y shellcheck
+          shellcheck -s sh -S warning scripts/fpsd.sh scripts/fpsd_guard.sh
+          shellcheck -s bash -S warning tests/shell/run.sh
+
+      - name: 单元测试（awk / sh）
+        run: bash tests/shell/run.sh
+
+      - name: 单元测试（Pester）
+        shell: pwsh
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck
+          pwsh -NoProfile -File tests/run-tests.ps1 -Only Pester
+
       # 发布包必须用固定 keystore 签名，否则每次构建签名都不同，老用户覆盖安装会被
       # INSTALL_FAILED_UPDATE_INCOMPATIBLE 拒掉。四个 secret 的配置方式见 docs/build.md。
       - name: 还原发布签名

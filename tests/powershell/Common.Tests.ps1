@@ -240,30 +240,64 @@ Describe 'Resolve-AdbPath' {
 }
 
 Describe 'Get-SmokeCheckState' {
-    It '进程/窗口/读数齐全时通过' {
-        $s = Get-SmokeCheckState -ProcLine '2' -WinLine '1' -Reading '-- 0'
+    It '进程/窗口/守护/读数齐全且新鲜时通过' {
+        $s = Get-SmokeCheckState -ProcLine '2' -WinLine '1' -GuardLine '1' -Reading '-- 0' -AgeSec 0
         $s.ProcOk | Should -BeTrue
         $s.WinOk | Should -BeTrue
+        $s.GuardOk | Should -BeTrue
         $s.ReadOk | Should -BeTrue
+        $s.FreshOk | Should -BeTrue
         $s.Passed | Should -BeTrue
     }
 
     It '进程行为空时失败' {
-        (Get-SmokeCheckState -ProcLine '' -WinLine '7f2' -Reading '119').ProcOk | Should -BeFalse
+        (Get-SmokeCheckState -ProcLine '' -WinLine '7f2' -Reading '119 120').ProcOk | Should -BeFalse
     }
 
     It '进程计数为 0 时失败（计数须大于 0）' {
-        (Get-SmokeCheckState -ProcLine '0' -WinLine '7f2' -Reading '119').ProcOk | Should -BeFalse
+        (Get-SmokeCheckState -ProcLine '0' -WinLine '7f2' -Reading '119 120').ProcOk | Should -BeFalse
     }
 
     It '窗口行为空时失败' {
-        (Get-SmokeCheckState -ProcLine '2' -WinLine '' -Reading '119').WinOk | Should -BeFalse
+        (Get-SmokeCheckState -ProcLine '2' -WinLine '' -Reading '119 120').WinOk | Should -BeFalse
+    }
+
+    It '守护进程计数为 0 时失败' {
+        $s = Get-SmokeCheckState -ProcLine '1' -WinLine '1' -GuardLine '0' -Reading '119 120' -AgeSec 1
+        $s.GuardOk | Should -BeFalse
+        $s.Passed | Should -BeFalse
+    }
+
+    It '没传 GuardLine 时不把守护进程算进结论' {
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120').Passed | Should -BeTrue
     }
 
     It '读数为空串时失败且不抛异常' {
         $s = Get-SmokeCheckState -ProcLine '2' -WinLine '7f2' -Reading ''
         $s.ReadOk | Should -BeFalse
         $s.Passed | Should -BeFalse
+    }
+
+    It '读数格式不合法（缺 hz / 半截写入）时失败' {
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119').ReadOk | Should -BeFalse
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '11').ReadOk | Should -BeFalse
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading 'abc 120').ReadOk | Should -BeFalse
+    }
+
+    It 'fps 超过 180 时失败' {
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '220 240').ReadOk | Should -BeFalse
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '180 240').ReadOk | Should -BeTrue
+    }
+
+    It '读数超过 6 秒没更新时判为过期（旧文件不能让自检假通过）' {
+        $s = Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec 7
+        $s.FreshOk | Should -BeFalse
+        $s.Passed | Should -BeFalse
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec 6).Passed | Should -BeTrue
+    }
+
+    It '探针没取到时间（AgeSec -1）时不因此判失败' {
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec -1).Passed | Should -BeTrue
     }
 }
 

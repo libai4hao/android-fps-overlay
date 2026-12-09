@@ -196,26 +196,53 @@ function Test-AndroidPackageName {
 
 function Get-SmokeCheckState {
     <#
-    .SYNOPSIS 把启动自检的三项原始输出归一成布尔状态。
-    .DESCRIPTION adb 输出经 Invoke-Shell 失败时是空串，这里集中判空；
-                 ProcLine/WinLine 是 grep -c 的计数，Reading 是 fps.txt 读数。
+    .SYNOPSIS 把启动自检的原始输出归一成布尔状态。
+    .DESCRIPTION
+        adb 输出经 Invoke-Shell 失败时是空串，这里集中判空。
+        ProcLine / GuardLine / WinLine 是 grep -c 或 pgrep | wc -l 的计数；
+        Reading 是 fps.txt 的首行；AgeSec 是这份读数距今的秒数（-1 表示没测到）。
+    .PARAMETER AgeSec
+        读数新鲜度。采集侧每秒（不在游戏时 2 秒）覆盖写一次，App 的过期阈值是 6 秒，
+        这里用同一个阈值：文件存在 ≠ 数字在刷新，上一轮留下的 fps.txt 能让自检假通过。
     #>
     [CmdletBinding()]
     param(
         [string]$ProcLine,
         [string]$WinLine,
-        [string]$Reading
+        [string]$Reading,
+        [string]$GuardLine,
+        [int]$AgeSec = -1,
+        [int]$MaxAgeSec = 6
     )
 
     $countOk = { param($s) ($s.Trim() -match '^\d+$') -and ([int]$s.Trim() -gt 0) }
     $procOk = & $countOk $ProcLine
     $winOk  = & $countOk $WinLine
-    $readOk = -not [string]::IsNullOrWhiteSpace($Reading)
+
+    # 没传 GuardLine 视为"不检查"，保持只测三项的调用方可用
+    $guardOk = $true
+    if ($PSBoundParameters.ContainsKey('GuardLine')) { $guardOk = & $countOk $GuardLine }
+
+    # 协议是 "<fps> <hz>"，游戏不在前台时 "-- 0"。只看非空会把半截写入、
+    # 上一轮的旧格式（如只剩一个数）都当成有效读数。
+    $readOk = $false
+    if ($Reading -match '^(--|\d{1,3})\s+\d{1,3}\s*$') {
+        if ($Matches[1] -eq '--') { $readOk = $true }
+        else { $readOk = ([int]$Matches[1] -le 180) }
+    }
+
+    # AgeSec < 0 表示探针没取到时间：不因此判失败，交给上面的进程/窗口/格式三项
+    $freshOk = $true
+    if ($AgeSec -ge 0) { $freshOk = ($AgeSec -le $MaxAgeSec) }
+
     return [pscustomobject]@{
-        ProcOk = $procOk
-        WinOk  = $winOk
-        ReadOk = $readOk
-        Passed = ($procOk -and $winOk -and $readOk)
+        ProcOk  = $procOk
+        WinOk   = $winOk
+        GuardOk = $guardOk
+        ReadOk  = $readOk
+        FreshOk = $freshOk
+        AgeSec  = $AgeSec
+        Passed  = ($procOk -and $winOk -and $guardOk -and $readOk -and $freshOk)
     }
 }
 

@@ -33,6 +33,8 @@
 param(
     [string]$Serial,
     [string]$Adb,
+    # 0 会让循环变成无间隔的 adb 轮询，直接把设备和 adb server 打满
+    [ValidateRange(1, 3600)]
     [int]$IntervalSec = 5,
     [switch]$Once
 )

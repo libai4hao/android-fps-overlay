@@ -5,7 +5,10 @@
 
 .DESCRIPTION
     自动探测 adb 与已连接设备 -> 推送两个 shell 脚本和两个 awk 解析器
-    -> 重启采集与看护进程 -> 以静默模式拉起浮层 App -> 自检窗口/进程/读数。
+    -> 重启采集与看护进程 -> 以静默模式拉起浮层 App -> 自检进程/守护/窗口/读数。
+
+    自检不只看"东西在不在"：读数还要格式合法、且 6 秒内更新过。文件存在、窗口注册
+    但采集卡住时，旧版自检照样打印"完成"，实际屏幕上没有新数字。
 
     设备选择顺序：-Serial 指定的设备 > 唯一在线设备 > 报错（多台在线时必须指定）。
     不写死 IP 或序列号；无线调试请先手动 adb connect 一次。
@@ -118,30 +121,63 @@ function Invoke-Shell([string]$cmd) {
 }
 
 # 用 pgrep + 字符类写法，避免 adb shell 自己的命令行把模式匹配上（自检误报的来源）
-$procN = Invoke-Shell "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l"
-$winN  = Invoke-Shell "dumpsys window windows | grep -c '$appPkg}'"
-# 与 App 的读取顺序一致：先 /data/local/tmp（0644，绕开 FUSE），再 external files
-$val   = Invoke-Shell "cat $fpsTxtAlt 2>/dev/null"
-if ([string]::IsNullOrWhiteSpace($val)) { $val = Invoke-Shell "cat $fpsTxt 2>/dev/null" }
+$procN  = Invoke-Shell "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l"
+$guardN = Invoke-Shell "pgrep -f 'sh /data/local/tmp/[f]psd_guard[.]sh' | wc -l"
+$winN   = Invoke-Shell "dumpsys window windows | grep -c '$appPkg}'"
 
-$state = Get-SmokeCheckState -ProcLine $procN -WinLine $winN -Reading $val
+# 新鲜度必须在设备侧算：电脑与手机的时钟可能差几分钟，用电脑时间减手机 mtime 会得出负值。
+# 两份读数各取 mtime，用较新的那份——App 也是按 mtime 择优。
+$probe = 'echo NOW=$(date +%s); echo ALT=$(date -r ' + $fpsTxtAlt + ' +%s 2>/dev/null); ' +
+         'echo EXT=$(date -r ' + $fpsTxt + ' +%s 2>/dev/null)'
+$probeOut = Invoke-Shell $probe
+$devNow = 0; $altMt = 0; $extMt = 0
+foreach ($line in ($probeOut -split "`r?`n")) {
+    if ($line -match '^NOW=(\d+)$') { $devNow = [int]$Matches[1] }
+    elseif ($line -match '^ALT=(\d+)$') { $altMt = [int]$Matches[1] }
+    elseif ($line -match '^EXT=(\d+)$') { $extMt = [int]$Matches[1] }
+}
+$newestMt = [Math]::Max($altMt, $extMt)
+$ageSec = -1
+if ($devNow -gt 0 -and $newestMt -gt 0) { $ageSec = $devNow - $newestMt }
+
+# 读数取"更新那份"的内容；两份都读一下，避免只读旧的那份得出过期内容
+$valAlt = Invoke-Shell "cat $fpsTxtAlt 2>/dev/null"
+$valExt = Invoke-Shell "cat $fpsTxt 2>/dev/null"
+if ($altMt -ge $extMt) {
+    $val = if ($valAlt) { $valAlt } else { $valExt }
+} else {
+    $val = if ($valExt) { $valExt } else { $valAlt }
+}
+
+$state = Get-SmokeCheckState -ProcLine $procN -WinLine $winN -GuardLine $guardN `
+                             -Reading $val -AgeSec $ageSec
 
 if ($state.ProcOk) { Write-Host '   采集进程：运行中' -ForegroundColor Green }
 else { Write-Host '   采集进程：未运行（看 /data/local/tmp/fpsd.log）' -ForegroundColor Yellow }
 
-if ($state.WinOk) { Write-Host '   浮层窗口：已显示' -ForegroundColor Green }
+if ($state.GuardOk) { Write-Host '   守护进程：运行中' -ForegroundColor Green }
+else { Write-Host '   守护进程：未运行（采集被清掉后不会自动拉起）' -ForegroundColor Yellow }
+
+if ($state.WinOk) { Write-Host '   浮层窗口：已注册' -ForegroundColor Green }
 else {
     Write-Host '   浮层窗口：未出现，多半是悬浮窗权限没开。' -ForegroundColor Yellow
     Write-Host '   设置 -> 应用 -> 特殊应用权限 -> 悬浮窗 -> 帧率浮层 -> 打开（用 adb 授权会被系统拒绝，必须手动点）'
 }
 
-Write-Host "   当前读数：$val"
+$ageText = if ($ageSec -ge 0) { "$ageSec 秒前更新" } else { '取不到更新时间' }
+Write-Host "   当前读数：$val（$ageText）"
 
 if ($state.Passed) {
     Write-Host ''
     Write-Host '完成。进游戏后角落会显示数字；游戏不在前台或读数失效时浮层隐藏。' -ForegroundColor Green
 } else {
     Write-Host ''
+    if (-not $state.ReadOk) {
+        Write-Host '   读数不是合法格式（应为 "<fps> <hz>" 或 "-- 0"）' -ForegroundColor Yellow
+    }
+    if (-not $state.FreshOk) {
+        Write-Host "   读数已 $ageSec 秒没更新（阈值 6 秒）：采集进程在，但没在写新数据" -ForegroundColor Yellow
+    }
     Write-Host '自检未全部通过，退出码 1（CI/脚本可据此判断失败）。' -ForegroundColor Yellow
     exit 1
 }
