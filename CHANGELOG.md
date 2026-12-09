@@ -2,11 +2,16 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
-## 未发布
+## 1.4.4（2026-12-10）
 
-**修复**（构建脚本；已发的 1.4.3 包本身没有问题，不必重发）
+**修复**（App 侧，需要更新 APK）
 
-- **干净检出 + 自定义 `-OutDir` 时构建直接失败**：调试 keystore 上一版改成固定放 `build\debug.jks` 后，脚本只在创建 `-OutDir` 时建了目录，漏了 keystore 的父目录。`-OutDir` 指到仓库外（或从新克隆第一次就自定义输出目录）时，`keytool` 报 `java.io.FileNotFoundException` 然后 `keytool 生成 keystore 失败`。现在生成前先补建父目录。
+- **没给悬浮窗权限时设的位置不生效**：`onStartCommand` 收到位置命令后，只在浮层已挂载时才更新窗口参数，没权限时只记了"想要的位置"。之后用户去打开开关、脚本每 3 秒重试成功挂载，用的是建视图时的默认位置（左上角）；而 `pos.txt` 里写的正是用户设的那个值，位置判定的相等比较恒成立，浮层就一直待在左上角，直到位置再变一次。现在不管挂没挂载都把参数写进去。
+- 读数目录只解析一次并缓存：读线程每 500ms 会用到好几回 `getExternalFilesDir`，每次都是一次 binder 往返。
+
+**修复**（构建脚本）
+
+- **干净检出 + 自定义 `-OutDir` 时构建直接失败**：调试 keystore 1.4.3 起固定放 `build\debug.jks`，而脚本只在创建 `-OutDir` 时建了目录，漏了 keystore 的父目录。`-OutDir` 指到仓库外时 `keytool` 报 `java.io.FileNotFoundException`，随后 `keytool 生成 keystore 失败`。现在生成前先补建父目录。
 
 ## 1.4.3（2026-12-10）
 
