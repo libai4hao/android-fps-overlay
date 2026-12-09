@@ -61,25 +61,44 @@ start_daemon() {
   setsid sh "$DAEMON" >/data/local/tmp/fpsd.out 2>&1 < /dev/null &
 }
 
+# 真正的采集进程 pid（每行一个）。
+# `pgrep -f` 还会命中采集进程自己的子 shell：sh 跑管道时会 fork 一个 argv 与父进程
+# 完全相同的子进程（`$(printf ... | awk ...)` 这种），而 fpsd 每拍都有一两个这样的管道。
+# 真机 2026-12-10 实测：guard 每 6–7 分钟就会"发现 2 个 fpsd"，第二次 `pgrep` 又只剩一个。
+# 这些子 shell 的父进程就是采集进程本身，按 ppid 排掉；不排的话更糟——kill_dups 保留的是
+# "pid 最大的"，那正是刚 fork 出来的子 shell，反过来把真进程杀掉。
+list_daemons() {
+  all=$(pgrep -f "$DAEMON_RE" | sort -u)
+  # shellcheck disable=SC2086  # 故意按空格拼成 pid 列表，用来判断"父进程是不是也在候选里"
+  allsp=$(printf '%s ' $all)
+  for p in $all; do
+    pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
+    case " $allsp " in
+      *" $pp "*) continue ;;
+    esac
+    echo "$p"
+  done
+}
+
 # 杀掉除最新（pid 最大）外的采集进程，杀完必须回读确认。
 # 被 SIGSTOP / 系统 freezer 挂住的进程收不到 TERM（信号会一直挂着），必须先 CONT 放它跑一下
 # 才能杀掉；否则它名字一直在，`pgrep | wc -l` 长期是 2，guard 会卡在去重分支不再判活。
 # 真机 2026-12-10 还出现过 TERM 发出去没生效、连续 7 拍都记"保留最新"却始终是 2 个进程，
 # 半小时里 CSV 写了 139 个重复时间戳：只发信号不算完，要回读、要留 pid+状态、要补一刀 KILL。
 kill_dups() {
-  for p in $(pgrep -f "$DAEMON_RE" | awk 'NR>1{print p} {p=$1}'); do
+  for p in $(list_daemons | awk 'NR>1{print p} {p=$1}'); do
     kill -CONT "$p" 2>/dev/null
     kill "$p" 2>/dev/null
   done
 
   sleep 1
-  n2=$(pgrep -f "$DAEMON_RE" | wc -l)
+  n2=$(list_daemons | wc -l)
   [ "$n2" -gt 1 ] || return 0
 
   # 还有残留：记下 pid 与进程状态（D=不可中断、T=挂起），只补刀除最新以外的
-  newest=$(pgrep -f "$DAEMON_RE" | tail -n 1)
+  newest=$(list_daemons | tail -n 1)
   detail=""
-  for p in $(pgrep -f "$DAEMON_RE"); do
+  for p in $(list_daemons); do
     [ "$p" = "$newest" ] && continue
     st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)
     detail="$detail $p(${st:-?})"
@@ -87,7 +106,7 @@ kill_dups() {
     kill -9 "$p" 2>/dev/null
   done
   sleep 1
-  echo "$(date +%T) guard: TERM 未生效，残留${detail:- 未知}，已补 KILL，现存 $(pgrep -f "$DAEMON_RE" | wc -l) 个" >> "$LOG"
+  echo "$(date +%T) guard: TERM 未生效，残留${detail:- 未知}，已补 KILL，现存 $(list_daemons | wc -l) 个" >> "$LOG"
 }
 
 # 进程是否被系统 freezer 冻住。pidof 只能证明"这个 pid 还在"，冻住的进程
@@ -127,14 +146,14 @@ reading_active() {
 }
 
 while true; do
-  # 用 pgrep 而不是 grep，避免把 grep 自身的命令行算成一个进程
-  n=$(pgrep -f "$DAEMON_RE" | wc -l)
+  # 用 list_daemons 而不是裸 pgrep：要排掉采集进程自己的管道子 shell（见上面的说明）
+  n=$(list_daemons | wc -l)
   if [ "$n" -lt 1 ]; then
     start_daemon
   else
     if [ "$n" -gt 1 ]; then
       # 两个采集进程会同时写 CSV，产生重复行/跳秒：只留最新的
-      pids=$(pgrep -f "$DAEMON_RE" | tr '\n' ' ')
+      pids=$(list_daemons | tr '\n' ' ')
       echo "$(date +%T) guard: 发现 ${n} 个 fpsd（${pids% }），保留最新" >> "$LOG"
       kill_dups
     fi
@@ -147,13 +166,13 @@ while true; do
       pkill -f "$DAEMON_RE"
       sleep 1
       # 同上：挂起状态的老进程 TERM 杀不掉，CONT 之后补一刀
-      for p in $(pgrep -f "$DAEMON_RE"); do
+      for p in $(list_daemons); do
         kill -CONT "$p" 2>/dev/null
         kill "$p" 2>/dev/null
       done
       # 确认清干净再拉起，否则新旧并存又要走一轮去重
       sleep 1
-      for p in $(pgrep -f "$DAEMON_RE"); do
+      for p in $(list_daemons); do
         kill -9 "$p" 2>/dev/null
       done
       start_daemon

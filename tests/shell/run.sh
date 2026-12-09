@@ -571,8 +571,12 @@ got=$(grep -cE '(pgrep|pkill) -f "sh \$DAEMON"' "$root/scripts/fpsd_guard.sh")
 eq '守护不再用宽匹配找采集进程' '0' "$got"
 
 got=$(grep -c 'pgrep -f "\$DAEMON_RE"' "$root/scripts/fpsd_guard.sh")
-[ "$got" -ge 2 ] && got='>=2'
-eq '守护用锚定模式找采集进程' '>=2' "$got"
+[ "$got" -ge 1 ] && got='>=1'
+eq '守护用锚定模式找采集进程' '>=1' "$got"
+# 所有"采集进程有几个"的判断都必须过 list_daemons（排掉它自己的管道子 shell）
+got=$(grep -c 'pgrep -f "\$DAEMON_RE"' "$root/scripts/fpsd_guard.sh")
+raw=$(grep -cE '(^|[^_])(n|n2|pids|newest)=\$\(pgrep' "$root/scripts/fpsd_guard.sh")
+eq '判活/去重都走 list_daemons 而不是裸 pgrep' '0' "$raw"
 
 # 真机 2026-12-10：游戏切后台再切回来，浮层一直是隐藏的。pidof 正常、服务 isForeground=true，
 # 但进程被系统 freezer 冻住（cgroup.freeze=1），handler 不再回调。guard 只按 pidof 判活就漏了。
@@ -693,6 +697,29 @@ touch "$g/dlt/fpsd.beat"
 got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
 eq '读数文件为空（读不到内容）时不解冻' '0' "$got"
 kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 真机 2026-12-10：guard 每 6–7 分钟"发现 2 个 fpsd"，第二次 pgrep 又只剩一个。不是第二个
+# 采集进程，是采集进程自己的管道子 shell——sh 跑 `$(printf | awk)` 时 fork 的进程 argv 与父进程
+# 完全一样。按 ppid 排掉：父进程也在候选里就是子 shell。不排的话 kill_dups"保留 pid 最大的"
+# 保留的正是刚 fork 的子 shell，反过来把真进程杀掉。
+guard_setup childskip
+kill -9 "$gp" 2>/dev/null
+GUARDROOT="$g" sh -c 'sleep 60 & echo $! > "$GUARDROOT/child"; exec sleep 60' & parent=$!
+i=0
+while [ ! -s "$g/child" ] && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+child=$(cat "$g/child")
+eq '子 shell 用例：真的建出了父进程的子进程' '1' "$([ -n "$child" ] && echo 1 || echo 0)"
+echo "$parent
+$child" > "$g/pids"
+touch "$g/dlt/fpsd.beat"
+guard_run
+got=$(grep -c '发现 2 个' "$g_log")
+eq '采集进程自己的子 shell 不算第二个采集进程' '0' "$got"
+if kill -0 "$parent" 2>/dev/null; then got='活着'; else got='被杀了'; fi
+eq '子 shell 在场时不误杀真进程' '活着' "$got"
+kill -9 "$parent" "$child" 2>/dev/null
+gp=''
 guard_cleanup
 
 

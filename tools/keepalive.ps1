@@ -46,25 +46,49 @@ $adb = Resolve-AdbPath -Given $Adb
 # 锚定匹配：只认 "sh /data/local/tmp/fpsd.sh" 这一条命令行。
 # 宽匹配会命中任何命令行里带这个路径的进程——包括本脚本自己发出的
 # `setsid sh /data/local/tmp/fpsd.sh ...`，那会被数成"多了一个采集进程"。
-$probeDaemon = 'pgrep -f ''^sh /data/local/tmp/fpsd\.sh$'' | wc -l'
+# 真正的采集进程计数。`pgrep -f` 还会命中采集进程自己的管道子 shell（argv 与父进程完全相同，
+# fpsd 每拍都有一两个），按 ppid 排掉：父进程也在候选里就是子 shell，不是第二个采集进程。
+$probeDaemon = @'
+all=$(pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | sort -u)
+allsp=$(printf '%s ' $all)
+n=0
+for p in $all; do
+  pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
+  case " $allsp " in *" $pp "*) continue ;; esac
+  n=$((n + 1))
+done
+echo $n
+'@
 $probeGuard  = 'pgrep -f ''^sh /data/local/tmp/fpsd_guard\.sh$'' | wc -l'
 $startDaemon = 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & echo ok'
 $startGuard  = 'setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo ok'
 # 两个采集进程会同时写 CSV，产生重复行：只保留最新的那个（pgrep 按 pid 升序，旧的在前面）。
+# `pgrep -f` 还会命中采集进程自己的管道子 shell（argv 与父进程完全相同，fpsd 每拍都有一两个），
+# 按 ppid 排掉：父进程也在候选里就是子 shell，不是第二个采集进程。不排的话这里"保留最新的"
+# 保留的正是刚 fork 出来的子 shell，会把真进程杀掉。
 # 先 CONT 再 TERM：被 SIGSTOP/freezer 挂住的进程收不到 TERM，不先放它跑一下会一直留在进程表里。
 # 发完信号要回读：真机上出现过 TERM 不生效、guard 连记 7 拍"保留最新"却始终两个进程并存
 # 半小时、CSV 写进 139 个重复时间戳，所以这里 TERM 之后确认，仍有残留就补 KILL。
 $dedupeDaemon = @'
-for p in $(pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | awk 'NR>1{print p} {p=$1}'); do
+d() {
+  all=$(pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | sort -u)
+  allsp=$(printf '%s ' $all)
+  for p in $all; do
+    pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
+    case " $allsp " in *" $pp "*) continue ;; esac
+    echo "$p"
+  done
+}
+for p in $(d | awk 'NR>1{print p} {p=$1}'); do
   kill -CONT "$p" 2>/dev/null; kill "$p" 2>/dev/null
 done
 sleep 1
-new=$(pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | tail -n 1)
-for p in $(pgrep -f '^sh /data/local/tmp/fpsd\.sh$'); do
+new=$(d | tail -n 1)
+for p in $(d); do
   [ "$p" = "$new" ] && continue
   kill -CONT "$p" 2>/dev/null; kill -9 "$p" 2>/dev/null
 done
-pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | wc -l
+d | wc -l
 '@
 
 function Get-Dev {
