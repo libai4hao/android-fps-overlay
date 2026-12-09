@@ -38,8 +38,10 @@ public class OverlayService extends Service {
 
     /** 超过这个时长没更新，视为采集侧断了，隐藏浮层 */
     private static final long STALE_MS = 6000;
-    /** 读线程的轮询间隔；主线程的 UI tick 也是 500ms，但两者互不等待 */
+    /** 读线程的轮询间隔 */
     private static final long READ_INTERVAL_MS = 500;
+    /** UI tick 间隔；与读线程的节奏无关，各自跑各自的 */
+    private static final long TICK_MS = 500;
     /** 没拿到悬浮窗权限时 addView 必然失败，按这个间隔重试，授权后自动出现 */
     private static final long ADD_RETRY_MS = 3000;
     private static final int ADD_RETRY_MAX = 40;
@@ -119,7 +121,7 @@ public class OverlayService extends Service {
             } catch (Throwable t) {
                 Log.w(TAG, "tick 失败", t);
             } finally {
-                if (!stopping) h.postDelayed(this, 500);
+                if (!stopping) h.postDelayed(this, TICK_MS);
             }
         }
     };
@@ -153,7 +155,10 @@ public class OverlayService extends Service {
             Log.i(TAG, "收到位置命令 " + pos);
             if ("off".equals(pos)) { shutdown(); return START_NOT_STICKY; }
             curPos = pos;
-            if (attached) applyPos(pos, true);
+            // 没挂载时也要把 lp 更新掉：授权是异步的（addRetry 每 3s 重试一次），
+            // 那时 addView 用的就是 lp。只改 curPos 会让浮层停在默认位置，而 pos.txt 里
+            // 写的是同一个值，usePos 的相等判断恒成立，之后也不会自己纠正。
+            applyPos(pos, attached);
             return START_STICKY;
         }
         return START_STICKY;
@@ -324,9 +329,15 @@ public class OverlayService extends Service {
         return false;
     }
 
+    /** 读数/位置文件所在目录；算一次就存着——读线程每 500ms 要用好几回，别每次都走 binder */
+    private volatile File filesDir;
+
     private File dir() {
-        File d = getExternalFilesDir(null);
+        File d = filesDir;
+        if (d != null) return d;
+        d = getExternalFilesDir(null);
         if (d == null) d = new File("/sdcard/Android/data/com.doubao.fpsoverlay/files");
+        filesDir = d;
         return d;
     }
 
