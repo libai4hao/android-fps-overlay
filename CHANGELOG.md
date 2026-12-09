@@ -2,6 +2,12 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 未发布
+
+**修复**（构建脚本；已发的 1.4.3 包本身没有问题，不必重发）
+
+- **干净检出 + 自定义 `-OutDir` 时构建直接失败**：调试 keystore 上一版改成固定放 `build\debug.jks` 后，脚本只在创建 `-OutDir` 时建了目录，漏了 keystore 的父目录。`-OutDir` 指到仓库外（或从新克隆第一次就自定义输出目录）时，`keytool` 报 `java.io.FileNotFoundException` 然后 `keytool 生成 keystore 失败`。现在生成前先补建父目录。
+
 ## 1.4.3（2026-12-10）
 
 **修复**（脚本侧，`start-mobile.ps1` 重推即生效）

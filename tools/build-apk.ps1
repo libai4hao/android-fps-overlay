@@ -171,6 +171,13 @@ if ($LASTEXITCODE -ne 0) { throw "zipalign 失败（退出码 $LASTEXITCODE）" 
 
 # 6. 签名（调试模式下首次生成 keystore；发布模式用给定的固定 keystore）
 if ($sign.Mode -eq 'debug' -and -not (Test-Path -LiteralPath $sign.Keystore)) {
+    # keystore 固定在 <repo>\build 下，而 -OutDir 可以指到别处：那种情况下 build\ 还不存在，
+    # keytool 不会自己建目录，直接 java.io.FileNotFoundException。先补上，别让干净检出 +
+    # -OutDir 的组合撞在这里。
+    $ksDir = Split-Path -Parent $sign.Keystore
+    if ($ksDir -and -not (Test-Path -LiteralPath $ksDir)) {
+        New-Item -ItemType Directory -Force -Path $ksDir | Out-Null
+    }
     Write-Step "生成调试 keystore（$($sign.Keystore)，口令来自 -KeystorePass）"
     & $keytool -genkeypair -keystore $sign.Keystore -storepass $sign.StorePass -keypass $sign.KeyPass `
         -alias $sign.Alias -keyalg RSA -keysize 2048 -validity 10000 `

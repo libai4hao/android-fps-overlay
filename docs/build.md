@@ -26,7 +26,7 @@ pwsh -File tools\build-apk.ps1
 | `-AndroidSdk` | 手动指定 SDK 根目录 |
 | `-Jdk` | 手动指定 JDK 目录 |
 | `-BuildTools` | 指定 build-tools 版本，例如 `34.0.0` |
-| `-OutDir` | 产物目录，默认 `build/` |
+| `-OutDir` | 产物目录，默认 `build/`；Windows 上请留在 `build\` 下（见文末排错表的 aapt2 那条） |
 | `-KeystorePass` | 调试签名口令，默认 `android`；给了 `-KeystorePath` 时它是发布 keystore 的 storepass |
 | `-Release` | 发布构建，必须同时给 `-KeystorePath` |
 | `-KeystorePath` | 发布 keystore 路径，给了就按发布签名处理（不必再加 `-Release`） |
@@ -110,7 +110,7 @@ apksigner sign --ks build\debug.jks --out app.apk aligned.apk
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| `aapt2 link` 报 `failed to create archive: 数据无效 (13)` | 个别 build-tools 36 的 aapt2 在 Windows 上有回归（同一版本在别的机器又能用） | `-BuildTools 34.0.0` 回退一版即可 |
+| `aapt2 link` 报 `failed to create archive: 数据无效 (13)` | build-tools 36 的 aapt2 在 Windows 上有回归；而且**只要 `-OutDir` 不在本仓库的 `build\` 下就必现**（`%TEMP%`、`D:\dev\_out1`、另一个工作树的 `build\o2` 全部复现，`build\o3` 正常），同一版本换台机器/换 Linux 又能用 | 输出目录留在 `build\` 下（默认即可），或 `-BuildTools 34.0.0` 回退一版 |
 | `d8` 报 `UnsupportedClassVersionError ... 52` | build-tools 34/35 的 d8 需要 JDK 11+，而 PATH 上是 JDK 8 | 用 JDK 11+，或改用 build-tools 28.0.2 的 d8 |
 | 装完启动崩溃 `ClassNotFoundException` | dex 没进包，或注入时覆盖了 `resources.arsc` | 只新增 `classes.dex` 条目，不要重建整个 zip |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | 新 keystore 与已装应用的签名不一致 | 先 `adb uninstall <pkg>` 再装；发布包请用固定的发布 keystore（见上一节） |
