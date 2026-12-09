@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.doubao.fpsoverlay"
-    android:versionCode="4"
-    android:versionName="1.3">
+    android:versionCode="5"
+    android:versionName="1.3.1">
 
     <!-- 刻意停在 target 30：Service 用 startForeground() 但没有声明 foregroundServiceType。
          升级 target 之前要先确定前台服务类型（如 specialUse）与对应权限，并回归开机广播、
