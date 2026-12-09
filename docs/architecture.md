@@ -96,6 +96,8 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 
 早期版本只判 `/data/local/tmp/fps.txt`「存在且可读」，镜像写失败时那份会停在旧内容，external files 明明在更新，浮层却按过期隐藏。现在按新鲜度选，并在 logcat 里打实际读的路径。
 
+这些读（含 `pos.txt`）都在**专属读线程**里做，主线程只消费读线程产出的样本：每份样本带产出时刻、来源路径、新鲜度和 fps（或隐藏原因），内容没变就不碰视图。`/sdcard` 走 FUSE，单次 `open` 卡上几百毫秒是常态，读放在主线程时 `tick` 会一起停摆——浮层定在最后一帧，日志也断，任务还会排队堆积。挪走之后读线程卡住只表现为「样本变旧」：超过 6 秒没新样本，主线程按过期隐藏浮层，读线程恢复后自动重新显示。`pos.txt` 读到 `off` 或 `stopSelf()` 都会让读线程退出。
+
 ## 5. 前台判断
 
 每 10 秒执行一次 `dumpsys activity activities`，只 dump 一次，然后交给 `scripts/top_activity.awk` 取前台行：先找 `topResumedActivity`，没有（或为 `null`）才依次退回 `mResumedActivity:` / `ResumedActivity:` 等写法。命中目标包名才开始采样，这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。

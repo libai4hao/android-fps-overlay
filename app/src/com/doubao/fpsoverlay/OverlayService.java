@@ -38,6 +38,8 @@ public class OverlayService extends Service {
 
     /** 超过这个时长没更新，视为采集侧断了，隐藏浮层 */
     private static final long STALE_MS = 6000;
+    /** 读线程的轮询间隔；主线程的 UI tick 也是 500ms，但两者互不等待 */
+    private static final long READ_INTERVAL_MS = 500;
     /** 没拿到悬浮窗权限时 addView 必然失败，按这个间隔重试，授权后自动出现 */
     private static final long ADD_RETRY_MS = 3000;
     private static final int ADD_RETRY_MAX = 40;
@@ -50,21 +52,68 @@ public class OverlayService extends Service {
     private String curPos = "";
     private boolean attached = false;
     private int addRetry = 0;
-    /** pos.txt 写了 off（或读到 off）后置位，tick 不再排队 */
-    private boolean stopping = false;
+    /** pos.txt 写了 off（或读到 off）后置位，tick 不再排队（读线程也据此退出，故 volatile） */
+    private volatile boolean stopping = false;
     /** 上一次是否显示数字，只在翻转时打日志，避免刷屏 */
     private Boolean shown = null;
     /** 上一次读的读数文件，切换时打一条日志 */
     private String lastPath = "";
     /** tick 计数，用来出心跳日志 */
     private int beats = 0;
+    /** 读线程产出的最新样本；主线程只读它 */
+    private volatile Sample sample;
+    /** 上一次已经刷到 UI 上的样本（内容相同就不重复 setText） */
+    private Sample applied;
+    /** 读线程停摆（FUSE 卡住等）后置位，恢复时强制重刷一次 */
+    private boolean stalled = false;
+    private Thread reader;
+    private long bornAt = 0;
+
+    /**
+     * 读线程产出的不可变样本：主线程拿到它只做两件事——判 pos 变更、按 fps 刷字。
+     * 这样"读文件"这一步再慢也卡不到 UI 线程，卡住时最多表现为样本变旧。
+     */
+    private static final class Sample {
+        final long at;          // 产出这份样本的时刻
+        final String pos;       // pos.txt 的内容，null 表示读不到
+        final int fps;          // >= 0 有效；-1 表示该隐藏
+        final String path;      // 读数来源文件
+        final long age;         // 采样时该文件已多久没更新
+        final String why;       // 隐藏原因
+
+        Sample(long at, String pos, int fps, String path, long age, String why) {
+            this.at = at; this.pos = pos; this.fps = fps; this.path = path; this.age = age; this.why = why;
+        }
+
+        boolean sameAs(Sample o) {
+            if (o == null) return false;
+            return fps == o.fps && eq(pos, o.pos) && eq(path, o.path) && eq(why, o.why);
+        }
+
+        private static boolean eq(String a, String b) { return a == null ? b == null : a.equals(b); }
+    }
 
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
             try {
-                if (usePos(read("pos.txt", "top_left"))) return;
-                if (attached) refresh();
+                // 主线程只读内存里的样本：不做任何文件 IO，FUSE 再慢也卡不住 UI
+                Sample s = sample;
+                long now = System.currentTimeMillis();
+                if (s == null) {
+                    if (!stalled && now - bornAt > STALE_MS) {
+                        stalled = true;
+                        showIdle("读线程 " + (now - bornAt) + "ms 还没产出样本");
+                    }
+                } else if (now - s.at > STALE_MS) {
+                    if (!stalled) {
+                        stalled = true;
+                        showIdle("读线程已 " + (now - s.at) + "ms 没产出样本（读文件可能卡住）");
+                    }
+                } else {
+                    if (stalled) { stalled = false; applied = null; }   // 恢复后强制重刷一次
+                    apply(s);
+                }
                 // 每 30 秒留一条心跳：真机排查时能立刻判断 handler 是否还活着
                 if (++beats % 60 == 0) Log.d(TAG, "心跳 " + beats + " attached=" + attached);
             } catch (Throwable t) {
@@ -138,7 +187,37 @@ public class OverlayService extends Service {
             startForeground(1, n);
         }
         buildOverlay();
+        bornAt = System.currentTimeMillis();
+        startReader();
         h.post(tick);
+    }
+
+    /**
+     * 起读线程：pos.txt 与 fps.txt 的轮询全部在这里做，主线程只消费产出的样本。
+     * 之前这些读都在 tick 里，FUSE 一旦卡住就会把主线程一起拖死（浮层定住、日志停摆）。
+     */
+    private void startReader() {
+        if (reader != null) return;
+        reader = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!stopping) {
+                    try {
+                        sample = makeSample();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "读线程异常", t);
+                    }
+                    if (stopping) return;
+                    try {
+                        Thread.sleep(READ_INTERVAL_MS);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }
+        }, "fps-reader");
+        reader.setDaemon(true);
+        reader.start();
     }
 
     private Notification buildNotification() {
@@ -279,8 +358,10 @@ public class OverlayService extends Service {
         return new File[] { new File("/data/local/tmp/fps.txt"), new File(dir(), "fps.txt") };
     }
 
-    private void refresh() {
+    /** 读线程里跑：读两份 fps.txt + pos.txt，判新鲜度，产出样本。除了日志不碰任何 UI */
+    private Sample makeSample() {
         long now = System.currentTimeMillis();
+        String pos = readFirstLine(new File(dir(), "pos.txt"));
         File[] cands = fpsCandidates();
         // 按更新时间从新到旧试。镜像写 /data/local/tmp 失败时，那份会停在旧内容上，
         // 只判"存在且可读"会一直读到过期读数、把浮层藏掉，而更新鲜的那份就在旁边。
@@ -293,8 +374,8 @@ public class OverlayService extends Service {
 
         long newestAge = now - cands[0].lastModified();
         if (newestAge > STALE_MS) {
-            showIdle("读数过期（最新 " + cands[0].getPath() + " 已 " + newestAge + "ms 未更新）");
-            return;
+            return new Sample(now, pos, -1, null, newestAge,
+                    "读数过期（最新 " + cands[0].getPath() + " 已 " + newestAge + "ms 未更新）");
         }
 
         for (File f : cands) {
@@ -305,19 +386,26 @@ public class OverlayService extends Service {
             String[] p = line.trim().split("\\s+");
             // "--" 表示游戏不在前台：这份是新鲜的，按它隐藏，不要拿另一份的旧数字顶上
             if (p.length >= 1 && "--".equals(p[0])) {
-                showIdle("读数为 --（" + f.getPath() + "）");
-                return;
+                return new Sample(now, pos, -1, f.getPath(), age, "读数为 --（" + f.getPath() + "）");
             }
             int fps;
             try { fps = (int) Float.parseFloat(p[0]); } catch (Throwable t) { continue; }
-            showReading(f, fps, age);
-            return;
+            return new Sample(now, pos, fps, f.getPath(), age, null);
         }
-        showIdle("两份读数都不可用");
+        return new Sample(now, pos, -1, null, 0, "两份读数都不可用");
     }
 
-    private void showReading(File f, int fps, long age) {
-        String path = f.getPath();
+    /** 主线程里跑：把一份样本落到 UI 上；内容没变就什么都不做 */
+    private void apply(Sample s) {
+        if (s.sameAs(applied)) return;
+        applied = s;
+        // 先处理 pos：读到 off 会 shutdown，后面就不用刷了
+        if (s.pos != null && usePos(s.pos)) return;
+        if (s.fps >= 0) showReading(s.path, s.fps, s.age);
+        else showIdle(s.why);
+    }
+
+    private void showReading(String path, int fps, long age) {
         if (!path.equals(lastPath)) {
             Log.i(TAG, "读数来源切到 " + path + "（" + age + "ms 前更新）");
             lastPath = path;
@@ -340,6 +428,7 @@ public class OverlayService extends Service {
         Log.i(TAG, "service destroy");
         stopping = true;
         h.removeCallbacksAndMessages(null);
+        if (reader != null) reader.interrupt();
         try { if (attached && root != null && wm != null) wm.removeView(root); } catch (Throwable ignored) { }
         attached = false;
         super.onDestroy();
