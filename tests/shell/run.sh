@@ -51,9 +51,28 @@ got=$(parse_of timestats_hist.txt)
 eq 'jank 与直方图：稀疏编码、桶值原样保留' \
    '4100 1000 120:1000 60.0 5 3 16:900,33:95,50:5 10:500,20:450,40:50' "$got"
 
+# 行首时间戳：wall clock 被校时往回拨一下时，同一秒会落两行（2026-12-10 真机单进程也出现），
+# 而中间那一秒反而空着。next_stamp 保证时间列唯一且递增，顺带处理 23:59:59 进位。
+stamp_fn=$(sed -n '/^last_stamp=""/,/^}/p' "$root/scripts/fpsd.sh")
+got=$(sh -c '
+'"$stamp_fn"'
+for d in 02:03:49 02:03:49 02:03:52 23:59:59 23:59:59; do
+    date() { echo "$d"; }
+    next_stamp
+    printf "%s " "$stamp_now"
+done')
+eq '时间戳单调：重复的秒顺延，跨零点进位' '02:03:49 02:03:50 02:03:52 23:59:59 00:00:00 ' "$got"
+
 # 没有直方图的图层（老 ROM / 夹具裁剪）输出 -，不能被当成"空分布"参与差分
 got=$(awk -v pkg=com.tencent.tmgp.dfm -f "$parse" "$fixtures/timestats_two_layers.txt" | cut -d' ' -f7,8 | tr '\n' ' ')
 eq '缺直方图时两列都是 -' '- - - - ' "$got"
+
+# 同一图层按刷新率切块：直方图必须逐块累加。真机 2026-12-10 上最后一块是几乎不出帧的
+# 60Hz 块（4 帧），旧实现用后一块覆盖前一块，P95 永远是 -；帧数本来就是累加的，
+# 直方图覆盖后连帧数都对不上。
+got=$(parse_of timestats_blocks.txt)
+eq '分块直方图按桶累加' \
+   '4200 1230 120:1200,60:30 117.1 1 3 8:1120,16:8,17:60,33:42 12:910,20:5,31:315' "$got"
 
 got=$(sed 's/$/\r/' "$fixtures/timestats_a.txt" | awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" | cut -d' ' -f2)
 eq 'CRLF 输入也能解析' '1636' "$got"

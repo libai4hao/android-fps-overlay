@@ -120,6 +120,27 @@ csv_path() {
 # 旧版只在启动和前台复检时 csv_init（最多 10 秒一次），跨午夜后的第一条数据早就
 # 用 >> 写进新文件了，之后 csv_init 见文件已存在就不再补表头，那一整天都没有表头。
 CSV_HEADER="time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95"
+
+# 行首时间戳：节拍锚在 uptime 上，标签却取自 wall clock。系统校时把时钟往回拨一下，
+# 同一秒就会落两行（2026-12-10 真机单进程也有，不是两个进程并存），而 02:03:50 那一秒
+# 反而没有行——按时间戳做去重/对齐的下游会被这一点坑到。
+# 记上一行的时间，不比上一行大就顺延 1 秒，保证时间列唯一且递增；结果放在 stamp_now，
+# 不用命令替换是因为要在同一层 shell 里记住 last_stamp。
+last_stamp=""
+next_stamp() {
+  stamp_now=$(date +%T)
+  [ -n "$last_stamp" ] || { last_stamp=$stamp_now; return 0; }
+  # 比大小放到 awk 里做：POSIX sh 没有字符串的 \> 比较，toybox sh 上行为不确定
+  stamp_now=$(printf '%s\n%s\n' "$last_stamp" "$stamp_now" | awk -F: '
+    NR == 1 { last = $1 * 3600 + $2 * 60 + $3 }
+    NR == 2 { cur = $1 * 3600 + $2 * 60 + $3 }
+    END {
+      if (cur <= last) cur = last + 1
+      printf "%02d:%02d:%02d", int(cur / 3600) % 24, int(cur / 60) % 60, cur % 60
+    }')
+  last_stamp=$stamp_now
+}
+
 csv_append() {
   f=$(csv_path)
   if [ ! -s "$f" ]; then
@@ -219,7 +240,8 @@ while true; do
     printf -- "-- 0\n" > "$TMP"; publish
     reset_baseline
     if [ $((now - lastidle)) -ge 60000 ]; then
-      csv_append "$(date +%T),,,,exit_game,,,,"
+      next_stamp
+      csv_append "$stamp_now,,,,exit_game,,,,"
       lastidle=$now
     fi
     sleep 2
@@ -332,7 +354,8 @@ while true; do
         fi
       fi
 
-      csv_append "$(date +%T),$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95"
+      next_stamp
+      csv_append "$stamp_now,$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95"
       # 出了 stall 就清标志：下一段 stall 的第一拍重新立刻探
       [ "$note" = "stall" ] || stallprobe=0
     fi

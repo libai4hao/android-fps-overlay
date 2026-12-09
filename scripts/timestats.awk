@@ -35,19 +35,38 @@ BEGIN {
     }
 }
 
-# 把 `0ms=0 1ms=0 16ms=2692 ...` 压成 `16:2692,...`：累计直方图有 80 个桶，
-# 全写进快照会让每秒多写好几 KB，而零桶在做差分时本来就不贡献帧数。
-function compact_hist(s,   n, i, kv, ms, out) {
-    out = ""
+# 把 `0ms=0 1ms=0 16ms=2692 ...` 里的非零桶并进累计表 H[id,kind,bucket]。
+# 不能像早期版本那样"后一块覆盖前一块"：同一图层会按刷新率切块（120Hz 一块、60Hz 一块），
+# 直方图也是每块一份。真机上最后一块往往是个几乎不出帧的 60Hz 块（4 帧），
+# 覆盖上去就成了永远不变的 4 个桶，P95 一直在 - 上——2026-12-10 真机遇到。
+# 帧数本来就是逐块累加的，直方图必须同样累加，才能和帧数对得上。
+function add_hist(s, id, kind,   n, i, kv, x, ms) {
     n = split(s, kv, " ")
     for (i = 1; i <= n; i++) {
         split(kv[i], x, "=")
         if (x[2] + 0 > 0) {
             ms = x[1]
             sub(/ms$/, "", ms)
-            out = out (out == "" ? "" : ",") ms ":" (x[2] + 0)
+            H[id, kind, ms + 0] += x[2] + 0
         }
     }
+}
+
+# 反过来把一张累加表拼成按桶升序的稀疏串；一个桶都没有时返回 -
+function hist_str(id, kind,   key, parts, arr, n, i, j, t, out) {
+    n = 0
+    for (key in H) {
+        split(key, parts, SUBSEP)
+        if (parts[1] == id && parts[2] == kind) arr[n++] = parts[3] + 0
+    }
+    if (n == 0) return "-"
+    for (i = 1; i < n; i++) {
+        t = arr[i]; j = i - 1
+        while (j >= 0 && arr[j] > t) { arr[j + 1] = arr[j]; j-- }
+        arr[j + 1] = t
+    }
+    out = ""
+    for (i = 0; i < n; i++) out = out (out == "" ? "" : ",") arr[i] ":" H[id, kind, arr[i]]
     return out
 }
 
@@ -90,8 +109,7 @@ in_layer && /^desired2present histogram is as below:/ { hist_want = "d2p"; next 
 
 # 直方图主体紧跟标题行，一行 80 个 `桶ms=计数`
 in_layer && hist_want != "" && /^[0-9]+ms=/ {
-    if (hist_want == "p2p") p2p[layer_id] = compact_hist($0)
-    else d2p[layer_id] = compact_hist($0)
+    add_hist($0, layer_id, hist_want)
     hist_want = ""
 }
 
@@ -99,8 +117,6 @@ END {
     for (id in frames) {
         avg = (avg_time[id] ? sprintf("%.1f", avg_frames[id] / avg_time[id]) : "-")
         j = (id in jank) ? jank[id] + 0 : "-"
-        ph = (id in p2p && p2p[id] != "") ? p2p[id] : "-"
-        dh = (id in d2p && d2p[id] != "") ? d2p[id] : "-"
-        print id, frames[id], buckets[id], avg, dropped[id] + 0, j, ph, dh
+        print id, frames[id], buckets[id], avg, dropped[id] + 0, j, hist_str(id, "p2p"), hist_str(id, "d2p")
     }
 }
