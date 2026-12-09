@@ -10,6 +10,10 @@ dex/
 logs/
 *.csv
 
+# 过程记录（实施计划、进度），不入库
+.superpowers/
+docs/superpowers/
+
 # 编辑器 / 系统
 .vs/
 .idea/
