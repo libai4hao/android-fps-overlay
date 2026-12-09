@@ -119,10 +119,19 @@ csv_path() {
 # 老读者按位置读前五列不会错，新读者按表头取列。
 # 旧版只在启动和前台复检时 csv_init（最多 10 秒一次），跨午夜后的第一条数据早就
 # 用 >> 写进新文件了，之后 csv_init 见文件已存在就不再补表头，那一整天都没有表头。
+CSV_HEADER="time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95"
 csv_append() {
   f=$(csv_path)
   if [ ! -s "$f" ]; then
-    echo "time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95" > "$f" 2>/dev/null || return 0
+    echo "$CSV_HEADER" > "$f" 2>/dev/null || return 0
+  else
+    # 升到 1.4 的第一天：文件里还是五列表头。直接在后面追加九列的行，同一个文件就出现
+    # 两种宽度，Excel/pandas 会错位。把旧文件改名留档（-v1.csv），新文件从头写九列。
+    h=$(head -n 1 "$f" 2>/dev/null)
+    if [ "$h" != "$CSV_HEADER" ]; then
+      mv -f "$f" "${f%.csv}-v1.csv" 2>/dev/null
+      echo "$CSV_HEADER" > "$f" 2>/dev/null || return 0
+    fi
   fi
   echo "$1" >> "$f"
 }

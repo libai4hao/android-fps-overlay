@@ -309,6 +309,20 @@ eq '丢帧增量按同图层累计值差分' '0 ' "$got"
 got=$(awk -F, 'NR>1 && $7 != "" {print $7}' "$sim_csv" | wc -l | tr -d ' ')
 eq 'jank 字段缺失时留空而不是写 0' '0' "$got"
 
+# 升级到九列的第一天：当天文件还是五列表头。不能直接往后追加九列行（同名文件两种宽度，
+# Excel/pandas 会错位），旧文件改名留档，新文件从九列表头重新开始。
+sim_setup migrate
+mkdir -p "$s/sdcard/Download/DFM-FPS"
+today=$(date +%Y%m%d)
+printf 'time,fps,hz,sf_avg,note\n00:00:01,120,120,120.0,ok\n' > "$s/sdcard/Download/DFM-FPS/fps-$today.csv"
+sim_run migrate - 99999999999999
+got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-$today.csv")
+eq '老表头文件被换成九列表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95' "$got"
+got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-$today-v1.csv")
+eq '旧文件改名留档，内容不动' 'time,fps,hz,sf_avg,note' "$got"
+got=$(awk -F, 'NR>1{print NF}' "$s/sdcard/Download/DFM-FPS/fps-$today.csv" | sort -u | tr '\n' ' ')
+eq '迁移后数据行也是九列' '9 ' "$got"
+
 # 同样的冻结计数，但一直停在游戏前台：真卡顿必须照常记录
 sim_setup stall
 sim_run stall - 1008000
