@@ -46,7 +46,7 @@ keepalive.ps1（电脑端，每 5s）：连 guard 都被 ROM 清了，就经 adb
 3. **给悬浮窗权限**：设置 → 应用 → 特殊应用权限 → 悬浮窗 → 找到「帧率浮层」并打开
    （这一步多数 ROM 无法用 adb 授予，必须手动点一次）
 4. **一键部署**：双击 `tools/start-mobile.cmd`
-   脚本会自动找到 adb 和设备，推送 6 个设备端文件（2 个 shell 脚本 + 4 个 awk 解析器）、起守护、拉起浮层并自检
+   脚本会自动找到 adb 和设备，推送 7 个设备端文件（2 个 shell 脚本 + 5 个 awk 解析器）、起守护、拉起浮层并自检
    自检不只看"东西在不在"：读数还要格式合法、6 秒内更新过，否则退出码 1 并指出卡在哪一项
 5. **进游戏**：屏幕左上角出现小数字；退到桌面或读数失效（超过 6 秒没更新）浮层自动隐藏
 
@@ -124,6 +124,19 @@ bash tests/shell/run.sh                     # 只跑 awk/sh 侧（Git Bash 亦�
 测试不依赖手机：`tests/fixtures/` 里放了真实的 `timestats -dump` 快照和构造的双图层快照，用来验证图层匹配（不会误取窗口层、不会命中相似包名）、多图层按帧差选层、帧差计算、越界丢弃、刷新率钳制与前台 Activity 解析。`fpsd.sh` 的主循环也在假 `dumpsys` / 假时钟下跑真脚本，覆盖退出游戏、发布失败、跨午夜、守护判活。详情见 [docs/testing.md](docs/testing.md)。
 
 CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 先重跑同一套测试（CI 的红点拦不住发布），再按标签检出源码（并核对 SHA）、用 secret 里的固定 keystore 构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases（缺 keystore secret 会直接失败，不会发出调试签名的包）。发布签名的配置见 [docs/build.md](docs/build.md#发布签名)。
+
+### 发版与补发
+
+正常发版就是打标签。已经发出去的版本要重发（构建挂了、资产传坏了、想验证构建可复现），用 `workflow_dispatch` 指到**同一个标签**重跑，别挪标签、也别删了重建：
+
+```bash
+git tag -a v1.4.3 -m "v1.4.3" && git push origin v1.4.3   # 发版：打标签即触发
+gh workflow run release.yml -f tag=v1.4.3 --ref main       # 补发/重跑：按该标签检出源码，覆盖同名资产
+gh run watch                                              # 盯住这次运行
+gh release view v1.4.3 --json assets,body                 # 核对 app.apk 与 app.apk.sha256
+```
+
+`tag` 输入就是检出目标：工作流先校验格式、按该 ref 检出、再比对 `HEAD` 与 `refs/tags/<tag>`，标签不存在或填错直接失败，不会拿主分支源码打出同版本号的包。资产用 `--clobber` 覆盖，所以 `app.apk.sha256` 可以和上一次逐字比对——两边一致就说明构建确实可复现（见 [docs/build.md](docs/build.md#字节可复现)）。
 
 ## 隐私
 
