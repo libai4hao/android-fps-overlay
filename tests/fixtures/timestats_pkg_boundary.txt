@@ -1,0 +1,13 @@
+displayRefreshRate = 120 fps
+layerName = bb12000 SurfaceView[com.example.game.beta/com.example.game.beta.MainActivity](BLAST)#4009
+totalFrames = 400
+droppedFrames = 2
+averageFPS = 120.000
+layerName = bb12000 SurfaceView[com.example.game2/com.example.game2.MainActivity](BLAST)#4011
+totalFrames = 300
+droppedFrames = 1
+averageFPS = 120.000
+layerName = bb12000 SurfaceView[com.example.game/com.example.game.MainActivity](BLAST)#4010
+totalFrames = 60
+droppedFrames = 0
+averageFPS = 120.000

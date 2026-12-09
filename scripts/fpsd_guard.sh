@@ -2,19 +2,52 @@
 # 看护脚本：保证采集进程和浮层 App 都在跑，被杀后自动拉起
 #
 #   - 采集进程不在 -> 拉起
-#   - 进程在但 fps.txt 超过 120 秒没更新（卡死）-> 杀掉重启
+#   - 进程在但采集心跳超过 120 秒没更新（卡死）-> 杀掉重启
 #   - 浮层 App 进程不在 -> 以静默模式启动（不弹界面）
 
 # ======== 配置（与 fpsd.sh 保持一致）========
 APP_PKG=com.doubao.fpsoverlay
 DAEMON=/data/local/tmp/fpsd.sh
+# 采集心跳：fpsd.sh 每拍无条件刷新，不经过 publish
+BEAT=/data/local/tmp/fpsd.beat
 # ===========================================
 
 LOG=/data/local/tmp/fpsd.log
 FPSFILE=/sdcard/Android/data/$APP_PKG/files/fps.txt
+FPSFILE2=/data/local/tmp/fps.txt
 POSFILE=/sdcard/Android/data/$APP_PKG/files/pos.txt
 
 echo "$(date +%T) guard start pid=$$" >> "$LOG"
+
+# 文件年龄（秒）；取不到 mtime 时输出空串
+file_age() {
+  mt=$(date -r "$1" +%s 2>/dev/null) || return 0
+  [ -n "$mt" ] || return 0
+  echo $(( $(date +%s) - mt ))
+}
+
+# 判活看采集心跳，不看单个输出文件。
+# 旧版只盯 external files 的 fps.txt：App 实际按 mtime 优先读 /data/local/tmp 那份，
+# 两边健康状况不一致时，会出现"App 读到过期读数、guard 却认为一切正常"，
+# 或者"采集进程活得好好的、只因为 external 写失败就被每 20 秒杀一次"。
+# 心跳由 fpsd 每拍无条件写，发布链路坏了也不会停，所以它才代表"采集循环还活着"。
+beat_age() {
+  a=$(file_age "$BEAT")
+  if [ -n "$a" ]; then
+    echo "$a"
+    return 0
+  fi
+  # 兼容只更新了 guard、没重推 fpsd.sh 的旧设备：退回到两份输出里较新的那份
+  a1=$(file_age "$FPSFILE")
+  a2=$(file_age "$FPSFILE2")
+  if [ -n "$a1" ] && [ -n "$a2" ]; then
+    [ "$a1" -lt "$a2" ] && echo "$a1" || echo "$a2"
+  elif [ -n "$a1" ]; then
+    echo "$a1"
+  elif [ -n "$a2" ]; then
+    echo "$a2"
+  fi
+}
 
 start_daemon() {
   echo "$(date +%T) guard: start fpsd" >> "$LOG"
@@ -31,12 +64,10 @@ while true; do
     echo "$(date +%T) guard: 发现 ${n} 个 fpsd，保留最新" >> "$LOG"
     for p in $(pgrep -f "sh $DAEMON" | awk 'NR>1{print p} {p=$1}'); do kill "$p" 2>/dev/null; done
   else
-    # mtime 取不到（文件尚未生成/不支持 -r）视为新鲜：宁可不杀也不误判 stale 重启
-    mt=$(date -r "$FPSFILE" +%s 2>/dev/null)
-    [ -z "$mt" ] && mt=$(date +%s)
-    age=$(( $(date +%s) - mt ))
-    if [ "$age" -gt 120 ]; then
-      echo "$(date +%T) guard: fps.txt stale ${age}s, restart" >> "$LOG"
+    # 心跳与两份输出都取不到 mtime（尚未生成/不支持 -r）时不判死：宁可不杀也不误判 stale
+    age=$(beat_age)
+    if [ -n "$age" ] && [ "$age" -gt 120 ]; then
+      echo "$(date +%T) guard: 采集心跳 ${age}s 未更新，重启" >> "$LOG"
       pkill -f "sh $DAEMON"
       sleep 1
       start_daemon

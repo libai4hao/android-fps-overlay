@@ -9,6 +9,8 @@
 #
 # 产物：
 #   /sdcard/Android/data/<APP_PKG>/files/fps.txt   "<fps> <hz>"，游戏不在前台时 "-- 0"
+#   /data/local/tmp/fps.txt                        同一份内容的镜像（0644，App 优先读）
+#   /data/local/tmp/fpsd.beat                      采集心跳，每拍无条件刷新，给守护脚本判活
 #   /sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv      time,fps,hz,sf_avg,note
 
 # ======== 配置 ========
@@ -30,19 +32,42 @@ TMP="$D/fps.txt.tmp"
 # 所以再同步一份到 /data/local/tmp（0644，App 可读）；App 两份都看，按 mtime 取新的
 OUT2=/data/local/tmp/fps.txt
 TMP2=/data/local/tmp/fps.txt.tmp
+# 采集心跳：每拍无条件刷新，不经过 publish。守护脚本据此判活——只盯输出文件的话，
+# 发布链路坏掉时会把"进程活着但写不出去"误判成"进程卡死"，而两份输出只更新了一份时
+# 又会被判成健康。
+BEAT=/data/local/tmp/fpsd.beat
 LOGDIR=/sdcard/Download/DFM-FPS
 SLOG=/data/local/tmp/fpsd.log
 # 上一拍的解析结果（每个图层一行），用来算帧差、挑这一秒在出帧的图层
 SNAP=/data/local/tmp/fpsd-snap.txt
 SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
 
-# 落盘：先写外部目录（历史路径），再镜像到 /data/local/tmp
+# 落盘：两份文件都从本拍的 $TMP 发布，各自独立判失败。
+# 不能像旧版那样拿已经发布的 $OUT 复制出备用文件：$OUT 替换失败时那份还是上一轮的内容，
+# 复制过去顺手刷新了 mtime，App 按新鲜度挑文件，就会把旧读数当成这一秒的读数一直显示。
 publish() {
-  mv -f "$TMP" "$OUT" 2>/dev/null
-  if [ -f "$OUT" ]; then
-    cat "$OUT" > "$TMP2" 2>/dev/null || return 0
-    chmod 644 "$TMP2" 2>/dev/null
-    mv -f "$TMP2" "$OUT2" 2>/dev/null
+  pub_fail=0
+
+  # /data/local/tmp（0644，App 优先读这份，绕开部分 ROM 对 external files 的 FUSE 限制）
+  if cp -f "$TMP" "$TMP2" 2>/dev/null &&
+     chmod 644 "$TMP2" 2>/dev/null &&
+     mv -f "$TMP2" "$OUT2" 2>/dev/null; then
+    :
+  else
+    pub_fail=1
+    rm -f "$TMP2" 2>/dev/null
+  fi
+
+  # external files（历史路径）
+  mv -f "$TMP" "$OUT" 2>/dev/null || pub_fail=1
+
+  # 发布失败时就到此为止：不复制、不刷新任何旧文件的时间戳，让 App 按 6 秒新鲜度自己隐藏，
+  # 而不是把上一轮的读数当成这一秒的。日志限到一分钟一条，别把 fpsd.log 灌满。
+  if [ "$pub_fail" = "0" ]; then
+    pubfail_at=0
+  elif [ "$pubfail_at" = "0" ] || [ $((now - pubfail_at)) -ge 60000 ]; then
+    pubfail_at=$now
+    echo "$(date +%T) publish failed: $OUT / $OUT2" >> "$SLOG"
   fi
 }
 
@@ -71,9 +96,24 @@ csv_path() {
   echo "$LOGDIR/fps-$(date +%Y%m%d).csv"
 }
 
-csv_init() {
+# 追加一行：表头跟着文件走。
+# 旧版只在启动和前台复检时 csv_init（最多 10 秒一次），跨午夜后的第一条数据早就
+# 用 >> 写进新文件了，之后 csv_init 见文件已存在就不再补表头，那一整天都没有表头。
+csv_append() {
   f=$(csv_path)
-  [ -f "$f" ] || echo "time,fps,hz,sf_avg,note" > "$f"
+  if [ ! -s "$f" ]; then
+    echo "time,fps,hz,sf_avg,note" > "$f" 2>/dev/null || return 0
+  fi
+  echo "$1" >> "$f"
+}
+
+# 前台判断按包名边界匹配。子串匹配会让 com.example.game 命中 com.example.game.beta：
+# 同机装了相似包名的应用时，可能误采别的 SurfaceView，也可能把别的应用当前台。
+is_target_fg() {
+  case "$1" in
+    "$TARGET_PKG"/*|*[!A-Za-z0-9_.]"$TARGET_PKG"/*) return 0 ;;
+  esac
+  return 1
 }
 
 prevt=0
@@ -86,15 +126,19 @@ zeros=0
 previd=""
 # 这一段 stall 是否已经补探过前台（见下面的零帧判断）
 stallprobe=0
+# 上一次记 publish failed 的时刻（毫秒），用来限流日志
+pubfail_at=0
 
 echo "$(date +%T) daemon start pid=$$" >> "$SLOG"
-csv_init
 tick=$(now_ms)
 # 上一轮留下的快照不能当基线：进程刚重启，计数与时间都对不上
 rm -f "$SNAP"
 
 while true; do
   now=$(now_ms)
+
+  # 心跳先写：这一拍活着的证据，与发布成败无关
+  date +%s > "$BEAT" 2>/dev/null
 
   # 前台判断：最多 10 秒一次，且只 dump 一次（每次 dumpsys activity 都要拿 AM/WM 的锁，
   # 3 秒一轮、还带一次补偿调用，在 120fps 游戏里会变成周期性卡顿）
@@ -103,10 +147,7 @@ while true; do
   if [ "$fg" = "-1" ] || [ $((now - fg_checked_at)) -ge 10000 ]; then
     act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
     if [ -n "$act" ]; then
-      case "$act" in
-        *$TARGET_PKG*) fg=1 ;;
-        *)             fg=0 ;;
-      esac
+      if is_target_fg "$act"; then fg=1; else fg=0; fi
       fg_checked_at=$now
     else
       # dumpsys 被限流 / 超时的时候输出是空的，不能当成"退到后台"——那会让浮层白藏 10 秒。
@@ -114,7 +155,6 @@ while true; do
       [ "$fg" = "-1" ] && fg=1
       fg_checked_at=$((now - 7000))
     fi
-    csv_init
   fi
 
   # 不在前台：写 "-- 0"，清掉基线，一分钟记一条退出标记
@@ -122,7 +162,7 @@ while true; do
     printf -- "-- 0\n" > "$TMP"; publish
     reset_baseline
     if [ $((now - lastidle)) -ge 60000 ]; then
-      echo "$(date +%T),,,,exit_game" >> "$(csv_path)"
+      csv_append "$(date +%T),,,,exit_game"
       lastidle=$now
     fi
     sleep 2
@@ -185,23 +225,22 @@ while true; do
         stallprobe=1
         act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
         if [ -n "$act" ]; then
-          case "$act" in
-            *$TARGET_PKG*) fg_checked_at=$now ;;
-            *)
-              # 不在游戏里：不记这一拍，状态切到"不在游戏"，下一拍走正常的 "-- 0" 分支
-              fg=0
-              fg_checked_at=$now
-              zeros=0
-              stallprobe=0
-              reset_baseline
-              continue
-              ;;
-          esac
+          if is_target_fg "$act"; then
+            fg_checked_at=$now
+          else
+            # 不在游戏里：不记这一拍，状态切到"不在游戏"，下一拍走正常的 "-- 0" 分支
+            fg=0
+            fg_checked_at=$now
+            zeros=0
+            stallprobe=0
+            reset_baseline
+            continue
+          fi
         fi
       fi
       printf -- "%s %s\n" "$1" "$3" > "$TMP"
       publish
-      echo "$(date +%T),$1,$3,$avg,$2" >> "$(csv_path)"
+      csv_append "$(date +%T),$1,$3,$avg,$2"
       # 出了 stall 就清标志：下一段 stall 的第一拍重新立刻探
       [ "$2" = "stall" ] || stallprobe=0
     fi

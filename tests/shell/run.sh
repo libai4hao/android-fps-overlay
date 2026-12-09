@@ -62,6 +62,11 @@ eq '双图层：两个 SurfaceView 都报出来，窗口层不算' '4001 50000 4
 got=$(grep -c '^4003 ' "$tmp/two.txt")
 eq '窗口层（不带 SurfaceView）不进候选' '0' "$got"
 
+# 包名按边界匹配：com.example.game 不能命中 com.example.game.beta（前缀相同）与
+# com.example.game2（后缀加字符），否则同机装了相似包名的应用就会采到别人家的 SurfaceView
+got=$(awk -v pkg='com.example.game' -f "$parse" "$fixtures/timestats_pkg_boundary.txt")
+eq '相似包名（前缀/后缀）不命中，只认完整包名' '4010 60 120:60 120.0 0' "$got"
+
 # ---------- select_layer.awk：按帧差挑活跃图层 ----------
 
 got=$(awk -v prev="$fixtures/timestats_two_layers_prev.txt" -v last=4001 -f "$sel" "$tmp/two.txt")
@@ -190,6 +195,11 @@ SNAP
     exit 0
 fi
 if [ "$1" = "activity" ]; then
+    # 相似包名场景：同机装 com.tencent.tmgp.dfm.beta 并把它切到前台
+    if [ -f "$SIMROOT/decoy" ]; then
+        echo "      topResumedActivity=ActivityRecord{7f19aa u0 com.tencent.tmgp.dfm.beta/com.tencent.tmgp.dfm.beta.MainActivity t9}"
+        exit 0
+    fi
     if [ "$LEAVE_AT" = "-" ] || [ "$now" -lt "$LEAVE_AT" ]; then
         echo "      topResumedActivity=ActivityRecord{2e1b7c3 u0 com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity t123}"
     else
@@ -201,9 +211,10 @@ FAKE
     chmod +x "$s/bin/timeout" "$s/bin/sleep" "$s/bin/dumpsys"
 }
 
-# $1 名字，$2 离开游戏的模拟毫秒（"-" 表示一直在游戏里），$3 帧数冻结的模拟毫秒
+# $1 名字，$2 离开游戏的模拟毫秒（"-" 表示一直在游戏里），$3 帧数冻结的模拟毫秒，
+# $4 模拟时钟起点（秒，默认 1000.000）
 sim_run() {
-    printf '1000.000' > "$s/clock_s"
+    printf '%s' "${4:-1000.000}" > "$s/clock_s"
     echo 0 > "$s/frames"
     ( cd "$s" && SIMROOT="$s" LEAVE_AT="$2" FREEZE_AT="$3" LIMIT=30 \
         PATH="$s/bin:$PATH" sh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
@@ -232,7 +243,103 @@ got=$(grep -c ',stall$' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '真卡顿（仍在游戏前台）照常记 stall' '>=3' "$got"
 
-# ---------- 脚本本身 ----------
+# ---------- 发布链路：external 写失败时不能让旧读数冒充新读数 ----------
+#
+# 旧 publish() 不判 mv 的退出码，接着把 $OUT（上一轮内容）复制成 $OUT2 并刷新 mtime。
+# App 按 mtime 挑最新的一份，于是上一轮的读数被当成这一秒的读数一直显示。
+
+sim_setup pubfail
+mkdir -p "$s/sdcard/Android/data/com.doubao.fpsoverlay/files"
+printf '999 120\n' > "$s/sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"
+printf '999 120\n' > "$s/dlt/fps.txt"
+# 只让"替换 external fps.txt"这一步失败，模拟 FUSE/SELinux 报错
+cat > "$s/bin/mv" <<'FAKE'
+#!/bin/sh
+for a in "$@"; do last=$a; done
+case "$last" in
+    */files/fps.txt) echo "mv: busy" >&2; exit 1 ;;
+esac
+exec /bin/mv "$@"
+FAKE
+chmod +x "$s/bin/mv"
+sim_run pubfail 1008000 1008000
+got=$(head -1 "$s/dlt/fps.txt")
+eq '发布失败时备用文件拿到本拍读数，而不是上一轮的 999' '-- 0' "$got"
+got=$(grep -c 'publish failed' "$s/dlt/fpsd.log")
+[ "$got" -ge 1 ] && got='>=1'
+eq '发布失败写进 fpsd.log' '>=1' "$got"
+
+# ---------- 跨午夜：新一天的第一条数据必须自己补表头 ----------
+#
+# 旧版只在启动和前台复检（最多 10 秒一次）跑 csv_init，00:00 之后的第一条早就用 >>
+# 写进新文件了；之后 csv_init 见文件已存在就跳过，那一整天都没有表头。
+
+sim_setup midnight
+cat > "$s/bin/date" <<'FAKE'
+#!/bin/sh
+exec /bin/date -u -d "@$(cat "$SIMROOT/clock_s")" "$@"
+FAKE
+chmod +x "$s/bin/date"
+# 2024-01-01 23:59:56 UTC 起跑，第 5 拍跨天
+sim_run midnight - 99999999999999 1704153596.000
+got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-20240102.csv" 2>/dev/null)
+eq '跨午夜后新 CSV 带表头' 'time,fps,hz,sf_avg,note' "$got"
+got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-20240101.csv" 2>/dev/null)
+eq '午夜前的 CSV 也有表头' 'time,fps,hz,sf_avg,note' "$got"
+
+# ---------- 前台判断：相似包名不能算目标游戏 ----------
+
+sim_setup decoy
+touch "$s/decoy"
+sim_run decoy - 99999999999999
+got=$(grep -c ',ok$' "$sim_csv")
+eq '前台是 com.tencent.tmgp.dfm.beta 时不采样' '0' "$got"
+got=$(head -1 "$s/dlt/fps.txt")
+eq '前台是相似包名时浮层读到 --' '-- 0' "$got"
+
+# ---------- 守护脚本：判活看采集心跳，不看单个输出文件 ----------
+
+guard_setup() {
+    g=$tmp/guard_$1
+    rm -rf "$g"; mkdir -p "$g/bin" "$g/dlt" "$g/sdcard/Android/data/com.doubao.fpsoverlay/files"
+    sed -e "s#/data/local/tmp#$g/dlt#g" -e "s#/sdcard#$g/sdcard#g" \
+        "$root/scripts/fpsd_guard.sh" > "$g/guard.sh"
+    # 采集进程"在"；浮层 App 也"在"，这样循环只走判活分支
+    printf '#!/bin/sh\necho 4242\n' > "$g/bin/pgrep"
+    printf '#!/bin/sh\nexit 0\n' > "$g/bin/pidof"
+    # 真实的 sleep 20 太慢，换成计数并在第 2 次收摊
+    cat > "$g/bin/sleep" <<'FAKE'
+#!/bin/sh
+n=$(cat "$GUARDROOT/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$GUARDROOT/n"
+[ "$n" -ge 2 ] && kill -TERM "$PPID" 2>/dev/null
+exit 0
+FAKE
+    chmod +x "$g/bin/pgrep" "$g/bin/pidof" "$g/bin/sleep"
+}
+
+guard_run() {
+    ( cd "$g" && GUARDROOT="$g" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+    g_log=$g/dlt/fpsd.log
+}
+
+# 心跳新鲜、两份输出都停在旧时间：进程活着，不该重启（重启也治不了写不出去）
+guard_setup freshbeat
+touch -d '2026-12-09 10:00:00' "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"
+touch -d '2026-12-09 10:00:00' "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+guard_run
+got=$(grep -cE '重启|restart' "$g_log")
+eq '心跳新鲜时，输出旧也不重启' '0' "$got"
+
+# 心跳超过 120 秒：采集循环卡死，重启
+guard_setup stalebeat
+touch -d '2026-12-09 10:00:00' "$g/dlt/fpsd.beat"
+guard_run
+got=$(grep -cE '重启|restart' "$g_log")
+[ "$got" -ge 1 ] && got='>=1'
+eq '心跳超过 120 秒时重启采集' '>=1' "$got"
+
+
 
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do
     if sh -n "$f" 2>/dev/null; then

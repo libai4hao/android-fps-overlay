@@ -19,10 +19,23 @@
 # 不带 layerName 前缀、却带 totalFrames 的行，且紧跟匹配图层，该行会被误并入本层计数。
 { sub(/\r$/, "") }
 
+# 包名按边界匹配：图层名是 SurfaceView[pkg/Activity]#id，pkg 后面必须紧跟 / 或 ]，
+# 前面不能是标识符字符。子串匹配会让 com.example.game 命中 com.example.game.beta，
+# 同机装了相似包名的应用时就会采到别人家的 SurfaceView。
+BEGIN {
+    if (pkg == "") {
+        pkg_re = "^$"
+    } else {
+        p = pkg
+        gsub(/\./, "\\.", p)
+        pkg_re = "(^|[^A-Za-z0-9_.])" p "(/|\\]|$)"
+    }
+}
+
 /^displayRefreshRate = / { hz = $3; in_layer = 0; next }
 
 /^layerName = / {
-    in_layer = (index($0, pkg) > 0 && index($0, "SurfaceView") > 0)
+    in_layer = ($0 ~ pkg_re && index($0, "SurfaceView") > 0)
     if (in_layer) {
         layer_id = $0
         sub(/.*#/, "", layer_id)
