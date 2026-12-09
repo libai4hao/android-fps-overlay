@@ -28,9 +28,10 @@ dumpsys SurfaceFlinger --timestats -dump        （每秒一次）
    fpsd.sh（在 adb shell 里跑，uid 2000）
         ├─ 写 fps.txt：external files + /data/local/tmp（0644），内容 "<fps> <hz>"
         │      └─► Overlay App 每 500ms 按更新时间择优读，屏幕上显示一个数字
+        ├─ 写 fpsd.beat：采集心跳，给守卫判活（不经过上面的落盘）
         └─ 追加 CSV：/sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv（每秒一行）
 
-fpsd_guard.sh（设备端，每 20s）：采集进程没了就拉起；fps.txt 卡死 120s 就重启
+fpsd_guard.sh（设备端，每 20s）：采集进程没了就拉起；心跳停 120s 就重启
 keepalive.ps1（电脑端，每 5s）：连 guard 都被 ROM 清了，就经 adb 再拉起来
 ```
 
@@ -46,6 +47,7 @@ keepalive.ps1（电脑端，每 5s）：连 guard 都被 ROM 清了，就经 adb
    （这一步多数 ROM 无法用 adb 授予，必须手动点一次）
 4. **一键部署**：双击 `tools/start-mobile.cmd`
    脚本会自动找到 adb 和设备，推送 6 个设备端文件（2 个 shell 脚本 + 4 个 awk 解析器）、起守护、拉起浮层并自检
+   自检不只看"东西在不在"：读数还要格式合法、6 秒内更新过，否则退出码 1 并指出卡在哪一项
 5. **进游戏**：屏幕左上角出现小数字；退到桌面或读数失效（超过 6 秒没更新）浮层自动隐藏
 
 脚本不写死任何路径和设备，`-Serial` / `-Package` 参数可覆盖；只装了 `adb` 没配环境变量也能自动探测常见安装位置。
@@ -88,8 +90,8 @@ app/            Android 悬浮窗工程（无第三方依赖，纯 framework API
   AndroidManifest.xml
   src/com/doubao/fpsoverlay/
 scripts/        推到手机 /data/local/tmp 后常驻
-  fpsd.sh         采集：读 timestats → 写共享文件 + CSV
-  fpsd_guard.sh   看护：进程不在 / 数据卡死就重启
+  fpsd.sh         采集：读 timestats → 写共享文件 + CSV，另写一份采集心跳
+  fpsd_guard.sh   看护：进程不在 / 心跳停了就重启
   timestats.awk   解析一次 timestats 快照，取出所有候选 SurfaceView 图层的计数
   select_layer.awk 用两拍之间的帧差挑出当前出帧的图层
   fps_delta.awk   由帧差与耗时算速率，做区间过滤与钳制
@@ -116,9 +118,9 @@ pwsh -File tests\run-tests.ps1 -Only Pester # 只跑 PowerShell 侧
 bash tests/shell/run.sh                     # 只跑 awk/sh 侧（Git Bash 亦可）
 ```
 
-测试不依赖手机：`tests/fixtures/` 里放了真实的 `timestats -dump` 快照和构造的双图层快照，用来验证图层匹配（不会误取窗口层）、多图层按帧差选层、帧差计算、越界丢弃、刷新率钳制与前台 Activity 解析。详情见 [docs/testing.md](docs/testing.md)。
+测试不依赖手机：`tests/fixtures/` 里放了真实的 `timestats -dump` 快照和构造的双图层快照，用来验证图层匹配（不会误取窗口层、不会命中相似包名）、多图层按帧差选层、帧差计算、越界丢弃、刷新率钳制与前台 Activity 解析。`fpsd.sh` 的主循环也在假 `dumpsys` / 假时钟下跑真脚本，覆盖退出游戏、发布失败、跨午夜、守护判活。详情见 [docs/testing.md](docs/testing.md)。
 
-CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 按标签检出源码（并核对 SHA）、用 secret 里的固定 keystore 构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases（缺 keystore secret 会直接失败，不会发出调试签名的包）。发布签名的配置见 [docs/build.md](docs/build.md#发布签名)。
+CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 先重跑同一套测试（CI 的红点拦不住发布），再按标签检出源码（并核对 SHA）、用 secret 里的固定 keystore 构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases（缺 keystore secret 会直接失败，不会发出调试签名的包）。发布签名的配置见 [docs/build.md](docs/build.md#发布签名)。
 
 ## 隐私
 

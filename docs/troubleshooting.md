@@ -21,6 +21,19 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt   # 镜�
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
 | 是否自己关掉了 | `adb shell "cat /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"` | 是 `off` 就一直不显示，点浮层 App 里的角标重新选位置即可 |
 
+## 浮层显示的读数不更新（停在上一秒的数字）
+
+App 只在读数 6 秒内更新过时才显示数字，所以"数字不动"多半是采集侧写不出去，不是 App 卡住。先看两处：
+
+```powershell
+adb shell "tail -5 /data/local/tmp/fpsd.log"                   # 有 publish failed 就是落盘失败
+adb shell "date -r /data/local/tmp/fpsd.beat +%s; date +%s"    # 心跳不走了 = 采集循环卡死
+```
+
+- **心跳在走、`publish failed` 反复出现**：`/sdcard/Android/data/<pkg>/files/` 或 `/data/local/tmp` 写不进去（空间满、FUSE/SELinux 拒绝、目录被别的进程占住）。两份文件现在各自从本拍内容发布，一份失败不影响另一份，`publish failed` 行会写出这两个路径。
+- **心跳也停了**：采集循环卡死（`dumpsys` 长时间不返回等）。`fpsd_guard.sh` 会在 120 秒后重启它；也可以手动 `pkill -f 'sh /data/local/tmp/[f]psd[.]sh'`，guard 立刻拉起。
+- **心跳正常、CSV 有新行，浮层仍不更新**：`adb shell "ls -l /data/local/tmp/fps.txt /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"` 看哪份在更新。App 按 mtime 读较新的那份，写入失败的那份会停在旧内容上。
+
 ## 数字一直是 0 / 12
 
 - **一直是 0**：连续零帧现在会记为 `stall`，所以 CSV 里出现 stall 是正常记录；但如果整局都是 stall，通常是 `totalFrames` 冻结（部分 ROM 的 timestats 计数会停），脚本在连续 3 秒零帧时会 `-clear` 重建基线（不再周期性清理，避免丢样本）。仍不行就手动执行一次看差值：

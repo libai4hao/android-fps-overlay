@@ -48,6 +48,8 @@ pkg/Activity#123457                        <- 窗口层，只在 UI 变化时出
 
 必须匹配带 `SurfaceView` 的那层，否则拿到的是窗口层的零星帧。同时 `#id` 每次启动会变，所以匹配用包名 + `SurfaceView` 关键字，不用固定 id。
 
+包名按边界匹配（`pkg` 后面紧跟 `/` 或 `]`，前面不能是标识符字符）：子串匹配会让 `com.example.game` 命中 `com.example.game.beta`，同机装了相似包名的应用时就会采到别人家的 SurfaceView。前台判断用同一套边界规则。
+
 同一时刻可能有**多个**匹配的 SurfaceView：Activity 重建后旧实例可能还留在 dump 里、分屏、或者 ROM 干脆保留已销毁图层的累计统计。这时不能按"累计帧数最多"挑：
 
 ```
@@ -82,7 +84,9 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 | 只写 App 的 external files 目录 | `/sdcard/Android/data/<pkg>/files/` shell 可写、App 名义上可读；真机上文件属主是 shell（0660），部分 ROM 的 FUSE/SELinux 会把 App 挡在外面 |
 | 写 `/data/local/tmp/fps.txt` | 0644，App 可读（实测可行），`shell` 与 `adb shell` 都能写 |
 
-所以**两份都写**：先更新 external files（历史路径，`export-logs` 与 CSV 同目录，便于对照），再镜像一份到 `/data/local/tmp/fps.txt`。
+所以**两份都写**：external files（历史路径，`export-logs` 与 CSV 同目录，便于对照）与 `/data/local/tmp/fps.txt`。两份都从这一拍刚生成的临时文件发布，各自判成功，一份失败不影响另一份；失败的路径和时刻写进 `fpsd.log`（`publish failed`）。
+
+两者之间不能互相复制：早期实现是"先替换 external，再把它 `cat` 到备用文件"，external 替换失败时复制过去的是上一轮的内容，还顺带刷新了 mtime——App 按新鲜度挑文件，于是把旧读数当成这一秒的读数一直显示。
 
 协议是一行 `"<fps> <hz>"`，游戏不在前台时写 `"-- 0"`。App 每 500ms 读一次，**按更新时间挑新鲜的那份**：
 
@@ -122,8 +126,11 @@ alpha = 0.8f;
 
 两块：
 
-- `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；`fps.txt` 超过 120 秒没更新也重启；浮层 App 进程不在就 `am start --ez silent true`（静默模式，不弹界面）
+- `fpsd.sh` 每一拍先写一次采集心跳 `/data/local/tmp/fpsd.beat`（不经过发布链路，所以"写不出去"不会让心跳停）
+- `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在就 `am start --ez silent true`（静默模式，不弹界面）
 - 采集进程用 `setsid` 启动，父进程挂到 init 下，`adb disconnect` 后继续运行
+
+判活的依据是心跳，不是某一个输出文件。旧版只盯 external files 的 `fps.txt`，而 App 按 mtime 优先读 `/data/local/tmp` 那份：两份健康状况不一致时，会出现"App 读到过期读数、guard 认为一切正常"，或者反过来"采集好好的，只因为 external 写失败就被每 20 秒杀一次"。心跳同时解决这两种情况；发布失败只在日志里体现，不触发重启（重启也治不了权限或空间问题）。老设备上只更新了 guard、没重推 `fpsd.sh` 时没有心跳文件，会自动退回"看两份输出里较新的那份"。
 
 ## 8. 采样节拍
 

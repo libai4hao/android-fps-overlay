@@ -9,11 +9,14 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `/sdcard/Android/data/<app>/files/fps.txt` | 采集侧**先**写这份（历史路径），属主是 shell（`0660`） |
-| `/data/local/tmp/fps.txt` | 同一份内容的镜像（`0644`），绕开部分 ROM 对 external files 的 FUSE/SELinux 限制 |
+| `/sdcard/Android/data/<app>/files/fps.txt` | external files（历史路径），属主是 shell（`0660`） |
+| `/data/local/tmp/fps.txt` | 同一份内容的另一份（`0644`），绕开部分 ROM 对 external files 的 FUSE/SELinux 限制 |
+| `/data/local/tmp/fpsd.beat` | 采集心跳：内容是本拍开始时设备的 epoch 秒，每拍覆盖写一次；守护脚本看它的 mtime 判活 |
 | `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层 |
 
-App 不认固定优先级：两份都看，**按 `lastModified` 取最新的那份**（镜像写失败时旧的会停在原地），超过 6 秒没更新就隐藏浮层。
+两份读数各自从本拍内容发布，互不依赖。发布失败时不写任何文件（也就不会刷新旧文件的时间戳），失败信息只进 `fpsd.log` 的 `publish failed` 行。
+
+App 不认固定优先级：两份都看，**按 `lastModified` 取最新的那份**（某份写失败时会停在原地），超过 6 秒没更新就隐藏浮层。
 
 ## 字段
 

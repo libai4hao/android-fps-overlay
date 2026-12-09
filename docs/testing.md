@@ -6,9 +6,9 @@
 
 | 层 | 位置 | 依赖 | 覆盖内容 |
 | --- | --- | --- | --- |
-| awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys）、脚本语法与换行 |
+| awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、脚本语法与换行 |
 | Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测 |
-| 真机冒烟 | `tools/start-mobile.ps1` 的第 5 步 | 一台手机 | 按下限：进程在、窗口在、读数非空 |
+| 真机冒烟 | `tools/start-mobile.ps1` 的第 5 步 | 一台手机 | 采集进程、守护进程、浮层窗口、读数格式与新鲜度（≤6 秒） |
 
 ## 解析器的契约
 
@@ -41,7 +41,7 @@
 
 ## 覆盖的用例
 
-shell 侧（42 条，全部不需要网络）：
+shell 侧（51 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）
@@ -54,9 +54,13 @@ shell 侧（42 条，全部不需要网络）：
 - 四舍五入（117.5 → 118、118.75 → 119）
 - 前台解析：`topResumedActivity` 优先于更早出现的 `ResumedActivity`；无 top 时回退；top 为 `null` 时回退；完全没有时不输出
 - 采集主循环：把 `fpsd.sh` 拷进临时目录、路径与毫秒时钟改成临时文件、`sleep` 换成"改时钟"、`dumpsys` 换成假实现，30 秒模拟时间毫秒级跑完。离开游戏后计数冻结（`TimeStats` 保留已离开图层的累计值）→ 不得出现 `stall` 行、`fps.txt` 读到 `--`；同样冻结但一直停在游戏前台 → 真卡顿照常记 `stall`
+- 相似包名：`com.example.game.beta` / `com.example.game2` 不得命中 `com.example.game`（图层解析与前台判断各一条）；前台被相似包名占住时不采样、浮层读到 `--`
+- 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志
+- 跨午夜（假 `date` 按模拟时钟出日期）：00:00 之后新建的 CSV 第一行必须是表头
+- 守护脚本（假 `pgrep` / `pidof` / `sleep`）：心跳新鲜、两份输出都旧 → 不重启；心跳超过 120 秒 → 重启
 - `sh -n` 语法检查；六个设备端文件不得含 CRLF
 
-Pester 侧（41 条）：
+Pester 侧（47 条）：
 
 - `adb devices` 输出解析：表头、守护进程日志、`offline` / `unauthorized` 都要正确处理
 - 设备选择：唯一在线、指定序列号、指定了离线设备、无设备、多台在线（后三种必须报错）
@@ -64,7 +68,7 @@ Pester 侧（41 条）：
 - 统计：均值/极值/占比正确，0 值样本被排除（`stall` 行反过来必须计入），空输入不除零，`Top` 生效，低帧列表按帧率升序
 - 路径探测：build-tools 取最高版本、android.jar 优先 34 且能回退、非 SDK 目录与缺 javac 的 JDK 必须报错
 - JDK 版本：`javac 1.8.0_221` / `17.0.21` / `21` 三种写法都要解析成主版本，解析失败返回 0（由探测逻辑判为不达标）
-- 启动自检：进程/窗口/读数三项判空与计数为 0 的失败路径
+- 启动自检：进程/窗口/守护/读数四项判空与计数为 0 的失败路径；读数格式（`119 120` 合法、缺 `hz` 或半截写入非法、fps > 180 非法）；新鲜度 6 秒边界（7 秒判过期、6 秒通过、探针没取到时间时 -1 不判死）
 - 包名校验：常见包名通过；单段、数字开头、空串，以及带 `;`、`&&`、换行、`$()` 的注入尝试全部拒绝
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
 
@@ -87,7 +91,7 @@ pwsh -File tests\run-tests.ps1 -Only Pester  # 只 Pester
 2. `pester`：安装 Pester 后跑 `tests/run-tests.ps1 -Only Pester`
 3. `apk`：JDK 17 + runner 自带 Android SDK，跑 `tools/build-apk.ps1`，再断言包内有 `classes.dex`、签名可验、`aapt2 dump badging` 正常，产物上传为 artifact
 
-`release.yml` 在 `v*` 标签上复用同一构建，额外做三件事：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1）、生成 `app.apk.sha256` 一并上传、**手动触发时按输入的标签检出源码**（`checkout` 带 `ref`，并核对 HEAD 与 `refs/tags/<tag>` 的 SHA 一致，避免在同版本号的分支上构建出"看起来合法"的包）。
+`release.yml` 在 `v*` 标签上复用同一构建，但**先重跑一遍测试门禁**（shellcheck + awk 单测 + Pester，参数与 `ci.yml` 相同），失败即停：CI 是另一个工作流，它的红点拦不住发布，只要标签指向的提交能编译出 APK 就会被发出去。之后再：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1）、生成 `app.apk.sha256` 一并上传、**手动触发时按输入的标签检出源码**（`checkout` 带 `ref`，并核对 HEAD 与 `refs/tags/<tag>` 的 SHA 一致，避免在同版本号的分支上构建出"看起来合法"的包）。
 
 ## 加用例
 
