@@ -43,7 +43,11 @@ pwsh -File tools\build-apk.ps1
 3. 调试 keystore 固定放 `build/debug.jks`，**不跟 `-OutDir` 走**。`keytool` 每次生成的证书序列号、有效期都不同，跟着输出目录走等于每次换一把钥匙。
 4. 构建结束打印 `sha256`，比对不必再手工 `Get-FileHash`。
 
-已知边界：跨平台（Windows 本地 vs ubuntu CI）字节一致没有逐字验证过；发布包用发布 keystore，与本地调试包永远不同 sha，比对只能拿同一个 tag 跑两次 CI 来对。
+已知边界（都实测过，不是推测）：
+
+- **同一个 tag 重跑发布，资产逐字节相同**：v1.4.3 的 `3623ef04…`（tag 触发）与 `workflow_dispatch` 补跑一致，size 都是 28876。
+- **跨平台不一致**：Windows 本地出 19436 字节的 `classes.dex`，ubuntu CI 出 19448 字节（`AndroidManifest.xml` 与 `resources.arsc` 的 size/crc/时间戳完全相同）。差的 12 字节在 dex 里，来源是两边的 `javac` / `d8` 版本不同（本地 JDK 17.0.21.1，CI 用 `actions/setup-java` 装的 17）。要让两边一致得把 JDK 补丁版本与 build-tools 也钉死。
+- 发布包用发布 keystore，与本地调试包永远不同 sha，比对只能拿同一个 tag 跑两次 CI 来对。
 
 安装：
 

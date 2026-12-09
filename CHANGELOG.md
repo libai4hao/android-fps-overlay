@@ -28,7 +28,8 @@
 **构建**
 
 - **同一个 tag 的包现在逐字节可复现**：以前同一份源码构建两次 sha 必定不同。差异有三个来源——`classes.dex` 与 `META-INF` 条目的时间戳取构建时刻、`classes.dex` 走 zlib 压缩（Windows 与 Linux 的实现不同）、v1 签名在 `META-INF/FPS.RSA` 里写 `signingTime`。现在 `classes.dex` 改成 stored 并固定 `1980-01-01`，`apksigner` 只签 v2/v3，调试 keystore 固定放 `build/debug.jks` 不再跟着 `-OutDir` 走，构建结束打印产物 `sha256`。
-- 代价：包体从 20.4KB 涨到 28.2KB（dex 不压）。`apksigner verify` 与真机覆盖安装都验证过，minSdk 26 只签 v2/v3 没有兼容问题。
+- 代价：包体从 20.4KB 涨到 28.2KB（dex 不压）。`apksigner verify` 通过（v1 false / v2 true / v3 true）；minSdk 26 只签 v2/v3 理论无兼容问题，但这次发版时设备掉线，真机覆盖安装没能当场验证。
+- 验证范围：同 tag 重跑发布（1.4.3 的 tag 触发与 `workflow_dispatch` 补跑）资产 sha 完全一致；跨平台还没对齐——本地 Windows 出的 `classes.dex` 比 ubuntu CI 的少 12 字节（`javac`/`d8` 版本差异），Manifest 与 `resources.arsc` 完全一致。
 
 **文档**
 
