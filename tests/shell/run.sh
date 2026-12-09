@@ -15,6 +15,7 @@ parse="$root/scripts/timestats.awk"
 sel="$root/scripts/select_layer.awk"
 fpsawk="$root/scripts/fps_delta.awk"
 actawk="$root/scripts/top_activity.awk"
+pctawk="$root/scripts/frame_pct.awk"
 fixtures="$root/tests/fixtures"
 
 pass=0
@@ -43,7 +44,16 @@ parse_of() { awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$fixtures/$1"; }
 # ---------- timestats.awk：只解析，不选图层 ----------
 
 got=$(parse_of timestats_a.txt)
-eq '真机样本：两个刷新率桶累加' '5564 1636 120:1588,60:48 111.8 0' "$got"
+eq '真机样本：两个刷新率桶累加' '5564 1636 120:1588,60:48 111.8 0 0 - -' "$got"
+
+# jankyFrames 与两条直方图：直方图压成"只含非零桶"的稀疏串，紧跟标题行的 80 个桶
+got=$(parse_of timestats_hist.txt)
+eq 'jank 与直方图：稀疏编码、桶值原样保留' \
+   '4100 1000 120:1000 60.0 5 3 16:900,33:95,50:5 10:500,20:450,40:50' "$got"
+
+# 没有直方图的图层（老 ROM / 夹具裁剪）输出 -，不能被当成"空分布"参与差分
+got=$(awk -v pkg=com.tencent.tmgp.dfm -f "$parse" "$fixtures/timestats_two_layers.txt" | cut -d' ' -f7,8 | tr '\n' ' ')
+eq '缺直方图时两列都是 -' '- - - - ' "$got"
 
 got=$(sed 's/$/\r/' "$fixtures/timestats_a.txt" | awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" | cut -d' ' -f2)
 eq 'CRLF 输入也能解析' '1636' "$got"
@@ -65,22 +75,30 @@ eq '窗口层（不带 SurfaceView）不进候选' '0' "$got"
 # 包名按边界匹配：com.example.game 不能命中 com.example.game.beta（前缀相同）与
 # com.example.game2（后缀加字符），否则同机装了相似包名的应用就会采到别人家的 SurfaceView
 got=$(awk -v pkg='com.example.game' -f "$parse" "$fixtures/timestats_pkg_boundary.txt")
-eq '相似包名（前缀/后缀）不命中，只认完整包名' '4010 60 120:60 120.0 0' "$got"
+eq '相似包名（前缀/后缀）不命中，只认完整包名' '4010 60 120:60 120.0 0 - - -' "$got"
 
 # ---------- select_layer.awk：按帧差挑活跃图层 ----------
 
 got=$(awk -v prev="$fixtures/timestats_two_layers_prev.txt" -v last=4001 -f "$sel" "$tmp/two.txt")
-eq '双图层：选本秒出帧的新图层，而不是累计帧数最多的旧图层' '4002 180 120:180 120.0 0 120 120:60' "$got"
+eq '双图层：选本秒出帧的新图层，而不是累计帧数最多的旧图层' '4002 180 120:180 120.0 0 120 120:60 - 0 0 - -' "$got"
+
+got=$(awk -v prev="$fixtures/timestats_two_layers_prev.txt" -v last=4001 -f "$sel" "$tmp/two.txt" | cut -d' ' -f9,10)
+eq '上一拍 dropped/jank 随选中图层一起带出（供算增量）' '0 0' "$got"
 
 got=$(awk -v prev="$fixtures/timestats_old_only_prev.txt" -f "$sel" "$tmp/two.txt")
-eq '新图层未出现在上一拍：选中它且帧差记 -' '4002 180 120:180 120.0 0 - -' "$got"
+eq '新图层未出现在上一拍：选中它且帧差记 -' '4002 180 120:180 120.0 0 - - - - - - -' "$got"
 
 got=$(awk -v prev='' -f "$sel" "$tmp/two.txt")
-eq '首拍无基线：退回累计帧数最多的图层（只为建基线）' '4001 50000 120:50000 121.0 7 - -' "$got"
+eq '首拍无基线：退回累计帧数最多的图层（只为建基线）' '4001 50000 120:50000 121.0 7 - - - - - - -' "$got"
 
 # 计数器被 -clear 重置（帧数为负差）：按基线待建处理，输出 - 而不是负数
 got=$(awk -v prev="$fixtures/timestats_reset_prev.txt" -f "$sel" "$tmp/two.txt")
-eq '帧数为负差时不出读数（帧差记 -）' '4002 180 120:180 120.0 0 - -' "$got"
+eq '帧数为负差时不出读数（帧差记 -）' '4002 180 120:180 120.0 0 - - - - - - -' "$got"
+
+# 老格式快照（没有 jank 列）：不能把"字段缺失"读成 0（0 是"确实没丢帧"）
+printf '4002 60 120:60 60.0 0\n' > "$tmp/prev_old.txt"
+got=$(awk -v prev="$tmp/prev_old.txt" -f "$sel" "$tmp/two.txt" | cut -d' ' -f9,10)
+eq '老格式快照缺 jank 列时输出 - 而不是 0' '0 -' "$got"
 
 # ---------- fps_delta.awk ----------
 
@@ -95,6 +113,32 @@ eq '采样间隔过长丢弃' '' "$(calc 118 5000 120)"
 eq '零帧记为卡顿' '0 stall 120' "$(calc 0 1000 120)"
 eq '异常高值丢弃' '' "$(calc 190 1000 0)"
 eq '边界 400ms 保留' '118 ok 120' "$(calc 47 400 120)"
+
+# ---------- frame_pct.awk：滑动窗口直方图差分算 P95 ----------
+#
+# 直方图是累计值，必须首末两拍相减才是窗口内的分布；直接用末拍算会得到"从开机到现在"
+# 的 P95，看不出这一局的变化。
+
+win() { printf '%s\n' "$@" | awk -f "$pctawk"; }
+
+# 帧间隔：16ms 1800 帧 + 33ms 190 帧，95% 落在 33ms 桶；延迟：10ms 1000 + 20ms 900 -> 20ms
+eq '窗口差分：P95 落在正确的桶' '33 20' \
+   "$(win '4100 16:800,33:100 10:400,20:500' '4100 16:1700,33:195 10:900,20:950' '4100 16:2600,33:290 10:1400,20:1400')"
+
+eq '窗口不足 3 拍不输出' '' "$(win '4100 16:1 10:1')"
+
+eq '窗口内换过图层不输出（两条累计曲线不可比）' '' \
+   "$(win '4100 16:1 10:1' '4100 16:2 10:2' '4200 16:3 10:3')"
+
+eq '计数器被重置（末拍小于首拍）输出 - -' '- -' \
+   "$(win '4100 16:500,33:500 10:500' '4100 16:600 10:600' '4100 16:100 10:100')"
+
+# 10 秒窗口理论上至少 10 帧（1fps 也够了），帧数太少说明窗口刚建/长时间卡死，P95 没意义
+eq '窗口内帧数太少输出 - -' '- -' \
+   "$(win '4100 16:1 10:1' '4100 16:4 10:4' '4100 16:7 10:7')"
+
+eq '缺失直方图（-）输出 - -' '- -' \
+   "$(win '4100 - -' '4100 - -' '4100 - -')"
 
 # ---------- 端到端：三拍快照 -> 选图层 -> 帧差 -> 一次读数 ----------
 
@@ -155,7 +199,8 @@ sim_setup() {
     s=$tmp/sim_$1
     rm -rf "$s"; mkdir -p "$s/bin" "$s/dlt" "$s/sdcard/Download"
     cp "$root"/scripts/timestats.awk "$root"/scripts/select_layer.awk \
-       "$root"/scripts/fps_delta.awk "$root"/scripts/top_activity.awk "$s/dlt/"
+       "$root"/scripts/fps_delta.awk "$root"/scripts/top_activity.awk \
+       "$root"/scripts/frame_pct.awk "$s/dlt/"
     sed -e "s#/data/local/tmp#$s/dlt#g" -e "s#/sdcard#$s/sdcard#g" \
         -e "s#/proc/uptime#$s/clock_s#g" "$root/scripts/fpsd.sh" > "$s/fpsd.sh"
 
@@ -189,6 +234,10 @@ layerName = bb12000 SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActiv
 totalFrames = $f
 droppedFrames = 0
 averageFPS = 120.000
+present2present histogram is as below:
+16ms=$f 33ms=0
+desired2present histogram is as below:
+20ms=$f 40ms=0
 SNAP
             ;;
     esac
@@ -228,18 +277,42 @@ eq '采集模拟：路径与时钟替换生效（否则下面的用例无意义�
 
 # 模拟时钟从 1000.000s 起（= 1000000ms）：第 8 秒退出游戏，计数同时冻结
 sim_run leave 1008000 1008000
-got=$(grep -c ',ok$' "$sim_csv")
+got=$(grep -c ',ok,' "$sim_csv")
 [ "$got" -ge 5 ] && got='>=5'
 eq '采集模拟：在游戏里照常出读数' '>=5' "$got"
-got=$(grep -c ',stall$' "$sim_csv")
+got=$(grep -c ',stall,' "$sim_csv")
 eq '退出游戏后不记假 stall' '0' "$got"
 got=$(head -1 "$s/dlt/fps.txt")
 eq '退出游戏后浮层读到 --' '-- 0' "$got"
 
+# v2 表头是九列，数据行宽度必须与表头一致（exit_game 行也要补空列）
+got=$(head -1 "$sim_csv")
+eq 'CSV 表头带丢帧与 P95 四列' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95' "$got"
+got=$(awk -F, 'NR>1{print NF}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '数据行宽度与表头一致（九列）' '9 ' "$got"
+
+# 窗口满 3 拍后 P95 出数：假 dump 里所有帧都落在 16ms/20ms 桶
+got=$(grep -c ',16,20$' "$sim_csv")
+[ "$got" -ge 3 ] && got='>=3'
+eq '帧间隔/上屏延迟 P95 从滑动窗口算出' '>=3' "$got"
+
+# 窗口文件不能无限增长：连续跑 30 拍，只留最近 10 拍（退游戏时会被 reset_baseline 清掉，
+# 所以这条要单独跑一局不离开游戏的）
+sim_setup histwin
+sim_run histwin - 99999999999999
+got=$(wc -l < "$s/dlt/fpsd-hist.txt" 2>/dev/null | tr -d ' ')
+eq '直方图窗口只保留 10 拍' '10' "$got"
+
+# 丢帧/卡顿列：假 dump 的 droppedFrames 恒定，增量应为 0；jank 字段缺失时留空
+got=$(awk -F, 'NR>1 && $6 != "" {print $6}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '丢帧增量按同图层累计值差分' '0 ' "$got"
+got=$(awk -F, 'NR>1 && $7 != "" {print $7}' "$sim_csv" | wc -l | tr -d ' ')
+eq 'jank 字段缺失时留空而不是写 0' '0' "$got"
+
 # 同样的冻结计数，但一直停在游戏前台：真卡顿必须照常记录
 sim_setup stall
 sim_run stall - 1008000
-got=$(grep -c ',stall$' "$sim_csv")
+got=$(grep -c ',stall,' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '真卡顿（仍在游戏前台）照常记 stall' '>=3' "$got"
 
@@ -283,16 +356,16 @@ chmod +x "$s/bin/date"
 # 2024-01-01 23:59:56 UTC 起跑，第 5 拍跨天
 sim_run midnight - 99999999999999 1704153596.000
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-20240102.csv" 2>/dev/null)
-eq '跨午夜后新 CSV 带表头' 'time,fps,hz,sf_avg,note' "$got"
+eq '跨午夜后新 CSV 带表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95' "$got"
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-20240101.csv" 2>/dev/null)
-eq '午夜前的 CSV 也有表头' 'time,fps,hz,sf_avg,note' "$got"
+eq '午夜前的 CSV 也有表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95' "$got"
 
 # ---------- 前台判断：相似包名不能算目标游戏 ----------
 
 sim_setup decoy
 touch "$s/decoy"
 sim_run decoy - 99999999999999
-got=$(grep -c ',ok$' "$sim_csv")
+got=$(grep -c ',ok,' "$sim_csv")
 eq '前台是 com.tencent.tmgp.dfm.beta 时不采样' '0' "$got"
 got=$(head -1 "$s/dlt/fps.txt")
 eq '前台是相似包名时浮层读到 --' '-- 0' "$got"
@@ -304,12 +377,23 @@ guard_setup() {
     rm -rf "$g"; mkdir -p "$g/bin" "$g/dlt" "$g/sdcard/Android/data/com.doubao.fpsoverlay/files"
     sed -e "s#/data/local/tmp#$g/dlt#g" -e "s#/sdcard#$g/sdcard#g" \
         "$root/scripts/fpsd_guard.sh" > "$g/guard.sh"
-    # 采集进程"在"；浮层 App 也"在"，这样循环只走判活分支
-    printf '#!/bin/sh\necho 4242\n' > "$g/bin/pgrep"
+    # 一个真实存活的后台进程代表采集进程，活着的 pid 写进 pids；pgrep 只报还活着的，
+    # 这样"杀没杀掉"能真实地反映到下一轮的计数里（静态输出会让验证永远看到 2 个）
+    sleep 60 & gp=$!
+    echo "$gp" > "$g/pids"
+    cat > "$g/bin/pgrep" <<'FAKE'
+#!/bin/sh
+for p in $(cat "$GUARDROOT/pids" 2>/dev/null); do
+    kill -0 "$p" 2>/dev/null && echo "$p"
+done
+FAKE
+    # 浮层 App"在"，循环只走判活分支
     printf '#!/bin/sh\nexit 0\n' > "$g/bin/pidof"
-    # 真实的 sleep 20 太慢，换成计数并在第 2 次收摊
+    # 真实的 sleep 20 太慢，换成计数并在第 2 次收摊；只数循环里那 20 秒的 sleep，
+    # 去重/重启路径里的 sleep 1 不能被算进去（否则第 2 次短睡就把 guard 杀了）
     cat > "$g/bin/sleep" <<'FAKE'
 #!/bin/sh
+[ "$1" = "20" ] || exit 0
 n=$(cat "$GUARDROOT/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$GUARDROOT/n"
 [ "$n" -ge 2 ] && kill -TERM "$PPID" 2>/dev/null
 exit 0
@@ -322,6 +406,11 @@ guard_run() {
     g_log=$g/dlt/fpsd.log
 }
 
+guard_cleanup() {
+    kill -9 $gp 2>/dev/null
+    gp=''
+}
+
 # 心跳新鲜、两份输出都停在旧时间：进程活着，不该重启（重启也治不了写不出去）
 guard_setup freshbeat
 touch -d '2026-12-09 10:00:00' "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"
@@ -330,6 +419,7 @@ touch "$g/dlt/fpsd.beat"
 guard_run
 got=$(grep -cE '重启|restart' "$g_log")
 eq '心跳新鲜时，输出旧也不重启' '0' "$got"
+guard_cleanup
 
 # 心跳超过 120 秒：采集循环卡死，重启
 guard_setup stalebeat
@@ -338,6 +428,7 @@ guard_run
 got=$(grep -cE '重启|restart' "$g_log")
 [ "$got" -ge 1 ] && got='>=1'
 eq '心跳超过 120 秒时重启采集' '>=1' "$got"
+guard_cleanup
 
 # 被 SIGSTOP 挂住的旧进程收不到 TERM：guard 要先 CONT 再杀，否则它会一直挂在进程表里，
 # pgrep 计数长期为 2，guard 就卡在去重分支、不再判活（真机 2026-12-10 遇到）
@@ -345,11 +436,8 @@ guard_setup stuckdup
 sleep 30 & p1=$!
 sleep 30 & p2=$!
 kill -STOP "$p1" 2>/dev/null
-cat > "$g/bin/pgrep" <<FAKE
-#!/bin/sh
-printf '%s\n%s\n' "$p1" "$p2"
-FAKE
-chmod +x "$g/bin/pgrep"
+echo "$p1
+$p2" > "$g/pids"
 touch "$g/dlt/fpsd.beat"
 guard_run
 if kill -0 "$p1" 2>/dev/null; then got='仍挂在进程表里'; else got='已清掉'; fi
@@ -357,7 +445,27 @@ eq '挂起的重复进程：CONT 之后能杀掉' '已清掉' "$got"
 if kill -0 "$p2" 2>/dev/null; then got='在'; else got='没了'; fi
 eq '去重保留最新进程' '在' "$got"
 kill -9 "$p1" "$p2" 2>/dev/null
-wait 2>/dev/null
+guard_cleanup
+
+# 真机 2026-12-10：TERM 发出去没生效，guard 连记 7 拍"保留最新"却始终两个进程并存，
+# 半小时 CSV 写了 139 个重复时间戳。旧的 kill_dups 只发信号不回读，这里是回归用例：
+# 进程忽略 TERM 时必须能发现残留、记下状态、补 KILL，并真的只剩一个。
+guard_setup termfail
+sh -c 'trap "" TERM; sleep 30' & p1=$!
+sleep 30 & p2=$!
+echo "$p1
+$p2" > "$g/pids"
+touch "$g/dlt/fpsd.beat"
+guard_run
+got=$(grep -c 'TERM 未生效' "$g_log")
+[ "$got" -ge 1 ] && got='>=1'
+eq 'TERM 不生效时记一条残留（带 pid/状态）' '>=1' "$got"
+if kill -0 "$p1" 2>/dev/null; then got='还在'; else got='已清掉'; fi
+eq '忽略 TERM 的旧进程最终被 KILL 清掉' '已清掉' "$got"
+if kill -0 "$p2" 2>/dev/null; then got='在'; else got='没了'; fi
+eq '补 KILL 时仍保留最新进程' '在' "$got"
+kill -9 "$p1" "$p2" 2>/dev/null
+guard_cleanup
 
 # 部署命令的命令行里也带 "sh /data/local/tmp/fpsd.sh"（setsid sh /data/local/tmp/fpsd.sh ...），
 # 宽匹配会把它数成采集进程，guard 于是把正在部署的 shell 当重复进程杀掉——真机上表现为
@@ -387,7 +495,8 @@ done
 # 设备端按 LF 解析，CRLF 会让 shebang 变成 "/system/bin/sh\r"
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh" \
          "$root/scripts/timestats.awk" "$root/scripts/select_layer.awk" \
-         "$root/scripts/fps_delta.awk" "$root/scripts/top_activity.awk"; do
+         "$root/scripts/fps_delta.awk" "$root/scripts/top_activity.awk" \
+         "$root/scripts/frame_pct.awk"; do
     if grep -q "$(printf '\r')" "$f"; then
         fail=$((fail + 1)); printf 'FAIL  换行检查 %s（存在 CRLF）\n' "$(basename "$f")"
     else

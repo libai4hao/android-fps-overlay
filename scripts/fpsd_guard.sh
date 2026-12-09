@@ -59,14 +59,33 @@ start_daemon() {
   setsid sh "$DAEMON" >/data/local/tmp/fpsd.out 2>&1 < /dev/null &
 }
 
-# 杀掉除最新（pid 最大）外的采集进程。
+# 杀掉除最新（pid 最大）外的采集进程，杀完必须回读确认。
 # 被 SIGSTOP / 系统 freezer 挂住的进程收不到 TERM（信号会一直挂着），必须先 CONT 放它跑一下
 # 才能杀掉；否则它名字一直在，`pgrep | wc -l` 长期是 2，guard 会卡在去重分支不再判活。
+# 真机 2026-12-10 还出现过 TERM 发出去没生效、连续 7 拍都记"保留最新"却始终是 2 个进程，
+# 半小时里 CSV 写了 139 个重复时间戳：只发信号不算完，要回读、要留 pid+状态、要补一刀 KILL。
 kill_dups() {
   for p in $(pgrep -f "$DAEMON_RE" | awk 'NR>1{print p} {p=$1}'); do
     kill -CONT "$p" 2>/dev/null
     kill "$p" 2>/dev/null
   done
+
+  sleep 1
+  n2=$(pgrep -f "$DAEMON_RE" | wc -l)
+  [ "$n2" -gt 1 ] || return 0
+
+  # 还有残留：记下 pid 与进程状态（D=不可中断、T=挂起），只补刀除最新以外的
+  newest=$(pgrep -f "$DAEMON_RE" | tail -n 1)
+  detail=""
+  for p in $(pgrep -f "$DAEMON_RE"); do
+    [ "$p" = "$newest" ] && continue
+    st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)
+    detail="$detail $p(${st:-?})"
+    kill -CONT "$p" 2>/dev/null
+    kill -9 "$p" 2>/dev/null
+  done
+  sleep 1
+  echo "$(date +%T) guard: TERM 未生效，残留${detail:- 未知}，已补 KILL，现存 $(pgrep -f "$DAEMON_RE" | wc -l) 个" >> "$LOG"
 }
 
 while true; do
@@ -77,7 +96,8 @@ while true; do
   else
     if [ "$n" -gt 1 ]; then
       # 两个采集进程会同时写 CSV，产生重复行/跳秒：只留最新的
-      echo "$(date +%T) guard: 发现 ${n} 个 fpsd，保留最新" >> "$LOG"
+      pids=$(pgrep -f "$DAEMON_RE" | tr '\n' ' ')
+      echo "$(date +%T) guard: 发现 ${n} 个 fpsd（${pids% }），保留最新" >> "$LOG"
       kill_dups
     fi
 
@@ -92,6 +112,11 @@ while true; do
       for p in $(pgrep -f "$DAEMON_RE"); do
         kill -CONT "$p" 2>/dev/null
         kill "$p" 2>/dev/null
+      done
+      # 确认清干净再拉起，否则新旧并存又要走一轮去重
+      sleep 1
+      for p in $(pgrep -f "$DAEMON_RE"); do
+        kill -9 "$p" 2>/dev/null
       done
       start_daemon
     fi

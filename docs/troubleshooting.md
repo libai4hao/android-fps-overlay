@@ -16,7 +16,7 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt   # 镜�
 | 检查 | 命令 | 判断 |
 | --- | --- | --- |
 | 采集进程在不在 | `adb shell "pgrep -f '^sh /data/local/tmp/fpsd\.sh$'"` | 没有就是没启动，重跑 `start-mobile.cmd` |
-| 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（6 个文件都要在：2 个 .sh + 4 个 .awk） |
+| 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（7 个文件都要在：2 个 .sh + 5 个 .awk） |
 | 游戏是不是前台 | `adb shell "dumpsys activity activities" \| awk -f scripts/top_activity.awk`（脚本内部就是这么判的；手边没有仓库时可以退回 `grep -m1 topResumedActivity`，部分 ROM 只有 `mResumedActivity`） | 不是前台时脚本故意写 `-- 0`，浮层也就隐藏 |
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
 | 是否自己关掉了 | `adb shell "cat /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"` | 是 `off` 就一直不显示，点浮层 App 里的角标重新选位置即可 |
@@ -125,6 +125,34 @@ adb shell 'echo top_left > /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.
 1. 开发者选项里打开「USB 安装」
 2. 或把 APK 拷到手机，文件管理器里点开安装
 3. 覆盖安装时签名要一致，否则先卸载（注意卸载会清掉 `files/` 目录里的 `pos.txt`）
+
+## CSV 里同一秒出现两行 / 两个采集进程
+
+现象：`fps-YYYYMMDD.csv` 里同一时间戳重复（`awk -F, 'NR>1{c[$1]++} END{for(k in c) if(c[k]>1) print k}'` 能列出来），`fpsd.log` 里反复出现 `发现 2 个 fpsd，保留最新`。
+
+先确认现在到底几个：
+
+```bash
+adb shell "pgrep -f '^sh /data/local/tmp/fpsd\.sh$'"   # 期望只有一个 pid
+adb shell "cat /data/local/tmp/fpsd.pid"               # 采集进程自己记的 pid，应与上面一致
+adb shell "tail -20 /data/local/tmp/fpsd.log"           # 有 TERM 未生效 = 旧进程杀不掉，已经补 KILL
+```
+
+- 1.4.0 起去重会回读确认，杀不掉时记 `TERM 未生效 ... 已补 KILL`；看到这行说明防护生效过，不是还在重复。
+- `fpsd.sh` 启动时若发现 pid 文件里的实例还活着且心跳 10 秒内，会直接让位退出（日志 `已有采集进程 pid=…，本实例退出`）。这条日志频繁出现说明有东西在反复拉起采集，先查 guard 与 `keepalive.ps1` 是不是同时在跑。
+- 仍有两个进程时手动收口：`adb shell "pkill -f '^sh /data/local/tmp/fpsd\.sh$'"`，guard 20 秒内拉起一个。
+
+## App 一启动就退出（Android 14 及以上）
+
+logcat 里看到 `MissingForegroundServiceTypeException` / `IllegalArgumentException: ... foregroundServiceType`：
+
+- Manifest 的 `android:foregroundServiceType` 与 `startForeground` 传的类型必须一致（本项目都是 `specialUse`）；
+- 34+ 走三参 `startForeground`，34 以下走两参——如果改了分支条件，低版本可能不认 `specialUse` 常量；
+- `adb logcat -s FpsOverlay AndroidRuntime` 能看到具体堆栈。先覆盖安装回上一个版本（同签名可 `-r -d` 降级），再排查。
+
+## 通知栏没有常驻通知（Android 13 及以上）
+
+`POST_NOTIFICATIONS` 被拒绝时的正常表现：前台服务在跑、浮层正常、任务管理器里能看到服务，只是通知栏没有那条「帧率浮层」。不影响采集与显示；想恢复去系统设置里给「帧率浮层」打开通知权限，不需要重装。
 
 ## 重启手机后没有数字
 

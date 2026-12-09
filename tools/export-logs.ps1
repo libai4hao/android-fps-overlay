@@ -91,6 +91,16 @@ Write-Host ''
 Write-Host ('样本 {0} 条  平均 {1:N1}  最低 {2}  最高 {3}' -f $s.Count, $s.Average, $s.Min, $s.Max)
 Write-Host ('≥{0}fps 占 {1:N1}%   <{2}fps 占 {3:N1}%' -f $s.ThresholdHigh, $s.PctHigh, $s.ThresholdLow, $s.PctLow)
 
+# v2 才有丢帧/卡顿/P95；老文件整列为空时明确说一句，避免把"没有数据"读成"没有掉帧"
+if ($null -ne $s.DroppedTotal) {
+    $i95 = if ($null -ne $s.IntervalP95Median) { "$($s.IntervalP95Median)ms" } else { '无' }
+    $l95 = if ($null -ne $s.LatencyP95Median) { "$($s.LatencyP95Median)ms" } else { '无' }
+    Write-Host ('丢帧合计 {0}  卡顿帧 {1}  帧间隔 P95 中位 {2}  上屏延迟 P95 中位 {3}' -f `
+        $s.DroppedTotal, $s.JankTotal, $i95, $l95)
+} else {
+    Write-Host '该文件没有丢帧数据（v2 之前的格式），只有 fps/hz/sf_avg' -ForegroundColor DarkGray
+}
+
 if ($s.LowRows.Count -gt 0) {
     Write-Host ''
     Write-Host "低于 $($s.ThresholdLow)fps 的片段（前 $($s.LowRows.Count) 条）："

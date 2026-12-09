@@ -114,34 +114,99 @@ function Select-AdbDevice {
     throw "有多台设备在线（$($onlineSerials -join ', ')），请用 -Serial 指定。"
 }
 
+function Get-CsvField {
+    <#
+    .SYNOPSIS 按列下标取字段；下标为负（该版本没有这一列）或越界时返回 $null。
+    .DESCRIPTION
+        不能用 $p[-1]：PowerShell 会把它解释成"最后一个元素"，老格式文件就会被读成
+        新列的值。
+    #>
+    [CmdletBinding()]
+    param(
+        [string[]]$Parts = @(),
+        [int]$Index = -1
+    )
+    if ($Index -ge 0 -and $Index -lt $Parts.Count) { return $Parts[$Index] }
+    return $null
+}
+
+function ConvertTo-CsvInt {
+    <#
+    .SYNOPSIS 把 CSV 字段转成整数；空、"-"、非数字都返回 $null。
+    .DESCRIPTION
+        空表示"这一列这一秒没有数据"（换层、老 ROM 缺字段），与真实的 0 必须区分开：
+        丢帧 0 和"不知道"在汇总里是两回事。
+    #>
+    [CmdletBinding()]
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    if ($Text.Trim() -match '^\d+$') { return [int]$Text.Trim() }
+    return $null
+}
+
 function ConvertFrom-FpsCsvLines {
     <#
     .SYNOPSIS 解析 fpsd.sh 写出的 CSV 行，跳过表头与非法样本。
+    .DESCRIPTION
+        表头即版本：v1 是 time,fps,hz,sf_avg,note；v2 在尾部追加
+        dropped,jank,interval_p95,latency_p95。列按表头取，老文件（五列、甚至没有表头）
+        仍按五列解析，新增列给 $null。
     #>
     [CmdletBinding()]
     param([string[]]$Lines)
 
     $rows = @()
+    $idx = @{ time = 0; fps = 1; hz = 2; sf_avg = 3; note = 4
+              dropped = -1; jank = -1; interval_p95 = -1; latency_p95 = -1 }
+    # 没有表头时按 v1 五列走
+    $need = 4
+
     foreach ($line in $Lines) {
         if (-not $line) { continue }
-        if ($line -match '^\s*time,') { continue }
+        if ($line -match '^\s*time\s*,') {
+            $cols = $line -split ','
+            for ($i = 0; $i -lt $cols.Count; $i++) {
+                $k = $cols[$i].Trim()
+                if ($idx.ContainsKey($k)) { $idx[$k] = $i }
+            }
+            $need = @($idx.time, $idx.fps, $idx.hz, $idx.sf_avg, $idx.note) |
+                    Measure-Object -Maximum | ForEach-Object { $_.Maximum }
+            continue
+        }
         $p = $line -split ','
-        if ($p.Count -lt 5) { continue }
-        if ($p[1] -notmatch '^\d+$') { continue }
+        if ($p.Count -le $need) { continue }
+        if ($p[$idx.fps] -notmatch '^\d+$') { continue }
         $rows += [pscustomobject]@{
-            Time  = $p[0]
-            Fps   = [int]$p[1]
-            Hz    = $p[2]
-            SfAvg = $p[3]
-            Note  = $p[4]
+            Time        = $p[$idx.time]
+            Fps         = [int]$p[$idx.fps]
+            Hz          = $p[$idx.hz]
+            SfAvg       = $p[$idx.sf_avg]
+            Note        = $p[$idx.note]
+            Dropped     = ConvertTo-CsvInt (Get-CsvField $p $idx.dropped)
+            Jank        = ConvertTo-CsvInt (Get-CsvField $p $idx.jank)
+            IntervalP95 = ConvertTo-CsvInt (Get-CsvField $p $idx.interval_p95)
+            LatencyP95  = ConvertTo-CsvInt (Get-CsvField $p $idx.latency_p95)
         }
     }
     return $rows
 }
 
+function Get-Median {
+    <#
+    .SYNOPSIS 中位数；空集合返回 $null，偶数个取中间两个的平均后四舍五入到整数。
+    #>
+    [CmdletBinding()]
+    param([int[]]$Values = @())
+    if ($Values.Count -eq 0) { return $null }
+    $s = @($Values | Sort-Object)
+    $n = $s.Count
+    if ($n % 2 -eq 1) { return [int]$s[($n - 1) / 2] }
+    return [int][math]::Round(($s[$n / 2 - 1] + $s[$n / 2]) / 2.0)
+}
+
 function Get-FpsSummary {
     <#
-    .SYNOPSIS 汇总帧率样本：均值/极值/高帧占比/低帧占比/最低若干条。
+    .SYNOPSIS 汇总帧率样本：均值/极值/高帧占比/低帧占比/最低若干条，以及 v2 的丢帧与 P95。
     .PARAMETER Rows    ConvertFrom-FpsCsvLines 的输出
     .PARAMETER Top     返回多少条低帧样本
     .PARAMETER High    高帧阈值，默认 110
@@ -162,21 +227,34 @@ function Get-FpsSummary {
             Count = 0; Average = 0; Min = 0; Max = 0
             PctHigh = 0; PctLow = 0; LowRows = @()
             ThresholdHigh = $High; ThresholdLow = $Low
+            DroppedTotal = $null; JankTotal = $null
+            IntervalP95Median = $null; LatencyP95Median = $null
         }
     }
 
     $fps = @($valid | ForEach-Object { $_.Fps })
     $stats = $fps | Measure-Object -Average -Minimum -Maximum
+
+    # v2 列可能整列缺失（老文件、老 ROM），此时这些汇总保持 $null 而不是 0
+    $drops = @($valid | Where-Object { $null -ne $_.Dropped } | ForEach-Object { $_.Dropped })
+    $janks = @($valid | Where-Object { $null -ne $_.Jank } | ForEach-Object { $_.Jank })
+    $int95 = @($valid | Where-Object { $null -ne $_.IntervalP95 } | ForEach-Object { $_.IntervalP95 })
+    $lat95 = @($valid | Where-Object { $null -ne $_.LatencyP95 } | ForEach-Object { $_.LatencyP95 })
+
     return [pscustomobject]@{
-        Count         = $fps.Count
-        Average       = [math]::Round($stats.Average, 1)
-        Min           = [int]$stats.Minimum
-        Max           = [int]$stats.Maximum
-        PctHigh       = [math]::Round(100.0 * (@($fps | Where-Object { $_ -ge $High }).Count) / $fps.Count, 1)
-        PctLow        = [math]::Round(100.0 * (@($fps | Where-Object { $_ -lt $Low }).Count) / $fps.Count, 1)
-        LowRows       = @($valid | Where-Object { $_.Fps -lt $Low } | Sort-Object Fps | Select-Object -First $Top)
-        ThresholdHigh = $High
-        ThresholdLow  = $Low
+        Count             = $fps.Count
+        Average           = [math]::Round($stats.Average, 1)
+        Min               = [int]$stats.Minimum
+        Max               = [int]$stats.Maximum
+        PctHigh           = [math]::Round(100.0 * (@($fps | Where-Object { $_ -ge $High }).Count) / $fps.Count, 1)
+        PctLow            = [math]::Round(100.0 * (@($fps | Where-Object { $_ -lt $Low }).Count) / $fps.Count, 1)
+        LowRows           = @($valid | Where-Object { $_.Fps -lt $Low } | Sort-Object Fps | Select-Object -First $Top)
+        ThresholdHigh     = $High
+        ThresholdLow      = $Low
+        DroppedTotal      = if ($drops.Count -gt 0) { [int](($drops | Measure-Object -Sum).Sum) } else { $null }
+        JankTotal         = if ($janks.Count -gt 0) { [int](($janks | Measure-Object -Sum).Sum) } else { $null }
+        IntervalP95Median = Get-Median -Values $int95
+        LatencyP95Median  = Get-Median -Values $lat95
     }
 }
 

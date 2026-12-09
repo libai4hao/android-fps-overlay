@@ -4,7 +4,7 @@
     一键部署并启动手机端帧率浮层（手机重启后跑一次即可）。
 
 .DESCRIPTION
-    自动探测 adb 与已连接设备 -> 推送两个 shell 脚本和四个 awk 解析器（共 6 个文件）
+    自动探测 adb 与已连接设备 -> 推送两个 shell 脚本和五个 awk 解析器（共 7 个文件）
     -> 重启采集与看护进程 -> 以静默模式拉起浮层 App -> 自检进程/守护/窗口/读数。
 
     自检不只看"东西在不在"：读数还要格式合法、且 6 秒内更新过。文件存在、窗口注册
@@ -50,8 +50,8 @@ $appPkg = 'com.doubao.fpsoverlay'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $fpsTxt = "/sdcard/Android/data/$appPkg/files/fps.txt"
 $fpsTxtAlt = '/data/local/tmp/fps.txt'
-$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk')
-$remoteAwks = @('timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk')
+$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk', 'frame_pct.awk')
+$remoteAwks = @('timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk', 'frame_pct.awk')
 
 Write-Host '1) 查找 adb 与设备...'
 $adb = Resolve-AdbPath -Given $Adb

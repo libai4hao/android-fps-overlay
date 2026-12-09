@@ -51,8 +51,21 @@ $probeGuard  = 'pgrep -f ''^sh /data/local/tmp/fpsd_guard\.sh$'' | wc -l'
 $startDaemon = 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & echo ok'
 $startGuard  = 'setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo ok'
 # 两个采集进程会同时写 CSV，产生重复行：只保留最新的那个（pgrep 按 pid 升序，旧的在前面）。
-# 先 CONT 再 TERM：被 SIGSTOP/freezer 挂住的进程收不到 TERM，不先放它跑一下会一直留在进程表里
-$dedupeDaemon = 'for p in $(pgrep -f ''^sh /data/local/tmp/fpsd\.sh$'' | awk ''NR>1{print p} {p=$1}''); do kill -CONT "$p" 2>/dev/null; kill "$p" 2>/dev/null; done; echo done'
+# 先 CONT 再 TERM：被 SIGSTOP/freezer 挂住的进程收不到 TERM，不先放它跑一下会一直留在进程表里。
+# 发完信号要回读：真机上出现过 TERM 不生效、guard 连记 7 拍"保留最新"却始终两个进程并存
+# 半小时、CSV 写进 139 个重复时间戳，所以这里 TERM 之后确认，仍有残留就补 KILL。
+$dedupeDaemon = @'
+for p in $(pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | awk 'NR>1{print p} {p=$1}'); do
+  kill -CONT "$p" 2>/dev/null; kill "$p" 2>/dev/null
+done
+sleep 1
+new=$(pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | tail -n 1)
+for p in $(pgrep -f '^sh /data/local/tmp/fpsd\.sh$'); do
+  [ "$p" = "$new" ] && continue
+  kill -CONT "$p" 2>/dev/null; kill -9 "$p" 2>/dev/null
+done
+pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | wc -l
+'@
 
 function Get-Dev {
     param([string]$Want)
@@ -87,8 +100,8 @@ while ($true) {
             if ($nD -eq $null -or [int]$nD -lt 1) {
                 if ((Invoke-Dev $startDaemon) -ne $null) { $restarted += 'fpsd' }
             } elseif ([int]$nD -gt 1) {
-                Invoke-Dev $dedupeDaemon | Out-Null
-                $restarted += "去重(fpsd=$nD)"
+                $left = Invoke-Dev $dedupeDaemon
+                $restarted += "去重(fpsd=$nD → ${left})"
             }
             if ($nG -eq $null -or [int]$nG -lt 1) {
                 if ((Invoke-Dev $startGuard) -ne $null) { $restarted += 'guard' }

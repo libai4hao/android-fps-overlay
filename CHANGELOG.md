@@ -2,6 +2,29 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.4.0（2026-12-10）
+
+三件事：CSV 增加帧时间/丢帧分布、targetSdk 30 → 34、去重加固。前五列与读数口径不变，**可覆盖安装 1.3.1**。
+
+**新增**
+
+- **丢帧与卡顿写进 CSV**：`dropped` / `jank` 两列，取 `timestats` 的 `droppedFrames`、`jankyFrames`，每秒与同一图层的上一拍差分（累计值，不差分等于从开机算起）。配合 `fps` 能直接看出"这一秒丢了 3 帧、卡了 1 次"。
+- **帧间隔 / 上屏延迟的 P95**：新增 `interval_p95` / `latency_p95` 两列。数据源是 `present2present` / `desired2present` 两条 1ms 分桶累计直方图，`fpsd.sh` 维护最近 10 拍的窗口（`/data/local/tmp/fpsd-hist.txt`），新脚本 `frame_pct.awk` 首末两拍相减后取 P95。10 秒窗口是因为 1 秒只有几十帧、百分位会随一帧抖动换桶；代价是数值慢 10 秒左右。老 ROM 缺直方图、刚换层、窗口不足 3 拍时写 `-`，不写 0。
+- **CSV 表头即版本**：九列 `time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95`。`export-logs` 改成按表头取列，1.3 及更早的五列文件仍能汇总，只是不参与丢帧/P95 统计（汇总里会注明）。
+- **targetSdk 30 → 34**：Android 14 起前台服务必须声明类型。`OverlayService` 声明 `specialUse` 并补 `FOREGROUND_SERVICE_SPECIAL_USE` 权限与用途说明；34+ 走三参 `startForeground`，以下走两参（由系统沿用 Manifest 类型）。
+- **通知权限**：Android 13+ 首次打开申请 `POST_NOTIFICATIONS`。拒绝只影响通知栏条目，前台服务与浮层照常，不会因此停服务。
+
+**修复**
+
+- **去重可能没生效**：真机上出现过 `TERM` 发出去不退出、guard 连续 7 拍记"发现 2 个 fpsd，保留最新"却始终两个进程并存，约半小时里 CSV 写了 139 个重复时间戳。现在去重后重新 `pgrep` 确认，仍有残留就记 `pid(状态)` 并补 `KILL`；`fpsd.sh` 启动时还会检查 `fpsd.pid`，已有实例且心跳新鲜就让位，避免部署与 guard 同时拉起。
+- `fpsd.sh` 的 `TERM` 处理改成显式 `exit`：设了 trap 之后信号只触发处理函数、脚本会继续跑，guard 的 `kill` 就杀不掉（本轮加 pid 文件时发现）。
+- 心跳超时重启的路径也补了"确认旧进程清干净再拉起"，避免新旧并存又要多走一轮去重。
+
+**验证**
+
+- shell 单测 76 条、Pester 51 条、shellcheck 0 告警；新增直方图解析、窗口差分/不足 3 拍/换层/计数器重置、九列宽度、`TERM` 不生效时补 `KILL` 等用例。
+- 真机（OnePlus PKG110 / Android 17）：CSV 九列宽度稳定、P95 随卡顿抬升、`fpsd-hist.txt` 不超过 10 行、去重与启动自检按预期工作。31–33 的系统行为只能靠规则推导，手上没有对应设备。
+
 ## 1.3.1（2026-12-10）
 
 第二至五轮代码复查的修复，偏向可靠性与发布安全，读数口径不变。可直接覆盖安装 1.3。

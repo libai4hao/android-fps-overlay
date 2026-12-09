@@ -134,6 +134,10 @@ alpha = 0.8f;
 
 去重与重启前都先 `kill -CONT` 再 `kill`：被 `SIGSTOP` / 系统 freezer 挂住的进程收不到 `TERM`，不先放它跑一下就会一直留在进程表里，`pgrep | wc -l` 长期是 2，guard 会卡在去重分支不再判活（2026-12-10 真机遇到过）。判活也因此放在去重分支之外，不管这一轮有没有去重都要跑。
 
+只发信号不算完，去重要**回读确认**。2026-12-10 真机上出现过 `TERM` 发出去没生效、guard 连续 7 拍都记"发现 2 个 fpsd，保留最新"却始终两个进程并存，半小时里 CSV 写了 139 个重复时间戳。现在的做法是：发完 `TERM` 等 1 秒重新 `pgrep`，还有残留就记下 `pid(进程状态)`（`/proc/<pid>/stat` 第三列，`D`/`T` 一眼能看出是卡在 IO 还是被挂起），对非最新的补 `kill -9`，再确认一次才落日志。`tools\keepalive.ps1` 的去重命令同一口径。
+
+`fpsd.sh` 自己还有一道闸：启动时读 `/data/local/tmp/fpsd.pid`，里面的进程还活着且心跳在 10 秒内就说明它循环正常，新实例直接让位退出；心跳过期或进程已死才接管（先 `CONT` 再 `TERM`，最后 `KILL`）。这样即使 guard 慢半拍、或者部署命令和 guard 同时拉起，也不会长期两个进程并行写同一份 CSV。注意 `TERM` 必须显式 `exit`：设了 trap 之后信号只触发处理函数，脚本会继续跑，guard 就杀不掉了。
+
 找采集进程用锚定匹配 `^sh /data/local/tmp/fpsd\.sh$`，不是 `sh /data/local/tmp/fpsd.sh` 这种宽匹配。宽匹配会命中任何命令行里带这串路径的进程——部署命令的 `setsid sh /data/local/tmp/fpsd.sh ...` 就在其中，guard 于是把正在部署的 shell 当成"多出来的采集进程"杀掉，部署脚本报 `adb 退出码 143`（2026-12-10 真机遇到过）。`tools\keepalive.ps1` 与 `start-mobile.ps1` 的自检同一口径：只认进程名为 `sh`、参数恰好是脚本路径的那个进程。
 
 ## 8. 采样节拍
@@ -141,6 +145,17 @@ alpha = 0.8f;
 1 秒一拍，用**绝对锚点**推进（`tick += 1000`，睡到下一个 tick），不是"每轮补差额（1000 - 本轮耗时）"。补差额会把每轮的 fork/sleep 开销（约 50–60ms）累加进去：实测周期变成 1.06 秒，约 18 秒就越过一个整秒，CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响；某一拍超时就直接跳到下一个整秒，不补拍（补拍会产生重复时间戳）。
 
 帧数差分的时间窗取"两次 dump 各自完成的时刻"，不是这一拍的起点。`dumpsys --timestats -dump` 本身要 150–300ms，拿起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高、撞上刷新率上限被钳制（CSV 里 `clamp`）。
+
+## 8.5 帧时间与丢帧
+
+`timestats` 每个图层除了 `totalFrames`，还给 `droppedFrames`、`jankyFrames` 和七条 1ms 分桶的累计直方图（`present2present` / `desired2present` / `latch2present` / `acquire2present` / `post2present` / `post2acquire` / `present2presentDelta`）。**没有现成的百分位**，也全是累计值，所以只能差分。
+
+- 丢帧/卡顿：`timestats.awk` 连同 `droppedFrames`、`jankyFrames` 一起报出，`select_layer.awk` 把选中图层的上一拍这两个值一起带出，`fpsd.sh` 相减写进 CSV 的 `dropped`/`jank`。取不到上一拍（换层、`-clear`、老 ROM 缺字段）时留空而不是 0。
+- P95：`timestats.awk` 把两条必需直方图压成"只含非零桶"的稀疏串（`16:2692,33:22437`），`select_layer.awk` 原样透传。`fpsd.sh` 每拍追加一行 `<图层id> <p2p> <d2p>` 到 `/data/local/tmp/fpsd-hist.txt`，只留 10 行；`frame_pct.awk` 拿首末两拍相减，按帧数累计到 95% 落在哪个桶，写进 `interval_p95`/`latency_p95`。
+
+为什么是 10 秒而不是 1 秒：1 秒窗口只有 30–120 帧，第 95 帧随一帧抖动就换桶；10 秒窗口有几百到上千帧才稳定。代价是数值慢 10 秒左右，所以 `fps`/`note` 负责"刚刚这一下"，P95 负责"整体手感"。
+
+窗口的生命周期跟基线绑在一起：`reset_baseline()` 同时删掉帧数快照与直方图窗口。换层、退后台、计数器重建之后再拿首末两拍相减，得到的会是两条不同累计曲线的差（负数或荒谬的大值），必须一起清。窗口不足 3 拍、窗口内换过图层、或差分出现负数时，`frame_pct.awk` 输出 `-`。
 
 ## 9. 误差来源
 
@@ -150,13 +165,27 @@ alpha = 0.8f;
 
 ## 10. 前台服务与 target SDK
 
-当前 `minSdkVersion=26`、`targetSdkVersion=30`，是刻意停在这里的：`OverlayService` 用 `startForeground()` 常驻，但 Manifest 里没有 `android:foregroundServiceType`。target 30 下这不构成运行故障，但往上就要重新设计：
+`minSdkVersion=26`、`targetSdkVersion=34`（1.4.0 起）。
 
-| target | 影响 |
-| --- | --- |
-| 31（Android 12） | 后台启动前台服务受限，开机广播里 `startForegroundService` 可能被拒 |
-| 34（Android 14+） | 必须声明 `foregroundServiceType` 与对应权限，否则启动即崩 |
+34 的硬门槛只有一个：**声明 `foregroundServiceType`，且 `startForeground` 传的类型要与 Manifest 一致**，否则 `MissingForegroundServiceTypeException` 启动即崩。这个服务是常驻悬浮窗读数，不归 `dataSync` / `mediaPlayback` / `camera` 等任何既存类型，用 `specialUse`：
 
-升级前要做的：先确定这个服务算哪一类（悬浮窗常驻更适合 `specialUse`，需要在 Play 上说明用途）、补 `FOREGROUND_SERVICE_SPECIAL_USE` 权限、回归开机广播与后台拉起、确认悬浮窗与通知的行为。**不要先提 target 再补兼容**，那会把"能跑"变成"开机崩"。
+```xml
+<service android:name=".OverlayService" android:foregroundServiceType="specialUse">
+    <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+              android:value="Floating FPS readout ..." />
+</service>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+```
 
-`BootReceiver` 目前保持 `exported="true"`（部分 ROM 的开机广播只投递给导出组件），靠 Action 白名单收口，异常也会写 logcat（`FpsOverlay`）。如果目标 ROM 能把 `BOOT_COMPLETED` 投给非导出 Receiver，可以改成 `false` 进一步收窄。
+代码侧按版本分支：34+ 走三参 `startForeground(1, n, FOREGROUND_SERVICE_TYPE_SPECIAL_USE)`；34 以下走两参版本，由系统沿用 Manifest 声明的类型——`specialUse` 这个常量在低版本系统上还不存在，没必要提前传。
+
+其余版本的影响：
+
+| target | 影响 | 处置 |
+| --- | --- | --- |
+| 31（Android 12） | 后台启动前台服务受限；`exported` 必填 | `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` 在豁免清单里，四个组件早已显式 `exported`，无需改 |
+| 33（Android 13） | `POST_NOTIFICATIONS` 变运行时权限 | `MainActivity` 首次交互式打开时申请一次；**拒绝也只影响通知栏条目**，服务与浮层照常，绝不因此停服务 |
+| 35（Android 15） | `BOOT_COMPLETED` 不得拉起 dataSync / camera / mediaPlayback 等类型 | `specialUse` 不在限制列表，开机自启仍可 |
+| 36/37 | 延续 34 的类型校验；本项目无 native 库，无 16KB page 问题 | 回归为主 |
+
+`BootReceiver` 保持 `exported="true"`（部分 ROM 的开机广播只投递给导出组件），靠 Action 白名单收口，异常也会写 logcat（`FpsOverlay`）。如果目标 ROM 能把 `BOOT_COMPLETED` 投给非导出 Receiver，可以改成 `false` 进一步收窄。

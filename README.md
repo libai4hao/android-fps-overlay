@@ -57,9 +57,9 @@ keepalive.ps1（电脑端，每 5s）：连 guard 都被 ROM 清了，就经 adb
 | 位置 | 说明 |
 | --- | --- |
 | 手机 `Download/DFM-FPS/fps-YYYYMMDD.csv` | 每秒一行，直接可用文件管理查看或分享 |
-| 电脑 `tools/export-logs.cmd` | 拉到本地 `logs/` 并输出平均值、低帧时段清单 |
+| 电脑 `tools/export-logs.cmd` | 拉到本地 `logs/` 并输出平均值、低帧时段清单、丢帧合计与 P95 |
 
-字段与分析方法见 [docs/data-format.md](docs/data-format.md)。
+CSV 共九列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95`。前五列与 1.3 及更早版本一致，新增的四列是这一秒的丢帧/卡顿增量，以及 10 秒窗口的帧间隔、上屏延迟 P95（1.4.0 起）。字段与分析方法见 [docs/data-format.md](docs/data-format.md)。
 
 ## 数据口径（为什么常和游戏助手对不上）
 
@@ -80,6 +80,8 @@ keepalive.ps1（电脑端，每 5s）：连 guard 都被 ROM 清了，就经 adb
 - **画面长时间完全冻结时日志有空档**：连续 3 秒零帧会重建基线，因此只保证记下开头几条 `stall`，之后到重新出帧前可能没有样本行
 - **点了「关闭浮层」就不会自己回来**：位置记在 `files/pos.txt`，写成 `off` 后守护脚本也不再拉起；想恢复改回 `top_left` 或重跑 `start-mobile.cmd`
 - **`hz` 是窗口内的最高刷新率**：同一秒里从 120Hz 切到 60Hz 时，只有真正出现过新增帧的档位才计入；整窗口零帧记 `0`
+- **P95 有约 10 秒的滞后**：帧间隔/上屏延迟的 P95 是 10 秒滑动窗口的统计（1 秒窗口帧数太少、百分位不稳）。看"刚刚这一下卡不卡"用 `fps`/`note`，看整体手感用 `interval_p95`/`latency_p95`
+- **通知被关掉不影响浮层**：Android 13 起通知是运行时权限，首次打开会申请一次；拒绝后前台服务与浮层照常工作，只是通知栏没有常驻条目
 - **对局中偶发的 30 帧段来自系统切刷新率**：一加的场景策略会直接把游戏切到 60Hz（`OplusVrrScenePolicy`），持续 2–6 秒，CSV 里表现为 `fps≈30 / hz=60`。判断与缓解见 [docs/troubleshooting.md](docs/troubleshooting.md)
 - **结算界面 ≈30 帧，别算进对局均值**：打完后停在结算/仓库界面，游戏锁 30fps、屏幕跑 60Hz，这段会明显拉低平均帧
 
@@ -90,11 +92,12 @@ app/            Android 悬浮窗工程（无第三方依赖，纯 framework API
   AndroidManifest.xml
   src/com/doubao/fpsoverlay/
 scripts/        推到手机 /data/local/tmp 后常驻
-  fpsd.sh         采集：读 timestats → 写共享文件 + CSV，另写一份采集心跳
-  fpsd_guard.sh   看护：进程不在 / 心跳停了就重启
-  timestats.awk   解析一次 timestats 快照，取出所有候选 SurfaceView 图层的计数
+  fpsd.sh         采集：读 timestats → 写共享文件 + CSV（含丢帧/卡顿/P95），另写采集心跳
+  fpsd_guard.sh   看护：进程不在 / 心跳停了就重启，去重后回读确认
+  timestats.awk   解析一次 timestats 快照，取出所有候选 SurfaceView 图层的计数与直方图
   select_layer.awk 用两拍之间的帧差挑出当前出帧的图层
   fps_delta.awk   由帧差与耗时算速率，做区间过滤与钳制
+  frame_pct.awk   窗口首末两拍直方图差分，算帧间隔 / 上屏延迟的 P95
   top_activity.awk 从 dumpsys activity 里取前台 Activity（topResumedActivity 优先）
 tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
   lib/Common.ps1  纯函数：设备解析、日志统计、SDK/JDK 定位

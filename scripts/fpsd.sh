@@ -11,18 +11,22 @@
 #   /sdcard/Android/data/<APP_PKG>/files/fps.txt   "<fps> <hz>"，游戏不在前台时 "-- 0"
 #   /data/local/tmp/fps.txt                        同一份内容的镜像（0644，App 优先读）
 #   /data/local/tmp/fpsd.beat                      采集心跳，每拍无条件刷新，给守护脚本判活
-#   /sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv      time,fps,hz,sf_avg,note
+#   /data/local/tmp/fpsd-hist.txt                  最近 10 拍的直方图窗口（算 P95 用）
+#   /data/local/tmp/fpsd.pid                       当前采集进程 pid（单实例自检）
+#   /sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv
+#       time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95
 
 # ======== 配置 ========
 # 要统计的目标应用包名（默认是某款射击手游，换成你自己的即可）
 TARGET_PKG=com.tencent.tmgp.dfm
 # 浮层 App 包名，同时决定共享文件目录
 APP_PKG=com.doubao.fpsoverlay
-# 四个解析器（与脚本一起推到 /data/local/tmp）
+# 五个解析器（与脚本一起推到 /data/local/tmp）
 AWK_PARSE=/data/local/tmp/timestats.awk
 AWK_SEL=/data/local/tmp/select_layer.awk
 AWK_FPS=/data/local/tmp/fps_delta.awk
 AWK_ACT=/data/local/tmp/top_activity.awk
+AWK_PCT=/data/local/tmp/frame_pct.awk
 # =====================
 
 D=/sdcard/Android/data/$APP_PKG/files
@@ -38,6 +42,12 @@ TMP2=/data/local/tmp/fps.txt.tmp
 BEAT=/data/local/tmp/fpsd.beat
 LOGDIR=/sdcard/Download/DFM-FPS
 SLOG=/data/local/tmp/fpsd.log
+# 直方图滑动窗口：每拍一行"<图层id> <present2present> <desired2present>"，只留最近 10 行。
+# 1 秒窗口里只有几十到一百来帧，算 P95 会随一帧抖动跳桶，10 秒窗口才稳定。
+HIST=/data/local/tmp/fpsd-hist.txt
+HIST_MAX=10
+# 单实例自检用的 pid 文件
+PIDF=/data/local/tmp/fpsd.pid
 # 上一拍的解析结果（每个图层一行），用来算帧差、挑这一秒在出帧的图层
 SNAP=/data/local/tmp/fpsd-snap.txt
 SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
@@ -71,9 +81,10 @@ publish() {
   fi
 }
 
-# 清掉差分基线：退到后台、计数器被 -clear 重置之后，累计帧数不是同一个基数
+# 清掉差分基线：退到后台、计数器被 -clear 重置之后，累计帧数不是同一个基数。
+# 直方图窗口同理必须一起清：换层/重置后首末两拍不是同一条累计曲线，差分会得到负数。
 reset_baseline() {
-  rm -f "$SNAP"
+  rm -f "$SNAP" "$HIST"
   previd=""
   prevt=0
 }
@@ -82,10 +93,17 @@ mkdir -p "$D" "$LOGDIR" 2>/dev/null
 renice 10 $$ >/dev/null 2>&1
 
 # 解析器缺失时直接退出，避免每秒钟静默空转
-if [ ! -f "$AWK_PARSE" ] || [ ! -f "$AWK_SEL" ] || [ ! -f "$AWK_FPS" ] || [ ! -f "$AWK_ACT" ]; then
-  echo "$(date +%T) missing awk parser: $AWK_PARSE / $AWK_SEL / $AWK_FPS / $AWK_ACT" >> "$SLOG"
+if [ ! -f "$AWK_PARSE" ] || [ ! -f "$AWK_SEL" ] || [ ! -f "$AWK_FPS" ] || [ ! -f "$AWK_ACT" ] || [ ! -f "$AWK_PCT" ]; then
+  echo "$(date +%T) missing awk parser: $AWK_PARSE / $AWK_SEL / $AWK_FPS / $AWK_ACT / $AWK_PCT" >> "$SLOG"
   exit 1
 fi
+
+# 文件年龄（秒）；取不到 mtime 时输出空串
+file_age() {
+  mt=$(date -r "$1" +%s 2>/dev/null) || return 0
+  [ -n "$mt" ] || return 0
+  echo $(( $(date +%s) - mt ))
+}
 
 # 毫秒级时间：date +%s 只有秒精度，会把 120fps 算成 141fps
 now_ms() {
@@ -97,12 +115,14 @@ csv_path() {
 }
 
 # 追加一行：表头跟着文件走。
+# 新表头就是版本标记（v2 在原来五列后追加了 dropped/jank/interval_p95/latency_p95），
+# 老读者按位置读前五列不会错，新读者按表头取列。
 # 旧版只在启动和前台复检时 csv_init（最多 10 秒一次），跨午夜后的第一条数据早就
 # 用 >> 写进新文件了，之后 csv_init 见文件已存在就不再补表头，那一整天都没有表头。
 csv_append() {
   f=$(csv_path)
   if [ ! -s "$f" ]; then
-    echo "time,fps,hz,sf_avg,note" > "$f" 2>/dev/null || return 0
+    echo "time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95" > "$f" 2>/dev/null || return 0
   fi
   echo "$1" >> "$f"
 }
@@ -128,6 +148,34 @@ previd=""
 stallprobe=0
 # 上一次记 publish failed 的时刻（毫秒），用来限流日志
 pubfail_at=0
+
+# 单实例自检：guard 去重偶尔会慢半拍（真机 2026-12-10 出现过两个进程并存半小时、
+# CSV 里 139 个重复时间戳）。pid 文件里的实例还活着且心跳在 10 秒内，说明它循环正常，
+# 本实例直接让位；心跳过期或进程已死才接管——旧进程可能挂在 D/T 状态收不到 TERM。
+if [ -f "$PIDF" ]; then
+  old=$(cat "$PIDF" 2>/dev/null)
+  if [ -n "$old" ] && [ "$old" != "$$" ] && kill -0 "$old" 2>/dev/null; then
+    age=$(file_age "$BEAT")
+    if [ -z "$age" ] || [ "$age" -le 10 ]; then
+      echo "$(date +%T) 已有采集进程 pid=$old（心跳 ${age:-未知}s），本实例退出" >> "$SLOG"
+      exit 0
+    fi
+    echo "$(date +%T) 旧采集进程 pid=$old 心跳 ${age}s 已过期，接管" >> "$SLOG"
+    kill -CONT "$old" 2>/dev/null
+    kill "$old" 2>/dev/null
+    sleep 1
+    kill -0 "$old" 2>/dev/null && kill -9 "$old" 2>/dev/null
+  fi
+fi
+echo $$ > "$PIDF" 2>/dev/null
+# 正常退出时删掉自己的 pid 文件；被 KILL 掉时留着也无妨——下次启动见到 pid 已死会直接接管。
+# 注意 TERM 必须显式 exit：设了 trap 之后信号只会触发处理函数，脚本会接着往下跑，
+# guard 的 kill 就杀不掉了。
+cleanup() {
+  [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] && rm -f "$PIDF" 2>/dev/null
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM HUP
 
 echo "$(date +%T) daemon start pid=$$" >> "$SLOG"
 tick=$(now_ms)
@@ -162,7 +210,7 @@ while true; do
     printf -- "-- 0\n" > "$TMP"; publish
     reset_baseline
     if [ $((now - lastidle)) -ge 60000 ]; then
-      csv_append "$(date +%T),,,,exit_game"
+      csv_append "$(date +%T),,,,exit_game,,,,"
       lastidle=$now
     fi
     sleep 2
@@ -192,9 +240,10 @@ while true; do
   dump_at=$(now_ms)
 
   # id / 总帧数 / 刷新率分桶 / 合并 averageFPS / droppedFrames / 与上一拍的帧差 /
-  # 该图层上一拍的分桶
-  # （第 5 列只进 CSV 不进计算；第 6 列为 - 表示上一拍没有这个图层，基线待建）
+  # 该图层上一拍的分桶 / jankyFrames / 上一拍 dropped / 上一拍 jank / 本拍两条直方图
+  # （第 5、8 列只进 CSV 不进计算；第 6 列为 - 表示上一拍没有这个图层，基线待建）
   id=""; bk=""; avg=""; df=""; pb=""
+  dropped=""; jank=""; pdropped=""; pjank=""; cp2p=""; cd2p=""
   if [ -n "$snap" ]; then
     printf '%s\n' "$snap" > "$SNAPT"
     # 第一拍没有上一份快照，别把不存在的路径丢给 awk（有的 awk 会往 stderr 抱怨）
@@ -203,7 +252,9 @@ while true; do
     res=$(awk -v prev="$prev_arg" -v last="$previd" -f "$AWK_SEL" "$SNAPT")
     if [ -n "$res" ]; then
       set -- $res
-      id=$1; bk=$3; avg=$4; df=$6; pb=$7
+      id=$1; bk=$3; avg=$4; dropped=$5; df=$6; pb=$7
+      # 两位数位置参数必须带花括号：$10 在 sh 里是"$1 后面跟 0"
+      jank=$8; pdropped=$9; pjank=${10}; cp2p=${11}; cd2p=${12}
     fi
   fi
 
@@ -215,13 +266,14 @@ while true; do
     cal=$(awk -v d="$df" -v t="$t" -v pb="$pb" -v cb="$bk" -f "$AWK_FPS")
     if [ -n "$cal" ]; then
       set -- $cal
+      fpsv=$1; note=$2; hzv=$3
       # 零帧有两种来源，数值上分不开：真的卡住，或者"已经离开游戏、TimeStats 还留着这层的
       # 累计计数"——后者的帧差永远是 0，会被当成连续零帧。所以 stall 时补探一次前台：
       # 不在游戏里就切到"不在游戏"状态、这一拍不记；否则退到桌面后的几秒会变成假的
       # 0/stall 行（浮层先红一下 0，CSV 多出几行假记录，最后还会进导出汇总）。
       # 每段 stall 的第一拍一定探，确认真卡顿之后退到 2 秒一次：卡顿时整秒一次
       # dumpsys activity 会把 AM/WM 的锁占得更死，反而加重卡顿。
-      if [ "$2" = "stall" ] && { [ "$stallprobe" = "0" ] || [ $((now - fg_checked_at)) -ge 2000 ]; }; then
+      if [ "$note" = "stall" ] && { [ "$stallprobe" = "0" ] || [ $((now - fg_checked_at)) -ge 2000 ]; }; then
         stallprobe=1
         act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
         if [ -n "$act" ]; then
@@ -238,11 +290,37 @@ while true; do
           fi
         fi
       fi
-      printf -- "%s %s\n" "$1" "$3" > "$TMP"
+      printf -- "%s %s\n" "$fpsv" "$hzv" > "$TMP"
       publish
-      csv_append "$(date +%T),$1,$3,$avg,$2"
+
+      # 丢帧 / 卡顿：timestats 给的是自统计起的累计值，这里与上一拍同图层相减。
+      # 取不到上一拍（换层、-clear、老 ROM 没这个字段）就留空，不能写 0——
+      # 0 是"这一秒确实没丢帧"，和"不知道"是两回事。
+      dcol=""; jcol=""
+      if [ -n "$pdropped" ] && [ "$pdropped" != "-" ] && [ -n "$dropped" ]; then
+        dcol=$((dropped - pdropped)); [ "$dcol" -lt 0 ] && dcol=0
+      fi
+      if [ -n "$pjank" ] && [ "$pjank" != "-" ] && [ -n "$jank" ] && [ "$jank" != "-" ]; then
+        jcol=$((jank - pjank)); [ "$jcol" -lt 0 ] && jcol=0
+      fi
+
+      # 帧间隔 / 上屏延迟的 P95：维护最近 10 拍的直方图窗口，首末两拍差分。
+      # 窗口不足 3 拍（刚启动/刚换层）或图层变了，frame_pct.awk 会输出 - -。
+      ip95="-"; lp95="-"
+      if [ -n "$cp2p" ] && [ "$cp2p" != "-" ]; then
+        echo "$id $cp2p $cd2p" >> "$HIST" 2>/dev/null
+        n=$(wc -l < "$HIST" 2>/dev/null)
+        if [ -n "$n" ] && [ "$n" -gt "$HIST_MAX" ]; then
+          tail -n "$HIST_MAX" "$HIST" > "$HIST.tmp" 2>/dev/null &&
+            mv -f "$HIST.tmp" "$HIST" 2>/dev/null
+        fi
+        pr=$(awk -f "$AWK_PCT" "$HIST" 2>/dev/null)
+        if [ -n "$pr" ]; then set -- $pr; ip95=$1; lp95=$2; fi
+      fi
+
+      csv_append "$(date +%T),$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95"
       # 出了 stall 就清标志：下一段 stall 的第一拍重新立刻探
-      [ "$2" = "stall" ] || stallprobe=0
+      [ "$note" = "stall" ] || stallprobe=0
     fi
     if [ "$df" -eq 0 ]; then zeros=$((zeros + 1)); else zeros=0; fi
   fi

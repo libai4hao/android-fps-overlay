@@ -12,6 +12,8 @@
 | `/sdcard/Android/data/<app>/files/fps.txt` | external files（历史路径），属主是 shell（`0660`） |
 | `/data/local/tmp/fps.txt` | 同一份内容的另一份（`0644`），绕开部分 ROM 对 external files 的 FUSE/SELinux 限制 |
 | `/data/local/tmp/fpsd.beat` | 采集心跳：内容是本拍开始时设备的 epoch 秒，每拍覆盖写一次；守护脚本看它的 mtime 判活 |
+| `/data/local/tmp/fpsd-hist.txt` | 直方图滑动窗口：最近 10 拍各一行 `<图层id> <p2p> <d2p>`，用来算 P95；换层/退后台时清空 |
+| `/data/local/tmp/fpsd.pid` | 当前采集进程 pid，启动时自检"是否已有实例在跑" |
 | `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层 |
 
 两份读数各自从本拍内容发布，互不依赖。发布失败时不写任何文件（也就不会刷新旧文件的时间戳），失败信息只进 `fpsd.log` 的 `publish failed` 行。
@@ -20,6 +22,8 @@ App 不认固定优先级：两份都看，**按 `lastModified` 取最新的那�
 
 ## 字段
 
+**表头即版本**。v1 是前五列，v2（1.4.0 起）在尾部追加四列，前五列的位置与含义不变；按表头取列就不会错位。
+
 | 列 | 示例 | 含义 |
 | --- | --- | --- |
 | `time` | `21:03:47` | 采样时刻（手机本地时间，只有时分秒） |
@@ -27,8 +31,23 @@ App 不认固定优先级：两份都看，**按 `lastModified` 取最新的那�
 | `hz` | `120` | 该采样窗口内**有新增帧的最高刷新率**（同一图层的 120Hz / 60Hz 桶分开累计）；整窗口零帧时为 `0` |
 | `sf_avg` | `122.8` | SurfaceFlinger 自报的 `averageFPS`，按块用帧数加权后合并，仍是自上次基线起的累计均值，反应比逐秒值慢 |
 | `note` | `ok` | `ok` 正常；`clamp` 超过刷新率被钳制；`stall` 本窗口只有 0–4 帧；`exit_game` 检测到游戏退到后台 |
+| `dropped` | `2` | 这一秒新增的 `droppedFrames`（累计值差分，负数按 0） |
+| `jank` | `1` | 这一秒新增的 `jankyFrames`（同上） |
+| `interval_p95` | `33` | 最近 10 拍窗口内**帧间隔**（`present2present`）的 P95，单位 ms：16≈60fps、33=掉一帧、50 以上肉眼可见卡 |
+| `latency_p95` | `26` | 同一窗口内**上屏延迟**（`desired2present`）的 P95，单位 ms，更接近"手感" |
 
-游戏不在前台时不写样本行，每分钟最多写一条 `exit_game` 作为分隔。
+老 ROM 或刚换层、刚重启时，`dropped`/`jank` 可能是空，`interval_p95`/`latency_p95` 可能是 `-`：**空和 `-` 都是"没有数据"，不是 0**。0 表示"这一秒确实没丢帧"。
+
+游戏不在前台时不写样本行，每分钟最多写一条 `exit_game` 作为分隔（尾部四列留空）。
+
+## 帧时间与丢帧是怎么来的
+
+`timestats` 的 `droppedFrames` / `jankyFrames` 与 `present2present` / `desired2present` 直方图都是**自统计开始起的累计值**，直接用会得到"从开机到现在"的分布，所以都要差分：
+
+- 丢帧/卡顿：每秒与同一图层的上一拍相减，得到这一秒的增量；
+- P95：`fpsd.sh` 把最近 10 拍的直方图（`<图层id> <p2p> <d2p>`）存进 `/data/local/tmp/fpsd-hist.txt`，`frame_pct.awk` 拿首末两拍相减，按帧数累计到 95% 落在哪个 1ms 桶。窗口不足 3 拍、窗口内换过图层、计数器被重置时不出数（`-`）。
+
+为什么是 10 秒：1 秒窗口只有 30–120 帧，第 95 帧随一帧抖动就换桶；10 秒窗口有几百到上千帧才稳定。代价是数值反应慢 10 秒左右——**看瞬时卡顿用 `fps`/`note`，看整体手感用 P95**。
 
 ## 快速分析
 
@@ -43,6 +62,10 @@ $f = $r | ForEach-Object { [int]$_.fps }
 
 # 低于 90 的时间点
 $r | Where-Object { [int]$_.fps -lt 90 } | Select-Object -First 20
+
+# v2：丢帧合计与最卡的几秒（按丢帧排序）
+($r | Where-Object { $_.dropped -match '^\d+$' } | Measure-Object -Property dropped -Sum).Sum
+$r | Where-Object { $_.dropped -match '^\d+$' } | Sort-Object { [int]$_.dropped } -Descending | Select-Object -First 10
 ```
 
 awk（在手机上直接看）：
@@ -70,17 +93,26 @@ awk -F, 'NR>1 && $2 ~ /^[0-9]+$/ { s+=$2; n++; if($2<60) low++ } END { printf "a
 实测样本（120Hz 设备，S 形波动来自进入战斗）：
 
 ```
-time,fps,hz,sf_avg,note
-21:03:44,118,120,122.8,ok
-21:03:45,119,120,122.5,ok
-21:03:46,96,120,121.0,ok
-21:03:47,58,120,116.4,ok
-21:03:48,104,120,115.1,ok
+time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95
+21:03:44,118,120,122.8,ok,0,0,17,23
+21:03:45,119,120,122.5,ok,0,0,17,23
+21:03:46,96,120,121.0,ok,2,1,18,25
+21:03:47,58,120,116.4,ok,5,3,33,41
+21:03:48,104,120,115.1,ok,0,0,33,38
 ```
 
 同一时段结算界面（游戏自身限 30）：
 
 ```
-21:10:02,30,60,29.6,ok
-21:10:03,31,60,29.8,ok
+21:10:02,30,60,29.6,ok,0,0,33,24
+21:10:03,31,60,29.8,ok,0,0,33,24
 ```
+
+v1 文件（1.3.x 及更早）仍是五列：
+
+```
+time,fps,hz,sf_avg,note
+21:03:44,118,120,122.8,ok
+```
+
+`export-logs.ps1` 按表头取列，两种文件都能汇总；v1 文件不参与丢帧/P95 统计，汇总里会标一句"该文件没有丢帧数据"。

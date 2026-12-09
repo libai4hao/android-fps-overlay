@@ -1,8 +1,11 @@
 # 从一次 `dumpsys SurfaceFlinger --timestats -dump` 快照里，取出目标应用的出帧图层。
 #
 # 用法：awk -v pkg=com.example.game -f timestats.awk < snapshot.txt
-# 输出：每个匹配图层一行 —— <图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames>
+# 输出：每个匹配图层一行 ——
+#   <图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames> <jankyFrames> <p2p> <d2p>
 #       没有匹配到图层时不输出任何内容。
+#   <p2p> / <d2p> 是 present2present / desired2present 两条累计直方图的稀疏编码：
+#   只写非零桶，形如 `16:2692,33:22437,50:2191`，单位 ms；图层里没有这条直方图时输出 `-`。
 #
 # 这里只负责"把每个图层的计数抠干净"，不决定用哪个图层：同一个包可能有多个 SurfaceView
 # （Activity 重建、分屏、旧实例残留、ROM 保留已销毁图层的统计），要按两次快照的差值才能
@@ -32,10 +35,28 @@ BEGIN {
     }
 }
 
-/^displayRefreshRate = / { hz = $3; in_layer = 0; next }
+# 把 `0ms=0 1ms=0 16ms=2692 ...` 压成 `16:2692,...`：累计直方图有 80 个桶，
+# 全写进快照会让每秒多写好几 KB，而零桶在做差分时本来就不贡献帧数。
+function compact_hist(s,   n, i, kv, ms, out) {
+    out = ""
+    n = split(s, kv, " ")
+    for (i = 1; i <= n; i++) {
+        split(kv[i], x, "=")
+        if (x[2] + 0 > 0) {
+            ms = x[1]
+            sub(/ms$/, "", ms)
+            out = out (out == "" ? "" : ",") ms ":" (x[2] + 0)
+        }
+    }
+    return out
+}
+
+/^displayRefreshRate = / { hz = $3; in_layer = 0; hist_want = ""; next }
 
 /^layerName = / {
+    # 上一条图层的统计到这里就结束了，哪怕它没走到 averageFPS（部分 ROM 的裁剪输出）
     in_layer = ($0 ~ pkg_re && index($0, "SurfaceView") > 0)
+    hist_want = ""
     if (in_layer) {
         layer_id = $0
         sub(/.*#/, "", layer_id)
@@ -51,18 +72,35 @@ in_layer && /^totalFrames = / {
 
 in_layer && /^droppedFrames = / { dropped[layer_id] += $3 }
 
+in_layer && /^jankyFrames = / { jank[layer_id] += $3 }
+
+# averageFPS 之后是这个图层的几条直方图。旧实现在这里把 in_layer 置 0，直方图就再也读不到；
+# 改成记一个"本层计数已收完"的标志，in_layer 留到下一个 layerName / displayRefreshRate。
 in_layer && /^averageFPS = / {
     # averageFPS 只对该块有效，按帧数加权才是合并后的平均值
     if ($3 > 0) {
         avg_frames[layer_id] += block_frames
         avg_time[layer_id] += block_frames / $3
     }
-    in_layer = 0
+    counted = 1
+}
+
+in_layer && /^present2present histogram is as below:/ { hist_want = "p2p"; next }
+in_layer && /^desired2present histogram is as below:/ { hist_want = "d2p"; next }
+
+# 直方图主体紧跟标题行，一行 80 个 `桶ms=计数`
+in_layer && hist_want != "" && /^[0-9]+ms=/ {
+    if (hist_want == "p2p") p2p[layer_id] = compact_hist($0)
+    else d2p[layer_id] = compact_hist($0)
+    hist_want = ""
 }
 
 END {
     for (id in frames) {
         avg = (avg_time[id] ? sprintf("%.1f", avg_frames[id] / avg_time[id]) : "-")
-        print id, frames[id], buckets[id], avg, dropped[id] + 0
+        j = (id in jank) ? jank[id] + 0 : "-"
+        ph = (id in p2p && p2p[id] != "") ? p2p[id] : "-"
+        dh = (id in d2p && d2p[id] != "") ? d2p[id] : "-"
+        print id, frames[id], buckets[id], avg, dropped[id] + 0, j, ph, dh
     }
 }

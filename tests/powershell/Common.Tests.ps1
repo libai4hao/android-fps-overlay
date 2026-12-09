@@ -88,6 +88,29 @@ Describe 'ConvertFrom-FpsCsvLines' {
         $r[0].Hz | Should -Be '120'
         $r[1].Note | Should -Be 'ok'
     }
+
+    It 'v1 五列文件的新增列为空（不是 0）' {
+        $r = ConvertFrom-FpsCsvLines -Lines @('21:00:01,120,120,121.0,ok')
+        $r[0].Dropped | Should -BeNullOrEmpty
+        $r[0].IntervalP95 | Should -BeNullOrEmpty
+    }
+
+    It 'v2 表头按列名取丢帧与 P95，空字段保留为 $null' {
+        $lines = @(
+            'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95',
+            '21:00:01,120,120,121.0,ok,0,0,17,23',
+            '21:00:02,110,120,120.0,ok,3,1,33,41',
+            '21:00:03,0,0,-,stall,,,,',
+            '21:00:04,,,,exit_game,,,,'
+        )
+        $r = ConvertFrom-FpsCsvLines -Lines $lines
+        $r.Count | Should -Be 3
+        $r[1].Dropped | Should -Be 3
+        $r[1].Jank | Should -Be 1
+        $r[1].IntervalP95 | Should -Be 33
+        $r[2].Dropped | Should -BeNullOrEmpty
+        $r[2].LatencyP95 | Should -BeNullOrEmpty
+    }
 }
 
 Describe 'Get-FpsSummary' {
@@ -140,6 +163,30 @@ Describe 'Get-FpsSummary' {
         $s.Min | Should -Be 0
         @($s.LowRows)[0].Fps | Should -Be 0
         @($s.LowRows)[1].Fps | Should -Be 3
+    }
+
+    It '汇总 v2 列：丢帧/卡顿合计与 P95 中位' {
+        $rows = ConvertFrom-FpsCsvLines -Lines @(
+            'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95',
+            '1,120,120,121,ok,0,0,17,23',
+            '2,110,120,120,ok,3,1,33,41',
+            '3,90,120,100,ok,1,0,25,31'
+        )
+        $s = Get-FpsSummary -Rows $rows
+        $s.DroppedTotal | Should -Be 4
+        $s.JankTotal | Should -Be 1
+        $s.IntervalP95Median | Should -Be 25
+        $s.LatencyP95Median | Should -Be 31
+    }
+
+    It 'v1 文件没有丢帧列时汇总为 $null，不能报成 0' {
+        $rows = ConvertFrom-FpsCsvLines -Lines @(
+            'time,fps,hz,sf_avg,note',
+            '1,120,120,121,ok'
+        )
+        $s = Get-FpsSummary -Rows $rows
+        $s.DroppedTotal | Should -BeNullOrEmpty
+        $s.IntervalP95Median | Should -BeNullOrEmpty
     }
 }
 
