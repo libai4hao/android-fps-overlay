@@ -20,6 +20,25 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt   # 镜�
 | 游戏是不是前台 | `adb shell "dumpsys activity activities" \| awk -f scripts/top_activity.awk`（脚本内部就是这么判的；手边没有仓库时可以退回 `grep -m1 topResumedActivity`，部分 ROM 只有 `mResumedActivity`） | 不是前台时脚本故意写 `-- 0`，浮层也就隐藏 |
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
 | 是否自己关掉了 | `adb shell "cat /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"` | 是 `off` 就一直不显示，点浮层 App 里的角标重新选位置即可 |
+| 进程是不是被冻住了 | 见下面「切过后台就不显示了」 | `cgroup.freeze=1` 就是被 ROM 冻住 |
+
+## 切过后台就不显示了（进程被冻结）
+
+游戏切到桌面、或者锁屏再回来，浮层就再也不出现；`pidof` 有值、服务 `isForeground=true`，看着一切正常。
+
+原因是进程被 ROM 的 freezer 冻住了：浮层隐藏时 App 没有可见窗口，前台服务身份不足以豁免，ROM 就把它冻了。冻住的进程不再回调 `tick`，视图停在隐藏状态，只有解冻才会恢复。
+
+```powershell
+adb shell 'pid=$(pidof com.doubao.fpsoverlay); uid=$(awk "/^Uid:/{print \$2; exit}" /proc/$pid/status); cat /sys/fs/cgroup/apps/uid_$uid/pid_$pid/cgroup.freeze'
+```
+
+`1` 就是冻住了，手动解冻：
+
+```powershell
+adb shell "am start -n com.doubao.fpsoverlay/.MainActivity --ez silent true"
+```
+
+1.4.2 起 `fpsd_guard.sh` 会自己发现（每 20 秒一次，且只在读数新鲜、游戏确实在前台时动手），日志里记 `浮层进程被冻结（pid=…），拉一次前台解冻`。老版本只能手动解冻，或者重跑 `start-mobile.cmd` 把 guard 刷新。
 
 ## 浮层显示的读数不更新（停在上一秒的数字）
 

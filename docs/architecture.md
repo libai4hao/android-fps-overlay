@@ -140,6 +140,10 @@ alpha = 0.8f;
 
 找采集进程用锚定匹配 `^sh /data/local/tmp/fpsd\.sh$`，不是 `sh /data/local/tmp/fpsd.sh` 这种宽匹配。宽匹配会命中任何命令行里带这串路径的进程——部署命令的 `setsid sh /data/local/tmp/fpsd.sh ...` 就在其中，guard 于是把正在部署的 shell 当成"多出来的采集进程"杀掉，部署脚本报 `adb 退出码 143`（2026-12-10 真机遇到过）。`tools\keepalive.ps1` 与 `start-mobile.ps1` 的自检同一口径：只认进程名为 `sh`、参数恰好是脚本路径的那个进程。
 
+**进程在 ≠ 进程在跑**。2026-12-10 真机上：游戏切到桌面再切回来，浮层一直是隐藏的。`pidof` 有值、`dumpsys activity services` 里 `isForeground=true`、窗口对象也还在（`mViewVisibility=0x8`、没有 surface），但 `tick` 不再回调——进程被 ROM 的 freezer 冻住了，`/sys/fs/cgroup/apps/uid_<uid>/pid_<pid>/cgroup.freeze` 是 `1`。ROM 之所以敢冻它：浮层隐藏时 App 没有可见窗口，前台服务身份不足以豁免。
+
+guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`，更早是 `uid_<uid>/pid_<pid>/`，两处都看）：冻结且读数新鲜（6 秒内、不是 `--`，也就是游戏正在前台）就静默拉一次 `MainActivity`——`am start` 本身就是一次前台触发，进程解冻后 `tick` 恢复，浮层按读数自己显示出来。读数是 `--` 的时候不动，免得游戏没开也每 20 秒把进程叫醒。
+
 ## 8. 采样节拍
 
 1 秒一拍，用**绝对锚点**推进（`tick += 1000`，睡到下一个 tick），不是"每轮补差额（1000 - 本轮耗时）"。补差额会把每轮的 fork/sleep 开销（约 50–60ms）累加进去：实测周期变成 1.06 秒，约 18 秒就越过一个整秒，CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响；某一拍超时就直接跳到下一个整秒，不补拍（补拍会产生重复时间戳）。

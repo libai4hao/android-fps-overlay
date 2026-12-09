@@ -260,6 +260,7 @@ while true; do
     [ -f "$SNAP" ] && prev_arg=$SNAP
     res=$(awk -v prev="$prev_arg" -v last="$previd" -f "$AWK_SEL" "$SNAPT")
     if [ -n "$res" ]; then
+      # shellcheck disable=SC2086  # 故意按空格分词
       set -- $res
       id=$1; bk=$3; avg=$4; dropped=$5; df=$6; pb=$7
       # 两位数位置参数必须带花括号：$10 在 sh 里是"$1 后面跟 0"
@@ -274,6 +275,7 @@ while true; do
     # 合法性与钳制都在 fps_delta.awk 里，非法样本不输出
     cal=$(awk -v d="$df" -v t="$t" -v pb="$pb" -v cb="$bk" -f "$AWK_FPS")
     if [ -n "$cal" ]; then
+      # shellcheck disable=SC2086  # 同上
       set -- $cal
       fpsv=$1; note=$2; hzv=$3
       # 零帧有两种来源，数值上分不开：真的卡住，或者"已经离开游戏、TimeStats 还留着这层的
@@ -324,7 +326,10 @@ while true; do
             mv -f "$HIST.tmp" "$HIST" 2>/dev/null
         fi
         pr=$(awk -f "$AWK_PCT" "$HIST" 2>/dev/null)
-        if [ -n "$pr" ]; then set -- $pr; ip95=$1; lp95=$2; fi
+        if [ -n "$pr" ]; then
+          # shellcheck disable=SC2086  # 故意按空格分词：两个字段
+          set -- $pr; ip95=$1; lp95=$2
+        fi
       fi
 
       csv_append "$(date +%T),$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95"

@@ -21,6 +21,8 @@ LOG=/data/local/tmp/fpsd.log
 FPSFILE=/sdcard/Android/data/$APP_PKG/files/fps.txt
 FPSFILE2=/data/local/tmp/fps.txt
 POSFILE=/sdcard/Android/data/$APP_PKG/files/pos.txt
+# 测试里指到临时目录；真机上就是 /sys/fs/cgroup
+CGROUP_ROOT=${CGROUP_ROOT:-/sys/fs/cgroup}
 
 echo "$(date +%T) guard start pid=$$" >> "$LOG"
 
@@ -88,6 +90,37 @@ kill_dups() {
   echo "$(date +%T) guard: TERM 未生效，残留${detail:- 未知}，已补 KILL，现存 $(pgrep -f "$DAEMON_RE" | wc -l) 个" >> "$LOG"
 }
 
+# 进程是否被系统 freezer 冻住。pidof 只能证明"这个 pid 还在"，冻住的进程
+# handler 不再回调：真机 2026-12-10 从游戏切回桌面再切回来，浮层一直是隐藏的
+# （窗口在、mViewVisibility=0x8），pidof 正常、服务 isForeground=true，
+# 只有 /sys/fs/cgroup/.../cgroup.freeze 是 1。
+# 路径在 Android 14+ 是 apps/uid_<uid>/pid_<pid>/，更早是 uid_<uid>/pid_<pid>/，两边都看。
+is_frozen() {
+  pid=$(pidof $APP_PKG 2>/dev/null)
+  [ -n "$pid" ] || return 1
+  pid=${pid%% *}
+  uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$pid/status" 2>/dev/null)
+  [ -n "$uid" ] || return 1
+  for f in "$CGROUP_ROOT/apps/uid_$uid/pid_$pid/cgroup.freeze" \
+           "$CGROUP_ROOT/uid_$uid/pid_$pid/cgroup.freeze"; do
+    [ -r "$f" ] || continue
+    [ "$(cat "$f" 2>/dev/null)" = "1" ] && return 0
+  done
+  return 1
+}
+
+# 读数是否代表"游戏在前台"：文件新鲜（6 秒内）且不是 "--"。
+# 只在真要看浮层的时候才去解冻，免得游戏没开也每 20 秒把进程叫醒一次。
+reading_active() {
+  for f in "$FPSFILE2" "$FPSFILE"; do
+    a=$(file_age "$f")
+    [ -n "$a" ] && [ "$a" -le 6 ] || continue
+    head -n 1 "$f" 2>/dev/null | grep -q '^--' || return 0
+    return 1
+  done
+  return 1
+}
+
 while true; do
   # 用 pgrep 而不是 grep，避免把 grep 自身的命令行算成一个进程
   n=$(pgrep -f "$DAEMON_RE" | wc -l)
@@ -131,6 +164,11 @@ while true; do
       echo "$(date +%T) guard: start overlay app" >> "$LOG"
       am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
     fi
+  elif is_frozen && reading_active; then
+    # 进程在但被冻住：静默拉一次 Activity 把它解冻（am start 本身就是一次前台触发），
+    # 解冻后 tick 恢复，浮层自己再按读数显示出来。
+    echo "$(date +%T) guard: 浮层进程被冻结（pid=$(pidof $APP_PKG)），拉一次前台解冻" >> "$LOG"
+    am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
   fi
 
   sleep 20

@@ -496,6 +496,80 @@ got=$(grep -c 'pgrep -f "\$DAEMON_RE"' "$root/scripts/fpsd_guard.sh")
 [ "$got" -ge 2 ] && got='>=2'
 eq '守护用锚定模式找采集进程' '>=2' "$got"
 
+# 真机 2026-12-10：游戏切后台再切回来，浮层一直是隐藏的。pidof 正常、服务 isForeground=true，
+# 但进程被系统 freezer 冻住（cgroup.freeze=1），handler 不再回调。guard 只按 pidof 判活就漏了。
+# 这里用真实进程冒充浮层 App，冻结位指向临时目录，看 guard 会不会补一次前台触发解冻。
+guard_setup thaw
+sleep 60 & ap=$!
+freeze_at() {
+    uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$ap/status")
+    mkdir -p "$g/cg/apps/uid_$uid/pid_$ap"
+    printf '%s\n' "$1" > "$g/cg/apps/uid_$uid/pid_$ap/cgroup.freeze"
+}
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+freeze_at 1
+printf '35 120\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
+[ "$got" -ge 1 ] && got='>=1'
+eq '进程被冻结且游戏在前台时，补一次前台解冻' '>=1' "$got"
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null)
+[ "$got" -ge 1 ] && got='>=1'
+eq '解冻用的是静默启动同一条命令' '>=1' "$got"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 游戏不在前台（读数是 --）时别去解冻：否则游戏没开也每 20 秒叫醒进程一次
+guard_setup thawidle
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$ap/status")
+mkdir -p "$g/cg/apps/uid_$uid/pid_$ap"
+echo 1 > "$g/cg/apps/uid_$uid/pid_$ap/cgroup.freeze"
+printf -- '-- 0\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
+eq '游戏不在前台时不解冻' '0' "$got"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 冻结位是 0（系统没冻）时什么都不做
+guard_setup thawfree
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+chmod +x "$g/bin/pidof"
+uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$ap/status")
+mkdir -p "$g/cg/apps/uid_$uid/pid_$ap"
+echo 0 > "$g/cg/apps/uid_$uid/pid_$ap/cgroup.freeze"
+printf '35 120\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
+eq '冻结位为 0 时不拉前台' '0' "$got"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
 
 
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do
