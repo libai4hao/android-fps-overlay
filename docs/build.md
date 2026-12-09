@@ -32,7 +32,18 @@ pwsh -File tools\build-apk.ps1
 | `-KeystorePath` | 发布 keystore 路径，给了就按发布签名处理（不必再加 `-Release`） |
 | `-KeyAlias` / `-KeyPass` | 发布 keystore 的别名与 keypass，默认 `fps` / 与 storepass 相同 |
 
-产物：`build/app.apk`。首次运行会在 `build/debug.jks` 生成调试签名（已 gitignore，不要提交，也不要拿去发布）。构建结束会打印证书 DN 与 SHA-256 指纹，便于比对两次构建是不是同一把钥匙。
+产物：`build/app.apk`。首次运行会在 `build/debug.jks` 生成调试签名（已 gitignore，不要提交，也不要拿去发布）。构建结束会打印证书 DN、SHA-256 指纹和产物 sha256，便于比对两次构建是不是同一份字节。
+
+## 字节可复现
+
+同一份源码 + 同一把 keystore + 同一套 build-tools，重复构建得到**逐字节相同**的 APK（结尾打印的 `sha256` 一致）。为此脚本做了四件事，改动前先看这四条，别把它们改回去：
+
+1. `classes.dex` 注入时用 **stored（不压缩）** 并固定时间戳 `1980-01-01`。`aapt2` 产出的两个条目本来就是 zip 纪元时间；`.NET` 的 deflate 在 Windows 与 Linux 不是同一份实现，压缩过的字节换平台就对不上，代价是包体大约 +7.5KB。
+2. `apksigner` 加 `--v1-signing-enabled false`，只签 v2/v3（minSdk 26 够用）。v1 会在 `META-INF/` 写带 `signingTime` 的 PKCS#7，同一份输入每签一次都不一样。
+3. 调试 keystore 固定放 `build/debug.jks`，**不跟 `-OutDir` 走**。`keytool` 每次生成的证书序列号、有效期都不同，跟着输出目录走等于每次换一把钥匙。
+4. 构建结束打印 `sha256`，比对不必再手工 `Get-FileHash`。
+
+已知边界：跨平台（Windows 本地 vs ubuntu CI）字节一致没有逐字验证过；发布包用发布 keystore，与本地调试包永远不同 sha，比对只能拿同一个 tag 跑两次 CI 来对。
 
 安装：
 
@@ -132,4 +143,4 @@ apksigner sign --ks build\debug.jks --out app.apk aligned.apk
 
 补发或重跑走 `workflow_dispatch` 时，输入框里的 tag 就是检出目标：工作流先校验格式、再按 `ref` 检出该标签，并比对 `HEAD` 与 `refs/tags/<tag>` 的 SHA。标签不存在或填错会直接失败，不会悄悄拿主分支的源码打出同版本号的包。
 
-本地与 CI 的 APK 字节通常不同（v1 签名带时间戳），只要证书指纹一致就能互相覆盖安装。
+同一个 tag 重复跑发布（补发）产出的 APK 现在应当**逐字节相同**：tag 触发那次的 `app.apk.sha256` 和 `workflow_dispatch` 补跑的应当一字不差，这也是「可复现」在发布链路上的验证手段。本地调试包与 CI 发布包用的是两把不同的 keystore，sha 永远不同，只能对证书指纹。

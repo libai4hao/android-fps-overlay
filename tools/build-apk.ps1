@@ -69,7 +69,9 @@ $OutDir   = [System.IO.Path]::GetFullPath($OutDir)
 function Write-Step([string]$msg) { Write-Host "[build] $msg" -ForegroundColor Cyan }
 
 # 先定签名：-Release 缺 keystore 这类配置错误要立刻报，不要等工具链探测完
-$keystore = Join-Path $OutDir 'debug.jks'
+# 调试 keystore 固定放 build\ 下，**不跟 -OutDir 走**：keytool 每次生成的证书序列号与有效期都是新的，
+# 换输出目录就换 keystore，等于换了一把钥匙，产物 sha 必然不同（这正是换目录重建对不上的原因之一）。
+$keystore = Join-Path (Join-Path $repoRoot 'build') 'debug.jks'
 $debugPass = 'android'
 if ($KeystorePass) { $debugPass = $KeystorePass }
 $sign = Resolve-SigningConfig -Release:$Release -KeystorePath $KeystorePath -KeystorePass $KeystorePass `
@@ -151,8 +153,13 @@ $zip = [System.IO.Compression.ZipFile]::Open($unsigned, [System.IO.Compression.Z
 try {
     $existing = $zip.GetEntry('classes.dex')
     if ($existing) { $existing.Delete() }
-    [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-        $zip, $dex, 'classes.dex', [System.IO.Compression.CompressionLevel]::Optimal)
+    # 可复现的两处讲究：
+    #   1) 时间戳固定成 zip 纪元（aapt2 产的两个条目就是这个值），否则每次构建都带当前时间；
+    #   2) 不压缩（stored）。.NET 的 deflate 在 Windows 与 Linux 上不是同一份实现，
+    #      压缩过的字节换个平台就对不上；stored 的字节只取决于 dex 本身。代价是体积多约 7.5KB。
+    $e = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+        $zip, $dex, 'classes.dex', [System.IO.Compression.CompressionLevel]::NoCompression)
+    $e.LastWriteTime = [DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
 } finally {
     $zip.Dispose()
 }
@@ -172,8 +179,12 @@ if ($sign.Mode -eq 'debug' -and -not (Test-Path -LiteralPath $sign.Keystore)) {
 }
 
 Write-Step "apksigner 签名（$($sign.Mode)）"
+# 只签 v2（minSdk 26，Android 7 起就支持），刻意不开 v1：v1 会在 META-INF 里写 PKCS#7，
+# 里面带 signingTime，同一份输入每次签名都不一样——这正是之前"同 tag 同提交重建 sha 不同"的主因。
+# 关掉 v1 之后签名只受 v2 签名块影响（RSA PKCS#1 v1.5 是确定性的），配合上面的固定时间戳即可复现。
 & $apksigner sign --ks $sign.Keystore --ks-key-alias $sign.Alias `
     --ks-pass "pass:$($sign.StorePass)" --key-pass "pass:$($sign.KeyPass)" `
+    --v1-signing-enabled false `
     --out $finalApk $aligned
 if ($LASTEXITCODE -ne 0) { throw "apksigner 签名失败（退出码 $LASTEXITCODE）" }
 
@@ -187,6 +198,9 @@ if ($sign.Mode -eq 'debug') {
 }
 
 $sizeKb = [math]::Round((Get-Item -LiteralPath $finalApk).Length / 1KB, 1)
+# 把 sha256 打出来：同输入重建应当完全一致，比对时不用再手工算
+$sha256 = (Get-FileHash -LiteralPath $finalApk -Algorithm SHA256).Hash.ToLower()
 Write-Host ''
 Write-Host "构建完成: $finalApk ($sizeKb KB)" -ForegroundColor Green
+Write-Host "sha256  : $sha256"
 Write-Host "安装: adb install -r `"$finalApk`"" -ForegroundColor Green
