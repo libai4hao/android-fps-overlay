@@ -139,6 +139,99 @@ eq '前台解析：top 为 null 时退回其它写法' '1' "$got"
 got=$(top_of activity_none.txt)
 eq '前台解析：没有任何前台字段时不输出' '' "$got"
 
+# ---------- fpsd.sh 主循环：离开游戏后不能记假 stall ----------
+#
+# 跑真实的 fpsd.sh，只把环境换掉：路径指向临时目录、毫秒时钟改成读文件、sleep 换成"改时钟"
+# （30 秒模拟时间毫秒级跑完）、dumpsys 换成假实现。背景是：退出游戏后 TimeStats 仍保留该
+# 图层的累计计数，帧差冻结为 0，和真的零帧在数值上完全一样；旧实现按帧差记 stall，退到
+# 桌面后的几秒会变成假的 0/stall 行，进而污染导出汇总。
+
+sim_setup() {
+    s=$tmp/sim_$1
+    rm -rf "$s"; mkdir -p "$s/bin" "$s/dlt" "$s/sdcard/Download"
+    cp "$root"/scripts/timestats.awk "$root"/scripts/select_layer.awk \
+       "$root"/scripts/fps_delta.awk "$root"/scripts/top_activity.awk "$s/dlt/"
+    sed -e "s#/data/local/tmp#$s/dlt#g" -e "s#/sdcard#$s/sdcard#g" \
+        -e "s#/proc/uptime#$s/clock_s#g" "$root/scripts/fpsd.sh" > "$s/fpsd.sh"
+
+    cat > "$s/bin/timeout" <<'FAKE'
+#!/bin/sh
+shift
+exec "$@"
+FAKE
+    cat > "$s/bin/sleep" <<'FAKE'
+#!/bin/sh
+n=$(cat "$SIMROOT/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$SIMROOT/n"
+printf '%.3f' "$(awk -v c="$(cat "$SIMROOT/clock_s")" -v d="$1" 'BEGIN { print c + d }')" \
+    > "$SIMROOT/clock_s"
+# 真实的 sleep 被换掉了，靠这个让脚本在第 30 拍收摊
+[ "$n" -ge 30 ] && kill -TERM "$PPID" 2>/dev/null
+exit 0
+FAKE
+    cat > "$s/bin/dumpsys" <<'FAKE'
+#!/bin/sh
+now=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
+if [ "$1" = "SurfaceFlinger" ]; then
+    case "$*" in
+        *-dump*)
+            f=$(cat "$SIMROOT/frames")
+            if [ "$now" -lt "$FREEZE_AT" ]; then
+                f=$((f + 110)); echo "$f" > "$SIMROOT/frames"
+            fi
+            cat <<SNAP
+displayRefreshRate = 120 fps
+layerName = bb12000 SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#4002
+totalFrames = $f
+droppedFrames = 0
+averageFPS = 120.000
+SNAP
+            ;;
+    esac
+    exit 0
+fi
+if [ "$1" = "activity" ]; then
+    if [ "$LEAVE_AT" = "-" ] || [ "$now" -lt "$LEAVE_AT" ]; then
+        echo "      topResumedActivity=ActivityRecord{2e1b7c3 u0 com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity t123}"
+    else
+        echo "      topResumedActivity=ActivityRecord{92aa11 u0 com.miui.home/.launcher.Launcher t5}"
+    fi
+    exit 0
+fi
+FAKE
+    chmod +x "$s/bin/timeout" "$s/bin/sleep" "$s/bin/dumpsys"
+}
+
+# $1 名字，$2 离开游戏的模拟毫秒（"-" 表示一直在游戏里），$3 帧数冻结的模拟毫秒
+sim_run() {
+    printf '1000.000' > "$s/clock_s"
+    echo 0 > "$s/frames"
+    ( cd "$s" && SIMROOT="$s" LEAVE_AT="$2" FREEZE_AT="$3" LIMIT=30 \
+        PATH="$s/bin:$PATH" sh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
+    sim_csv=$(ls "$s"/sdcard/Download/DFM-FPS/*.csv)
+}
+
+# 路径替换失效时（脚本改了读取时钟/路径的写法），下面几条会退化成"什么都没跑"，先说清楚
+sim_setup leave
+got=$(grep -c '/proc/uptime' "$s/fpsd.sh")
+eq '采集模拟：路径与时钟替换生效（否则下面的用例无意义）' '0' "$got"
+
+# 模拟时钟从 1000.000s 起（= 1000000ms）：第 8 秒退出游戏，计数同时冻结
+sim_run leave 1008000 1008000
+got=$(grep -c ',ok$' "$sim_csv")
+[ "$got" -ge 5 ] && got='>=5'
+eq '采集模拟：在游戏里照常出读数' '>=5' "$got"
+got=$(grep -c ',stall$' "$sim_csv")
+eq '退出游戏后不记假 stall' '0' "$got"
+got=$(head -1 "$s/dlt/fps.txt")
+eq '退出游戏后浮层读到 --' '-- 0' "$got"
+
+# 同样的冻结计数，但一直停在游戏前台：真卡顿必须照常记录
+sim_setup stall
+sim_run stall - 1008000
+got=$(grep -c ',stall$' "$sim_csv")
+[ "$got" -ge 3 ] && got='>=3'
+eq '真卡顿（仍在游戏前台）照常记 stall' '>=3' "$got"
+
 # ---------- 脚本本身 ----------
 
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do

@@ -84,6 +84,8 @@ fg=-1
 lastidle=0
 zeros=0
 previd=""
+# 这一段 stall 是否已经补探过前台（见下面的零帧判断）
+stallprobe=0
 
 echo "$(date +%T) daemon start pid=$$" >> "$SLOG"
 csv_init
@@ -173,9 +175,35 @@ while true; do
     cal=$(awk -v d="$df" -v t="$t" -v pb="$pb" -v cb="$bk" -f "$AWK_FPS")
     if [ -n "$cal" ]; then
       set -- $cal
+      # 零帧有两种来源，数值上分不开：真的卡住，或者"已经离开游戏、TimeStats 还留着这层的
+      # 累计计数"——后者的帧差永远是 0，会被当成连续零帧。所以 stall 时补探一次前台：
+      # 不在游戏里就切到"不在游戏"状态、这一拍不记；否则退到桌面后的几秒会变成假的
+      # 0/stall 行（浮层先红一下 0，CSV 多出几行假记录，最后还会进导出汇总）。
+      # 每段 stall 的第一拍一定探，确认真卡顿之后退到 2 秒一次：卡顿时整秒一次
+      # dumpsys activity 会把 AM/WM 的锁占得更死，反而加重卡顿。
+      if [ "$2" = "stall" ] && { [ "$stallprobe" = "0" ] || [ $((now - fg_checked_at)) -ge 2000 ]; }; then
+        stallprobe=1
+        act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
+        if [ -n "$act" ]; then
+          case "$act" in
+            *$TARGET_PKG*) fg_checked_at=$now ;;
+            *)
+              # 不在游戏里：不记这一拍，状态切到"不在游戏"，下一拍走正常的 "-- 0" 分支
+              fg=0
+              fg_checked_at=$now
+              zeros=0
+              stallprobe=0
+              reset_baseline
+              continue
+              ;;
+          esac
+        fi
+      fi
       printf -- "%s %s\n" "$1" "$3" > "$TMP"
       publish
       echo "$(date +%T),$1,$3,$avg,$2" >> "$(csv_path)"
+      # 出了 stall 就清标志：下一段 stall 的第一拍重新立刻探
+      [ "$2" = "stall" ] || stallprobe=0
     fi
     if [ "$df" -eq 0 ]; then zeros=$((zeros + 1)); else zeros=0; fi
   fi
