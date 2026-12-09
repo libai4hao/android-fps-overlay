@@ -57,7 +57,7 @@ shell 侧（56 条，全部不需要网络）：
 - 相似包名：`com.example.game.beta` / `com.example.game2` 不得命中 `com.example.game`（图层解析与前台判断各一条）；前台被相似包名占住时不采样、浮层读到 `--`
 - 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志
 - 跨午夜（假 `date` 按模拟时钟出日期）：00:00 之后新建的 CSV 第一行必须是表头
-- 守护脚本（假 `pgrep` / `pidof` / `sleep`）：心跳新鲜、两份输出都旧 → 不重启；心跳超过 120 秒 → 重启；被 `SIGSTOP` 挂住的重复进程要先 `CONT` 才能杀掉
+- 守护脚本（假 `pgrep` / `pidof` / `sleep`）：心跳新鲜、两份输出都旧 → 不重启；心跳超过 120 秒 → 重启；被 `SIGSTOP` 挂住的重复进程要先 `CONT` 才能杀掉；找采集进程用锚定匹配，部署命令那种命令行里带同一路径的进程不算采集进程
 - `sh -n` 语法检查；六个设备端文件不得含 CRLF
 
 Pester 侧（47 条）：
@@ -87,7 +87,7 @@ pwsh -File tests\run-tests.ps1 -Only Pester  # 只 Pester
 
 `.github/workflows/ci.yml` 三个 job 并行：
 
-1. `shell`：`shellcheck -s sh` 两个设备端脚本 + `bash tests/shell/run.sh`
+1. `shell`：`shellcheck -s sh -S warning` 两个设备端脚本、`-s bash` 检查 `tests/shell/run.sh`，再跑 `bash tests/shell/run.sh`
 2. `pester`：安装 Pester 后跑 `tests/run-tests.ps1 -Only Pester`
 3. `apk`：JDK 17 + runner 自带 Android SDK，跑 `tools/build-apk.ps1`，再断言包内有 `classes.dex`、签名可验、`aapt2 dump badging` 正常，产物上传为 artifact
 

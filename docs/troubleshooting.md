@@ -5,7 +5,7 @@
 ```powershell
 adb shell cat /data/local/tmp/fpsd.log          # 采集/看护自己的日志
 adb shell cat /data/local/tmp/fpsd.out          # 采集脚本的 stdout（异常堆栈在这里）
-adb shell cat /data/local/tmp/fps.txt           # 浮层优先读的那份（0644）
+adb shell cat /data/local/tmp/fps.txt           # 浮层会读到的那份（0644）
 adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt   # 镜像的那份
 ```
 

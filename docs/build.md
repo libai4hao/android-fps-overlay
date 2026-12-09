@@ -127,7 +127,7 @@ apksigner sign --ks build\debug.jks --out app.apk aligned.apk
 3. 本地出发布包并按上面「发布签名」核对证书 SHA-256
 4. `adb install -r build\app.apk`，进游戏确认浮层出数字（这一步能挡住「空壳发版」）
 5. `git tag -a vX.Y -m "..."`、`git push`、`git push origin vX.Y`
-6. 等 Release 工作流跑完（约 20–35 秒），**顺手看一眼 CI 是不是绿的**——tag 指到红提交上等于没发完
+6. 等 Release 工作流跑完（加了测试门禁后要几分钟：装 shellcheck、跑 shell 单测、装 Pester 再跑一遍），**顺手看一眼 CI 是不是绿的**——tag 指到红提交上等于没发完
 7. `gh release view vX.Y` 确认 `app.apk` 与 `app.apk.sha256`，下载后用 `apksigner verify --print-certs` 复核指纹
 
 补发或重跑走 `workflow_dispatch` 时，输入框里的 tag 就是检出目标：工作流先校验格式、再按 `ref` 检出该标签，并比对 `HEAD` 与 `refs/tags/<tag>` 的 SHA。标签不存在或填错会直接失败，不会悄悄拿主分支的源码打出同版本号的包。
