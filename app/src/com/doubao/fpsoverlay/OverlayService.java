@@ -5,9 +5,11 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.util.Log;
@@ -125,7 +127,16 @@ public class OverlayService extends Service {
     public void onCreate() {
         super.onCreate();
         Log.i(TAG, "service create");
-        startForeground(1, buildNotification());
+        // target 34：Android 14 起 startForeground 必须带类型，且要与 Manifest 的
+        // foregroundServiceType 一致，否则抛 MissingForegroundServiceTypeException。
+        // 34 以下用两参版本：Manifest 里声明的类型会被系统采纳，而 specialUse 这个常量
+        // 在低版本系统上还不存在，没必要提前传。
+        Notification n = buildNotification();
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(1, n);
+        }
         buildOverlay();
         h.post(tick);
     }

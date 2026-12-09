@@ -1,9 +1,12 @@
 package com.doubao.fpsoverlay;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -34,6 +37,12 @@ public class MainActivity extends Activity {
             startSvc();
             finish();
             return;
+        }
+        // Android 13+ 通知是运行时权限。只影响通知栏那条常驻通知，前台服务与浮层不受影响：
+        // 被拒也照常 startForeground，绝不因此停服务。
+        if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
         Window w = getWindow();
         w.setBackgroundDrawableResource(android.R.color.transparent);
