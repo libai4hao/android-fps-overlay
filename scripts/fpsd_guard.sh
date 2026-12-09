@@ -115,8 +115,13 @@ reading_active() {
   for f in "$FPSFILE2" "$FPSFILE"; do
     a=$(file_age "$f")
     [ -n "$a" ] && [ "$a" -le 6 ] || continue
-    head -n 1 "$f" 2>/dev/null | grep -q '^--' || return 0
-    return 1
+    first=$(head -n 1 "$f" 2>/dev/null)
+    # 空文件是 publish() 刚截断的那一瞬间，读不到内容不等于"游戏在前台"
+    [ -n "$first" ] || continue
+    case "$first" in
+      --*) return 1 ;;
+      *) return 0 ;;
+    esac
   done
   return 1
 }
@@ -164,9 +169,10 @@ while true; do
       echo "$(date +%T) guard: start overlay app" >> "$LOG"
       am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
     fi
-  elif is_frozen && reading_active; then
+  elif is_frozen && reading_active && [ "$(cat "$POSFILE" 2>/dev/null)" != "off" ]; then
     # 进程在但被冻住：静默拉一次 Activity 把它解冻（am start 本身就是一次前台触发），
     # 解冻后 tick 恢复，浮层自己再按读数显示出来。
+    # pos=off（用户点过"关闭浮层"）时不解冻：拉起来只会读 off 立刻自停，每 20 秒空转一轮。
     echo "$(date +%T) guard: 浮层进程被冻结（pid=$(pidof $APP_PKG)），拉一次前台解冻" >> "$LOG"
     am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
   fi

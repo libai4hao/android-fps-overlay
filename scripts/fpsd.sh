@@ -86,6 +86,7 @@ publish() {
 reset_baseline() {
   rm -f "$SNAP" "$HIST"
   previd=""
+  hist_id=""
   prevt=0
 }
 
@@ -148,9 +149,22 @@ csv_append() {
   else
     # 升到 1.4 的第一天：文件里还是五列表头。直接在后面追加九列的行，同一个文件就出现
     # 两种宽度，Excel/pandas 会错位。把旧文件改名留档（-v1.csv），新文件从头写九列。
+    # 表头读不出来（FUSE 偶发读失败）时不能动：否则会把当天正常的数据当成老格式搬走。
     h=$(head -n 1 "$f" 2>/dev/null)
-    if [ "$h" != "$CSV_HEADER" ]; then
-      mv -f "$f" "${f%.csv}-v1.csv" 2>/dev/null
+    if [ -n "$h" ] && [ "$h" != "$CSV_HEADER" ]; then
+      # 同一天可能迁移不止一次（中途跑过老脚本、文件被恢复），留档名被占用时顺延，
+      # 不能 mv -f 直接覆盖——那份是当天更早一段唯一的数据。
+      arch="${f%.csv}-v1.csv"
+      n=2
+      while [ -e "$arch" ]; do
+        arch="${f%.csv}-v1-$n.csv"
+        n=$((n + 1))
+      done
+      # 改名失败就什么都别做：接着写会让两种宽度混进同一个文件，而写表头会截断旧数据
+      if ! mv -f "$f" "$arch" 2>/dev/null; then
+        echo "$(date +%T) csv 迁移失败（$arch），本拍不写" >> "$SLOG"
+        return 0
+      fi
       echo "$CSV_HEADER" > "$f" 2>/dev/null || return 0
     fi
   fi
@@ -174,6 +188,8 @@ fg=-1
 lastidle=0
 zeros=0
 previd=""
+# 直方图窗口里记的是哪个图层（用来判断换层，见下面 P95 那段）
+hist_id=""
 # 这一段 stall 是否已经补探过前台（见下面的零帧判断）
 stallprobe=0
 # 上一次记 publish failed 的时刻（毫秒），用来限流日志
@@ -184,7 +200,20 @@ pubfail_at=0
 # 本实例直接让位；心跳过期或进程已死才接管——旧进程可能挂在 D/T 状态收不到 TERM。
 if [ -f "$PIDF" ]; then
   old=$(cat "$PIDF" 2>/dev/null)
+  old_ok=""
   if [ -n "$old" ] && [ "$old" != "$$" ] && kill -0 "$old" 2>/dev/null; then
+    # pid 会被系统复用，而 pid 文件在 /data/local/tmp 里能跨重启活下来：重启后同一个 pid
+    # 很可能是别的进程（guard 自己、adb shell 的部署命令）。不核对命令行就 kill，
+    # 杀的是无关进程；更糟的是心跳文件缺失/过期时会被当成"旧采集进程"直接接管。
+    cb=$(tr '\0' ' ' < "/proc/$old/cmdline" 2>/dev/null)
+    case "$cb" in
+      "sh $0 "*) old_ok=1 ;;
+      *)
+        echo "$(date +%T) pid 文件里的 $old 不是采集进程（${cb:-读不到命令行}），当作过期残留，接管" >> "$SLOG"
+        ;;
+    esac
+  fi
+  if [ -n "$old_ok" ]; then
     age=$(file_age "$BEAT")
     if [ -z "$age" ] || [ "$age" -le 10 ]; then
       echo "$(date +%T) 已有采集进程 pid=$old（心跳 ${age:-未知}s），本实例退出" >> "$SLOG"
@@ -339,14 +368,19 @@ while true; do
 
       # 帧间隔 / 上屏延迟的 P95：维护最近 10 拍的直方图窗口，首末两拍差分。
       # 窗口不足 3 拍（刚启动/刚换层）或图层变了，frame_pct.awk 会输出 - -。
+      # 换图层时先把窗口清掉：剩下的是上一条累计曲线，frame_pct 因为首末图层不同
+      # 会一直给 -，等窗口自然滚完要 10 秒（Activity 重建后每次都要白等一轮）。
+      # 判断用"窗口里记的图层"而不是 previd：previd 在换层那一拍就更新了，比窗口早一拍。
+      if [ -n "$id" ] && [ "$id" != "$hist_id" ]; then
+        rm -f "$HIST" 2>/dev/null
+        hist_id=$id
+      fi
       ip95="-"; lp95="-"
       if [ -n "$cp2p" ] && [ "$cp2p" != "-" ]; then
         echo "$id $cp2p $cd2p" >> "$HIST" 2>/dev/null
-        n=$(wc -l < "$HIST" 2>/dev/null)
-        if [ -n "$n" ] && [ "$n" -gt "$HIST_MAX" ]; then
-          tail -n "$HIST_MAX" "$HIST" > "$HIST.tmp" 2>/dev/null &&
-            mv -f "$HIST.tmp" "$HIST" 2>/dev/null
-        fi
+        # 无条件重写最后 10 行，不用先 wc 数行数：这是每秒一次的热路径，少一次 fork
+        tail -n "$HIST_MAX" "$HIST" > "$HIST.tmp" 2>/dev/null &&
+          mv -f "$HIST.tmp" "$HIST" 2>/dev/null
         pr=$(awk -f "$AWK_PCT" "$HIST" 2>/dev/null)
         if [ -n "$pr" ]; then
           # shellcheck disable=SC2086  # 故意按空格分词：两个字段

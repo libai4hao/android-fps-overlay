@@ -233,8 +233,8 @@ FAKE
 n=$(cat "$SIMROOT/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$SIMROOT/n"
 printf '%.3f' "$(awk -v c="$(cat "$SIMROOT/clock_s")" -v d="$1" 'BEGIN { print c + d }')" \
     > "$SIMROOT/clock_s"
-# 真实的 sleep 被换掉了，靠这个让脚本在第 30 拍收摊
-[ "$n" -ge 30 ] && kill -TERM "$PPID" 2>/dev/null
+# 真实的 sleep 被换掉了，靠这个让脚本在第 ${LIMIT:-30} 拍收摊
+[ "$n" -ge "${LIMIT:-30}" ] && kill -TERM "$PPID" 2>/dev/null
 exit 0
 FAKE
     cat > "$s/bin/dumpsys" <<'FAKE'
@@ -247,9 +247,14 @@ if [ "$1" = "SurfaceFlinger" ]; then
             if [ "$now" -lt "$FREEZE_AT" ]; then
                 f=$((f + 110)); echo "$f" > "$SIMROOT/frames"
             fi
+            # 换图层：Activity 重建后旧图层不再出现在 dump 里，新图层另行计数
+            lid=4002
+            if [ -n "$SWITCH_AT" ] && [ "$SWITCH_AT" != "-" ] && [ "$now" -ge "$SWITCH_AT" ]; then
+                lid=4003
+            fi
             cat <<SNAP
 displayRefreshRate = 120 fps
-layerName = bb12000 SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#4002
+layerName = bb12000 SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#$lid
 totalFrames = $f
 droppedFrames = 0
 averageFPS = 120.000
@@ -280,11 +285,11 @@ FAKE
 }
 
 # $1 名字，$2 离开游戏的模拟毫秒（"-" 表示一直在游戏里），$3 帧数冻结的模拟毫秒，
-# $4 模拟时钟起点（秒，默认 1000.000）
+# $4 模拟时钟起点（秒，默认 1000.000），$5 跑多少拍（默认 30），$6 换图层的模拟毫秒
 sim_run() {
     printf '%s' "${4:-1000.000}" > "$s/clock_s"
     echo 0 > "$s/frames"
-    ( cd "$s" && SIMROOT="$s" LEAVE_AT="$2" FREEZE_AT="$3" LIMIT=30 \
+    ( cd "$s" && SIMROOT="$s" LEAVE_AT="$2" FREEZE_AT="$3" LIMIT="${5:-30}" SWITCH_AT="${6:--}" \
         PATH="$s/bin:$PATH" sh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
     sim_csv=$(ls "$s"/sdcard/Download/DFM-FPS/*.csv)
 }
@@ -341,6 +346,60 @@ got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-$today-v1.csv")
 eq '旧文件改名留档，内容不动' 'time,fps,hz,sf_avg,note' "$got"
 got=$(awk -F, 'NR>1{print NF}' "$s/sdcard/Download/DFM-FPS/fps-$today.csv" | sort -u | tr '\n' ' ')
 eq '迁移后数据行也是九列' '9 ' "$got"
+
+# 同一天迁移第二次（中途跑过老脚本、或文件被恢复）：留档名已经被占，不能把它覆盖掉
+sim_setup migrate2
+mkdir -p "$s/sdcard/Download/DFM-FPS"
+printf 'time,fps,hz,sf_avg,note\n00:00:01,120,120,120.0,ok\n' > "$s/sdcard/Download/DFM-FPS/fps-$today.csv"
+printf 'time,fps,hz,sf_avg,note\n23:00:01,90,120,90.0,ok\n' > "$s/sdcard/Download/DFM-FPS/fps-$today-v1.csv"
+sim_run migrate2 - 99999999999999
+got=$(sed -n 2p "$s/sdcard/Download/DFM-FPS/fps-$today-v1.csv")
+eq '第二次迁移不动已有的 v1 留档' '23:00:01,90,120,90.0,ok' "$got"
+got=$(sed -n 2p "$s/sdcard/Download/DFM-FPS/fps-$today-v1-2.csv" 2>/dev/null)
+eq '新留档顺延到 v1-2' '00:00:01,120,120,120.0,ok' "$got"
+
+# 改名失败时不许接着写：写表头会截断当天数据，直接追加又会让同一文件两种宽度
+sim_setup migratefail
+mkdir -p "$s/sdcard/Download/DFM-FPS"
+printf 'time,fps,hz,sf_avg,note\n00:00:01,120,120,120.0,ok\n' > "$s/sdcard/Download/DFM-FPS/fps-$today.csv"
+cat > "$s/bin/mv" <<'FAKE'
+#!/bin/sh
+for a in "$@"; do last=$a; done
+case "$last" in *-v1.csv) echo "mv: denied" >&2; exit 1 ;; esac
+exec /bin/mv "$@"
+FAKE
+chmod +x "$s/bin/mv"
+sim_run migratefail - 99999999999999
+got=$(wc -l < "$s/sdcard/Download/DFM-FPS/fps-$today.csv" | tr -d ' ')
+eq '迁移失败时原文件原样保留（不截断、不混宽度）' '2' "$got"
+got=$(grep -c 'csv 迁移失败' "$s/dlt/fpsd.log")
+[ "$got" -ge 1 ] && got='>=1'
+eq '迁移失败写进 fpsd.log' '>=1' "$got"
+
+# 单实例自检只认命令行对得上的 pid：/data/local/tmp 里的 pid 文件能跨重启活下来，
+# 重启后同一个 pid 很可能是别的进程（guard 自己、部署用的 adb shell）。旧实现直接
+# kill -9，杀的是无关进程；心跳文件缺失时还会被当成"已有采集进程"直接让位退出。
+sim_setup pidreuse
+sleep 30 & unrelated=$!
+echo "$unrelated" > "$s/dlt/fpsd.pid"
+touch -d '2026-12-09 10:00:00' "$s/dlt/fpsd.beat"
+sim_run pidreuse - 99999999999999 1000.000 3
+if kill -0 "$unrelated" 2>/dev/null; then got='活着'; else got='被杀了'; fi
+eq 'pid 文件指向无关进程时不杀它' '活着' "$got"
+got=$(grep -c ',ok,' "$sim_csv")
+[ "$got" -ge 1 ] && got='>=1'
+eq 'pid 文件指向无关进程时自己接管继续采集' '>=1' "$got"
+kill -9 "$unrelated" 2>/dev/null
+
+# 换图层（Activity 重建）后窗口里不能留着上一条累计曲线：留着 frame_pct 会给 - 到窗口滚完
+sim_setup layerwin
+mkdir -p "$s/sdcard/Download/DFM-FPS"
+: > "$s/dlt/fpsd-hist.txt"
+i=0
+while [ "$i" -lt 10 ]; do echo '9999 16:100 20:100' >> "$s/dlt/fpsd-hist.txt"; i=$((i + 1)); done
+sim_run layerwin - 99999999999999 1000.000 3
+got=$(awk '{print $1}' "$s/dlt/fpsd-hist.txt" | sort -u | tr '\n' ' ')
+eq '换层后窗口只剩新图层的拍' '4002 ' "$got"
 
 # 同样的冻结计数，但一直停在游戏前台：真卡顿必须照常记录
 sim_setup stall
@@ -586,6 +645,53 @@ touch "$g/dlt/fpsd.beat"
 ( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
 got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
 eq '冻结位为 0 时不拉前台' '0' "$got"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 用户点过"关闭浮层"（pos=off）：冻住也不许拉起，否则每 20 秒空转一轮
+guard_setup thawoff
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$ap/status")
+mkdir -p "$g/cg/apps/uid_$uid/pid_$ap"
+echo 1 > "$g/cg/apps/uid_$uid/pid_$ap/cgroup.freeze"
+printf '35 120\n' > "$g/dlt/fps.txt"
+printf 'off' > "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"
+touch "$g/dlt/fpsd.beat"
+( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
+eq 'pos=off 时不解冻、不拉起' '0' "$got"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 读数文件刚被 publish 截断（存在、新鲜、但是空的）不能当成"游戏在前台"
+guard_setup thawempty
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$ap/status")
+mkdir -p "$g/cg/apps/uid_$uid/pid_$ap"
+echo 1 > "$g/cg/apps/uid_$uid/pid_$ap/cgroup.freeze"
+: > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
+eq '读数文件为空（读不到内容）时不解冻' '0' "$got"
 kill -9 "$ap" 2>/dev/null
 guard_cleanup
 
