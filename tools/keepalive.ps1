@@ -103,6 +103,9 @@ function Get-Dev {
 }
 
 function Invoke-Dev([string]$cmd) {
+    # 这个文件是 CRLF：多行命令原样发过去，每行末尾都带 \r，设备端 sh 会把 \r 当成命令的一部分
+    # （表现得像"什么都没做"——之前去重命令就是这么静默失效的）。发之前统一换成 LF。
+    $cmd = $cmd -replace "`r`n", "`n"
     $r = & $script:adb -s $script:dev shell $cmd 2>$null
     if ($LASTEXITCODE -ne 0) { return $null }
     return ($r | Out-String).Trim()
