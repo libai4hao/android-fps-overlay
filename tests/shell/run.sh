@@ -339,6 +339,26 @@ got=$(grep -cE '重启|restart' "$g_log")
 [ "$got" -ge 1 ] && got='>=1'
 eq '心跳超过 120 秒时重启采集' '>=1' "$got"
 
+# 被 SIGSTOP 挂住的旧进程收不到 TERM：guard 要先 CONT 再杀，否则它会一直挂在进程表里，
+# pgrep 计数长期为 2，guard 就卡在去重分支、不再判活（真机 2026-12-10 遇到）
+guard_setup stuckdup
+sleep 30 & p1=$!
+sleep 30 & p2=$!
+kill -STOP "$p1" 2>/dev/null
+cat > "$g/bin/pgrep" <<FAKE
+#!/bin/sh
+printf '%s\n%s\n' "$p1" "$p2"
+FAKE
+chmod +x "$g/bin/pgrep"
+touch "$g/dlt/fpsd.beat"
+guard_run
+if kill -0 "$p1" 2>/dev/null; then got='仍挂在进程表里'; else got='已清掉'; fi
+eq '挂起的重复进程：CONT 之后能杀掉' '已清掉' "$got"
+if kill -0 "$p2" 2>/dev/null; then got='在'; else got='没了'; fi
+eq '去重保留最新进程' '在' "$got"
+kill -9 "$p1" "$p2" 2>/dev/null
+wait 2>/dev/null
+
 
 
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do

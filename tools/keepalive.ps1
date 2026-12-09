@@ -48,8 +48,9 @@ $probeDaemon = "pgrep -f 'sh /data/local/tmp/[f]psd[.]sh' | wc -l"
 $probeGuard  = "pgrep -f 'sh /data/local/tmp/[f]psd_guard[.]sh' | wc -l"
 $startDaemon = 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & echo ok'
 $startGuard  = 'setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo ok'
-# 两个采集进程会同时写 CSV，产生重复行：只保留最新的那个（pgrep 按 pid 升序，旧的在前面）
-$dedupeDaemon = 'for p in $(pgrep -f ''sh /data/local/tmp/[f]psd[.]sh'' | awk ''NR>1{print p} {p=$1}''); do kill "$p"; done; echo done'
+# 两个采集进程会同时写 CSV，产生重复行：只保留最新的那个（pgrep 按 pid 升序，旧的在前面）。
+# 先 CONT 再 TERM：被 SIGSTOP/freezer 挂住的进程收不到 TERM，不先放它跑一下会一直留在进程表里
+$dedupeDaemon = 'for p in $(pgrep -f ''sh /data/local/tmp/[f]psd[.]sh'' | awk ''NR>1{print p} {p=$1}''); do kill -CONT "$p" 2>/dev/null; kill "$p" 2>/dev/null; done; echo done'
 
 function Get-Dev {
     param([string]$Want)

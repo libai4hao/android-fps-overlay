@@ -54,22 +54,40 @@ start_daemon() {
   setsid sh "$DAEMON" >/data/local/tmp/fpsd.out 2>&1 < /dev/null &
 }
 
+# 杀掉除最新（pid 最大）外的采集进程。
+# 被 SIGSTOP / 系统 freezer 挂住的进程收不到 TERM（信号会一直挂着），必须先 CONT 放它跑一下
+# 才能杀掉；否则它名字一直在，`pgrep | wc -l` 长期是 2，guard 会卡在去重分支不再判活。
+kill_dups() {
+  for p in $(pgrep -f "sh $DAEMON" | awk 'NR>1{print p} {p=$1}'); do
+    kill -CONT "$p" 2>/dev/null
+    kill "$p" 2>/dev/null
+  done
+}
+
 while true; do
   # 用 pgrep 而不是 grep，避免把 grep 自身的命令行算成一个进程
   n=$(pgrep -f "sh $DAEMON" | wc -l)
   if [ "$n" -lt 1 ]; then
     start_daemon
-  elif [ "$n" -gt 1 ]; then
-    # 两个采集进程会同时写 CSV，产生重复行/跳秒：只留最新的（pid 升序，杀掉除最后一个外的所有）
-    echo "$(date +%T) guard: 发现 ${n} 个 fpsd，保留最新" >> "$LOG"
-    for p in $(pgrep -f "sh $DAEMON" | awk 'NR>1{print p} {p=$1}'); do kill "$p" 2>/dev/null; done
   else
-    # 心跳与两份输出都取不到 mtime（尚未生成/不支持 -r）时不判死：宁可不杀也不误判 stale
+    if [ "$n" -gt 1 ]; then
+      # 两个采集进程会同时写 CSV，产生重复行/跳秒：只留最新的
+      echo "$(date +%T) guard: 发现 ${n} 个 fpsd，保留最新" >> "$LOG"
+      kill_dups
+    fi
+
+    # 判活放在去重之后，且不管上面有没有去重都要跑：留着一个杀不掉的旧进程时，
+    # 不能因此就不再判断心跳
     age=$(beat_age)
     if [ -n "$age" ] && [ "$age" -gt 120 ]; then
       echo "$(date +%T) guard: 采集心跳 ${age}s 未更新，重启" >> "$LOG"
       pkill -f "sh $DAEMON"
       sleep 1
+      # 同上：挂起状态的老进程 TERM 杀不掉，CONT 之后补一刀
+      for p in $(pgrep -f "sh $DAEMON"); do
+        kill -CONT "$p" 2>/dev/null
+        kill "$p" 2>/dev/null
+      done
       start_daemon
     fi
   fi
