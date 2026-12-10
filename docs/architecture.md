@@ -238,7 +238,7 @@ guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`�
 | --- | --- | --- |
 | 31（Android 12） | 后台启动前台服务受限；`exported` 必填 | `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` 在豁免清单里，四个组件早已显式 `exported`，无需改 |
 | 33（Android 13） | `POST_NOTIFICATIONS` 变运行时权限 | `MainActivity` 首次交互式打开时申请一次；**拒绝也只影响通知栏条目**，服务与浮层照常，绝不因此停服务 |
-| 35（Android 15） | `BOOT_COMPLETED` 不得拉起 dataSync / camera / mediaPlayback 等类型 | `specialUse` 不在限制列表，开机自启仍可 |
+| 35（Android 15） | `BOOT_COMPLETED` 不得拉起 dataSync / camera / mediaPlayback 等类型；**后台启动前台服务的豁免收紧了**：持有 `SYSTEM_ALERT_WINDOW` 不再自动等于"可以从后台起 FGS"，还要求此刻已经有可见的悬浮窗 | `specialUse` 不在开机限制列表，开机自启仍可。升级 targetSdk 35 前必须实测 `WakeReceiver` 这条路径（它先 `startForegroundService`、再由 Service 建窗口，而窗口初始是 `GONE`，正好落在"没有可见窗口"那一侧）；不行就退回 `am start MainActivity`，代价是对局中闪一下界面 |
 | 36/37 | 延续 34 的类型校验；本项目无 native 库，无 16KB page 问题 | 回归为主 |
 
 `BootReceiver` 保持 `exported="true"`（部分 ROM 的开机广播只投递给导出组件），靠 Action 白名单收口，异常也会写 logcat（`FpsOverlay`）。如果目标 ROM 能把 `BOOT_COMPLETED` 投给非导出 Receiver，可以改成 `false` 进一步收窄。
