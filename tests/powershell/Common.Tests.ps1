@@ -316,7 +316,7 @@ Describe 'Get-SmokeCheckState' {
     }
 
     It '没传 GuardLine 时不把守护进程算进结论' {
-        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120').Passed | Should -BeTrue
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec 1).Passed | Should -BeTrue
     }
 
     It '读数为空串时失败且不抛异常' {
@@ -343,8 +343,50 @@ Describe 'Get-SmokeCheckState' {
         (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec 6).Passed | Should -BeTrue
     }
 
-    It '探针没取到时间（AgeSec -1）时不因此判失败' {
-        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec -1).Passed | Should -BeTrue
+    It '读数第三列是帧间隔 P95：数字或 - 合法，其它内容失败' {
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120 16' -AgeSec 1).ReadOk | Should -BeTrue
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120 16.5' -AgeSec 1).ReadOk | Should -BeTrue
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120 -' -AgeSec 1).ReadOk | Should -BeTrue
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120 abc' -AgeSec 1).ReadOk | Should -BeFalse
+        # 老采集脚本只写两列，必须继续算合法
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec 1).ReadOk | Should -BeTrue
+    }
+
+    It '探针没取到时间（AgeSec -1）判为 Unknown，不能算通过' {
+        $s = Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec -1
+        $s.FreshKnown | Should -BeFalse
+        $s.FreshOk | Should -BeFalse
+        $s.Passed | Should -BeFalse
+    }
+}
+
+Describe 'ConvertFrom-DaemonProbe' {
+    It '正常输出解析出两个计数' {
+        $p = ConvertFrom-DaemonProbe -Text "2 1`n"
+        $p.Known | Should -BeTrue
+        $p.Fpsd | Should -Be 2
+        $p.Guard | Should -Be 1
+    }
+
+    It '计数为 0 是"确认没有"，与"查不到"区分开' {
+        $p = ConvertFrom-DaemonProbe -Text '0 1'
+        $p.Known | Should -BeTrue
+        $p.Fpsd | Should -Be 0
+    }
+
+    It 'adb 失败（$null）是 Unknown' {
+        $p = ConvertFrom-DaemonProbe -Text $null
+        $p.Known | Should -BeFalse
+        $p.Reason | Should -Match 'adb'
+    }
+
+    It '空输出与无法解析的输出都是 Unknown，而不是 0 个进程' {
+        $p = ConvertFrom-DaemonProbe -Text ''
+        $p.Known | Should -BeFalse
+        $p.Fpsd | Should -BeNullOrEmpty
+        $p.Reason | Should -Match '空'
+        (ConvertFrom-DaemonProbe -Text 'error: device offline').Known | Should -BeFalse
+        (ConvertFrom-DaemonProbe -Text '2').Known | Should -BeFalse
     }
 }
 

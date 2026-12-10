@@ -8,7 +8,8 @@
 #   2) 结果写给浮层 App（共享文件），同时每秒追加一行 CSV 便于事后复盘
 #
 # 产物：
-#   /sdcard/Android/data/<APP_PKG>/files/fps.txt   "<fps> <hz>"，游戏不在前台时 "-- 0"
+#   /sdcard/Android/data/<APP_PKG>/files/fps.txt   "<fps> <hz> <帧间隔P95>"，
+#                                                  游戏不在前台时 "-- 0"；P95 算不出来时第三列是 "-"
 #   /data/local/tmp/fps.txt                        同一份内容的镜像（0644，App 优先读）
 #   /data/local/tmp/fpsd.beat                      采集心跳，每拍无条件刷新，给守护脚本判活
 #   /data/local/tmp/fpsd-hist.txt                  最近 10 拍的直方图窗口（算 P95 用）
@@ -405,9 +406,6 @@ while true; do
           fi
         fi
       fi
-      printf -- "%s %s\n" "$fpsv" "$hzv" > "$TMP"
-      publish
-
       # 丢帧 / 卡顿：timestats 给的是自统计起的累计值，这里与上一拍同图层相减。
       # 取不到上一拍（换层、-clear、老 ROM 没这个字段）就留空，不能写 0——
       # 0 是"这一秒确实没丢帧"，和"不知道"是两回事。
@@ -440,6 +438,12 @@ while true; do
           set -- $pr; ip95=$1; lp95=$2
         fi
       fi
+
+      # 落盘放在 P95 之后：浮层要显示帧时间，读数协议是 "<fps> <hz> <帧间隔P95>"，
+      # P95 算不出来时第三列写 "-"，App 只把这一行收起来，照常显示 FPS。
+      # 不能用 1000/fps 代替：那是"平均帧时间"，卡顿会被平均值抹平。
+      printf -- "%s %s %s\n" "$fpsv" "$hzv" "$ip95" > "$TMP"
+      publish
 
       next_stamp
       csv_append "$stamp_now,$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95"

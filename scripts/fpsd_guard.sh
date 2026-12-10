@@ -19,12 +19,24 @@ DAEMON=/data/local/tmp/fpsd.sh
 DAEMON_RE="^sh $DAEMON\$"
 # 采集心跳：fpsd.sh 每拍无条件刷新，不经过 publish
 BEAT=/data/local/tmp/fpsd.beat
+# 采集进程自己写的单实例指针，去重时优先认它
+PIDF=/data/local/tmp/fpsd.pid
 # ===========================================
 
 LOG=/data/local/tmp/fpsd.log
 FPSFILE=/sdcard/Android/data/$APP_PKG/files/fps.txt
 FPSFILE2=/data/local/tmp/fps.txt
 POSFILE=/sdcard/Android/data/$APP_PKG/files/pos.txt
+# 浮层 Service 的健康状态：App 侧每 2 秒覆盖写一次。pidof 只能证明"进程还在"，
+# 证明不了 Service 还在——addView 重试到上限后 OverlayService 会 stopSelf()，
+# 进程留着、服务已经停了，只按 pidof 判活会把这种情况当成"已恢复"。
+STATE=/sdcard/Android/data/$APP_PKG/files/overlay.state
+# 心跳超过这个秒数没更新，判 Service 失联（App 每 2 秒写一次，留足 15 拍余量）
+SERVICE_STALE=30
+# 服务失联后的重试间隔：不设间隔的话，悬浮窗权限一直没给时每 20 秒 am start 一次，
+# 每次都会把选择器界面闪到前台，对局中肉眼可见
+SERVICE_RETRY_GAP=120
+
 # 测试里指到临时目录；真机上就是 /sys/fs/cgroup
 CGROUP_ROOT=${CGROUP_ROOT:-/sys/fs/cgroup}
 
@@ -36,6 +48,8 @@ CGROUP_ROOT=${CGROUP_ROOT:-/sys/fs/cgroup}
 # 挂在写入路径上就永远轮转不了；fpsd 写进去的量也因此一并被封住。
 LOG_MAX=1048576
 last_note=""
+# 上一次尝试恢复浮层 Service 的时刻（epoch 秒），用来给"权限一直没给"的情况退避
+svc_retry_at=0
 
 rotate_log() {
   sz=$(wc -c < "$LOG" 2>/dev/null)
@@ -61,9 +75,14 @@ note() {
 
 logline "guard start pid=$$"
 
+# 文件 mtime（epoch 秒）；取不到时输出空串
+file_mtime() {
+  date -r "$1" +%s 2>/dev/null
+}
+
 # 文件年龄（秒）；取不到 mtime 时输出空串
 file_age() {
-  mt=$(date -r "$1" +%s 2>/dev/null) || return 0
+  mt=$(file_mtime "$1")
   [ -n "$mt" ] || return 0
   echo $(( $(date +%s) - mt ))
 }
@@ -96,12 +115,16 @@ start_daemon() {
   setsid sh "$DAEMON" >/data/local/tmp/fpsd.out 2>&1 < /dev/null &
 }
 
-# 真正的采集进程 pid（每行一个）。
+# 真正的采集进程 pid（每行一个），按真实启动先后排序：早的在前，最新的一行在最后。
 # `pgrep -f` 还会命中采集进程自己的子 shell：sh 跑管道时会 fork 一个 argv 与父进程
 # 完全相同的子进程（`$(printf ... | awk ...)` 这种），而 fpsd 每拍都有一两个这样的管道。
 # 真机 2026-12-10 实测：guard 每 6–7 分钟就会"发现 2 个 fpsd"，第二次 `pgrep` 又只剩一个。
 # 这些子 shell 的父进程就是采集进程本身，按 ppid 排掉；不排的话更糟——kill_dups 保留的是
-# "pid 最大的"，那正是刚 fork 出来的子 shell，反过来把真进程杀掉。
+# "最新那个"，那正是刚 fork 出来的子 shell，反过来把真进程杀掉。
+#
+# 排序必须用 /proc/PID/stat 第 22 列（starttime），不能用 pid 大小，更不能按字符串排：
+# `sort -u` 下 "10000 9999" 的最后一行是 9999，去重时正好杀错新进程；而 pid 本身会复用，
+# 大 pid 也不等于后启动。
 list_daemons() {
   all=$(pgrep -f "$DAEMON_RE" | sort -u)
   # shellcheck disable=SC2086  # 故意按空格拼成 pid 列表，用来判断"父进程是不是也在候选里"
@@ -111,17 +134,41 @@ list_daemons() {
     case " $allsp " in
       *" $pp "*) continue ;;
     esac
-    echo "$p"
-  done
+    st=$(awk '{print $22}' "/proc/$p/stat" 2>/dev/null)
+    case "$st" in ''|*[!0-9]*) st=0 ;; esac
+    printf '%s %s\n' "$st" "$p"
+  done | sort -n -k1,1 -k2,2 | awk '{print $2}'
 }
 
-# 杀掉除最新（pid 最大）外的采集进程，杀完必须回读确认。
+# 去重时保留哪个实例：优先 fpsd.pid 里那个自己写的单实例指针（命令行对得上、心跳新鲜），
+# 它比"pid 大小"和"启动时间"都更贴近"正在正常采集的那个"；指针缺失/失效时才退回
+# list_daemons 的最后一员（启动时间最新）。
+keeper_pid() {
+  cand=$(cat "$PIDF" 2>/dev/null)
+  if [ -n "$cand" ] && kill -0 "$cand" 2>/dev/null; then
+    cb=$(tr '\0' ' ' < "/proc/$cand/cmdline" 2>/dev/null)
+    case "$cb" in
+      "sh $DAEMON "*)
+        age=$(file_age "$BEAT")
+        if [ -n "$age" ] && [ "$age" -le 10 ]; then
+          echo "$cand"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  list_daemons | tail -n 1
+}
+
+# 杀掉保留实例以外的采集进程，杀完必须回读确认。
 # 被 SIGSTOP / 系统 freezer 挂住的进程收不到 TERM（信号会一直挂着），必须先 CONT 放它跑一下
 # 才能杀掉；否则它名字一直在，`pgrep | wc -l` 长期是 2，guard 会卡在去重分支不再判活。
 # 真机 2026-12-10 还出现过 TERM 发出去没生效、连续 7 拍都记"保留最新"却始终是 2 个进程，
 # 半小时里 CSV 写了 139 个重复时间戳：只发信号不算完，要回读、要留 pid+状态、要补一刀 KILL。
 kill_dups() {
-  for p in $(list_daemons | awk 'NR>1{print p} {p=$1}'); do
+  keep=$(keeper_pid)
+  for p in $(list_daemons); do
+    [ "$p" = "$keep" ] && continue
     kill -CONT "$p" 2>/dev/null
     kill "$p" 2>/dev/null
   done
@@ -130,11 +177,10 @@ kill_dups() {
   n2=$(list_daemons | wc -l)
   [ "$n2" -gt 1 ] || return 0
 
-  # 还有残留：记下 pid 与进程状态（D=不可中断、T=挂起），只补刀除最新以外的
-  newest=$(list_daemons | tail -n 1)
+  # 还有残留：记下 pid 与进程状态（D=不可中断、T=挂起），只补刀保留实例以外的
   detail=""
   for p in $(list_daemons); do
-    [ "$p" = "$newest" ] && continue
+    [ "$p" = "$keep" ] && continue
     st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)
     detail="$detail $p(${st:-?})"
     kill -CONT "$p" 2>/dev/null
@@ -165,8 +211,26 @@ is_frozen() {
 
 # 读数是否代表"游戏在前台"：文件新鲜（6 秒内）且不是 "--"。
 # 只在真要看浮层的时候才去解冻，免得游戏没开也每 20 秒把进程叫醒一次。
+#
+# 挑文件的规则必须和 App 的 OverlayService.makeSample() 完全一致：两份读数按 mtime 从新到旧，
+# 第一份"新鲜且非空"的说了算。旧版固定先看 external 再看 /data/local/tmp，见到第一份是 "--"
+# 就直接返回——而 App 可能正在读另一份已经更新成新帧率的文件。两边判断相反时，
+# App 显示正常、guard 认为游戏不在前台，被冻结的进程就永远等不到唤醒。
 reading_active() {
-  for f in "$FPSFILE2" "$FPSFILE"; do
+  m1=$(file_mtime "$FPSFILE")
+  m2=$(file_mtime "$FPSFILE2")
+  order=""
+  if [ -n "$m1" ] && [ -n "$m2" ]; then
+    if [ "$m2" -ge "$m1" ]; then order="$FPSFILE2 $FPSFILE"; else order="$FPSFILE $FPSFILE2"; fi
+  elif [ -n "$m2" ]; then
+    order="$FPSFILE2"
+  elif [ -n "$m1" ]; then
+    order="$FPSFILE"
+  else
+    return 1
+  fi
+
+  for f in $order; do
     a=$(file_age "$f")
     [ -n "$a" ] && [ "$a" -le 6 ] || continue
     first=$(head -n 1 "$f" 2>/dev/null)
@@ -180,6 +244,31 @@ reading_active() {
   return 1
 }
 
+# 从 overlay.state 里取一个字段；文件缺失时输出空串
+state_field() {
+  [ -r "$STATE" ] || return 0
+  tr ' ' '\n' < "$STATE" 2>/dev/null | sed -n "s/^$1=//p" | head -n 1
+}
+
+# Service 心跳距今的秒数；没有状态文件或字段不合法时输出空串（"未知"，不是"已死"）
+state_age() {
+  b=$(state_field beat)
+  case "$b" in ''|*[!0-9]*) return 0 ;; esac
+  echo $(( $(date +%s) - b ))
+}
+
+# 悬浮窗权限：denied 时反复 am start 只会在游戏上闪一下选择器，没有任何恢复作用。
+# 查不到（老 ROM 没有 appops）时按"可能可以"处理，不能因此放弃恢复。
+overlay_perm() {
+  o=$(appops get "$APP_PKG" SYSTEM_ALERT_WINDOW 2>/dev/null)
+  case "$o" in
+    *deny*) echo deny ;;
+    *allow*) echo allow ;;
+    *) echo unknown ;;
+  esac
+}
+
+
 while true; do
   # 每轮先查一次日志大小：这是唯一一个能封住"fpsd 一直往里写"的地方，
   # 只在自己的写入路径上查，会在状态稳定时永远不触发
@@ -191,9 +280,10 @@ while true; do
     start_daemon
   else
     if [ "$n" -gt 1 ]; then
-      # 两个采集进程会同时写 CSV，产生重复行/跳秒：只留最新的
+      # 两个采集进程会同时写 CSV，产生重复行/跳秒：只留一个（优先 fpsd.pid，其次启动时间最新）
       pids=$(list_daemons | tr '\n' ' ')
-      logline "guard: 发现 ${n} 个 fpsd（${pids% }），保留最新"
+      keep=$(keeper_pid)
+      logline "guard: 发现 ${n} 个 fpsd（${pids% }），保留 $keep"
       kill_dups
     fi
 
@@ -218,9 +308,12 @@ while true; do
     fi
   fi
 
-  if ! pidof $APP_PKG >/dev/null 2>&1; then
+  apppid=$(pidof $APP_PKG 2>/dev/null)
+  apppid=${apppid%% *}
+  pos=$(cat "$POSFILE" 2>/dev/null)
+
+  if [ -z "$apppid" ]; then
     # 用户点过「关闭浮层」就别再拉起，否则每 20 秒复活一次
-    pos=$(cat "$POSFILE" 2>/dev/null)
     if [ "$pos" = "off" ]; then
       # 这里原来每 20 秒一行：用户关掉浮层、把采集也停了之后，一天能写 4300 行
       note "guard: pos=off, 不拉起浮层"
@@ -231,17 +324,55 @@ while true; do
       note "guard: start overlay app"
       am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
     fi
-  elif is_frozen && reading_active && [ "$(cat "$POSFILE" 2>/dev/null)" != "off" ]; then
+  elif is_frozen; then
     # 进程在但被冻住：先发显式广播。服务本来就在跑，收广播不需要新起前台服务，不会撞后台启动
     # 限制；而且它不抢焦点——旧版这里 am start 会在对局中把选择器界面闪到前台。
     # 广播没解开（还在冻）才退回 am start，保证恢复能力不比旧版差。
     # pos=off（用户点过"关闭浮层"）时不解冻：拉起来只会读 off 立刻自停，每 20 秒空转一轮。
-    note "guard: 浮层进程被冻结（pid=$(pidof $APP_PKG)），先发唤醒广播"
-    am broadcast -n $APP_PKG/.WakeReceiver -a $WAKE_ACTION >/dev/null 2>&1
-    sleep 2
-    if is_frozen; then
-      note "guard: 广播没解开冻结，退回 am start"
-      am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+    if [ "$pos" = "off" ]; then
+      note "guard: pos=off, 不拉起浮层"
+    elif reading_active; then
+      note "guard: 浮层进程被冻结，先发唤醒广播"
+      am broadcast -n $APP_PKG/.WakeReceiver -a $WAKE_ACTION >/dev/null 2>&1
+      sleep 2
+      if is_frozen; then
+        note "guard: 广播没解开冻结，退回 am start"
+        am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+      fi
+    fi
+  elif [ "$pos" = "off" ]; then
+    note "guard: pos=off, 不拉起浮层"
+  else
+    # 进程在 ≠ Service 在：addView 重试到上限（约两分钟）后 OverlayService 会 stopSelf()，
+    # 进程留着、服务已经停了。只按 pidof 判活会把这种情况当成"已恢复"，用户只能手动重开 App。
+    # 这里看 Service 自己写的心跳：缺失 = 未知（老版本 App 不写，不能当成已死），
+    # 超时 = 确认失联，才尝试恢复。
+    sa=$(state_age)
+    if [ -z "$sa" ]; then
+      note "guard: 浮层服务状态未知（无 overlay.state）"
+    elif [ "$sa" -gt "$SERVICE_STALE" ]; then
+      if [ "$(state_field stopping)" = "1" ]; then
+        note "guard: 浮层服务已按命令停止"
+      elif [ "$(overlay_perm)" = "deny" ]; then
+        # 没给悬浮窗权限时拉起只会让服务再重试两分钟后自停，还会把选择器闪到游戏上
+        note "guard: 服务未运行，悬浮窗权限未授予，跳过拉起"
+      elif ! reading_active; then
+        # 游戏不在前台时没有浮层可看，等进游戏那一拍再恢复，避免无意义地抢焦点
+        note "guard: 服务未运行，游戏不在前台，等进游戏再拉起"
+      elif [ $(( $(date +%s) - svc_retry_at )) -lt "$SERVICE_RETRY_GAP" ]; then
+        # 刚试过还没恢复：退避，别每 20 秒闪一次选择器
+        :
+      else
+        svc_retry_at=$(date +%s)
+        logline "guard: 服务未运行（心跳 ${sa}s，attached=$(state_field attached)，retry=$(state_field retry)），先发唤醒广播"
+        am broadcast -n $APP_PKG/.WakeReceiver -a $WAKE_ACTION >/dev/null 2>&1
+        sleep 2
+        sa2=$(state_age)
+        if [ -z "$sa2" ] || [ "$sa2" -gt "$SERVICE_STALE" ]; then
+          logline "guard: 广播没拉起服务，退回 am start"
+          am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+        fi
+      fi
     fi
   fi
 

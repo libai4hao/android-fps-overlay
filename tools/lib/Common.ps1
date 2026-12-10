@@ -301,27 +301,62 @@ function Get-SmokeCheckState {
     $guardOk = $true
     if ($PSBoundParameters.ContainsKey('GuardLine')) { $guardOk = & $countOk $GuardLine }
 
-    # 协议是 "<fps> <hz>"，游戏不在前台时 "-- 0"。只看非空会把半截写入、
-    # 上一轮的旧格式（如只剩一个数）都当成有效读数。
+    # 协议是 "<fps> <hz> [帧间隔P95]"，游戏不在前台时 "-- 0"。只看非空会把半截写入、
+    # 上一轮的旧格式（如只剩一个数）都当成有效读数。第三列可缺省（老采集脚本），
+    # 出现时必须是数字或 "-"（窗口还没算出来）。
     $readOk = $false
-    if ($Reading -match '^(--|\d{1,3})\s+\d{1,3}\s*$') {
+    if ($Reading -match '^(--|\d{1,3})\s+\d{1,3}(?:\s+(?:\d+(?:\.\d+)?|-))?\s*$') {
         if ($Matches[1] -eq '--') { $readOk = $true }
         else { $readOk = ([int]$Matches[1] -le 180) }
     }
 
-    # AgeSec < 0 表示探针没取到时间：不因此判失败，交给上面的进程/窗口/格式三项
-    $freshOk = $true
-    if ($AgeSec -ge 0) { $freshOk = ($AgeSec -le $MaxAgeSec) }
+    # AgeSec < 0 表示探针没取到时间：这是 Unknown，不是"新鲜"。旧实现默认 true，
+    # 时间探测失败时自检照样打印"完成"，而部署文档要求"确认 6 秒内有新读数"。
+    $freshKnown = ($AgeSec -ge 0)
+    $freshOk = $freshKnown -and ($AgeSec -le $MaxAgeSec)
 
     return [pscustomobject]@{
-        ProcOk  = $procOk
-        WinOk   = $winOk
-        GuardOk = $guardOk
-        ReadOk  = $readOk
-        FreshOk = $freshOk
-        AgeSec  = $AgeSec
-        Passed  = ($procOk -and $winOk -and $guardOk -and $readOk -and $freshOk)
+        ProcOk     = $procOk
+        WinOk      = $winOk
+        GuardOk    = $guardOk
+        ReadOk     = $readOk
+        FreshOk    = $freshOk
+        FreshKnown = $freshKnown
+        AgeSec     = $AgeSec
+        Passed     = ($procOk -and $winOk -and $guardOk -and $readOk -and $freshOk)
     }
+}
+
+function ConvertFrom-DaemonProbe {
+    <#
+    .SYNOPSIS 把设备端 "nD nG" 探测结果归一成"确认 / 未知"，避免把查询失败当成进程不存在。
+    .DESCRIPTION
+        看门狗每轮只发一条 adb shell，拿回 "<fpsd 数> <guard 数>"。三种情况必须分开：
+          - Known=$true：拿到了计数，0 才是"确实没有"，可以拉起；
+          - Known=$false：adb 失败 / 结果为空 / 解析不了，是 Unknown，只能等下一轮。
+        旧实现把 $null 和 0 混在一起，设备一忙就不断拉起新的采集进程和 guard。
+    .PARAMETER Text
+        探测输出；$null 表示 adb 命令失败。
+    #>
+    [CmdletBinding()]
+    param(
+        # 不声明成 [string]：$null 会被静默转成空串，就分不出"adb 命令失败"和"命令成功但没输出"
+        [AllowNull()][AllowEmptyString()]$Text
+    )
+
+    if ($null -eq $Text) {
+        return [pscustomobject]@{ Known = $false; Fpsd = $null; Guard = $null; Reason = 'adb 查询失败' }
+    }
+    if ($Text -match '^\s*(\d+)\s+(\d+)\s*$') {
+        return [pscustomobject]@{
+            Known  = $true
+            Fpsd   = [int]$Matches[1]
+            Guard  = [int]$Matches[2]
+            Reason = ''
+        }
+    }
+    $reason = if ([string]::IsNullOrWhiteSpace($Text)) { '查询结果为空' } else { "无法解析：$Text" }
+    return [pscustomobject]@{ Known = $false; Fpsd = $null; Guard = $null; Reason = $reason }
 }
 
 # ---------------- Android SDK / JDK 定位（构建脚本用） ----------------

@@ -22,13 +22,16 @@ import android.widget.TextView;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.io.OutputStreamWriter;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Locale;
 
 /**
  * 极简帧率浮层：屏幕上只有一个很小的数字，不拦截触摸、不抢焦点、不遮挡视野。
- * 数据来自 shell 侧 fpsd.sh 写入的 fps.txt，内容 "<fps> <hz>"，游戏不在前台时为 "-- 0"。
+ * 数据来自 shell 侧 fpsd.sh 写入的 fps.txt，内容 "<fps> <hz> [帧间隔P95]"，游戏不在前台时为 "-- 0"。
  *
  * 日志：adb logcat -s FpsOverlay 可以看到授权失败、位置切换、生命周期等关键状态。
  */
@@ -45,17 +48,35 @@ public class OverlayService extends Service {
     /** 没拿到悬浮窗权限时 addView 必然失败，按这个间隔重试，授权后自动出现 */
     private static final long ADD_RETRY_MS = 3000;
     private static final int ADD_RETRY_MAX = 40;
+    /**
+     * 服务健康状态文件（与 pos.txt 同目录）：看护脚本靠它区分"App 进程在"和"Service 真的在跑"。
+     * 只按 pidof 判活的话，addView 重试到上限后 stopSelf() 的服务会被当成"已恢复"。
+     */
+    private static final String STATE_NAME = "overlay.state";
+    /** 状态心跳间隔。guard 侧失联阈值是 30 秒，2 秒一跳足够密，也不会给 FUSE 添负担 */
+    private static final long STATE_EVERY_MS = 2000;
 
     private WindowManager wm;
     private View root;
     private WindowManager.LayoutParams lp;
     private TextView tvFps;
+    /** 帧间隔 P95（ms）：只在采集侧算出有效窗口时显示，算不出来就整行隐藏 */
+    private TextView tvFt;
     private final Handler h = new Handler();
-    private String curPos = "";
-    private boolean attached = false;
-    private int addRetry = 0;
+    /** 读线程要把它写进 overlay.state，故跨线程可见 */
+    private volatile String curPos = "";
+    private volatile boolean attached = false;
+    private volatile int addRetry = 0;
     /** pos.txt 写了 off（或读到 off）后置位，tick 不再排队（读线程也据此退出，故 volatile） */
     private volatile boolean stopping = false;
+    /**
+     * 用户显式关了浮层。只有这种情况才在状态文件里写 stopping=1；服务被系统回收或
+     * addView 重试到上限自停时必须留 stopping=0，否则看护脚本会以为"用户关了"而不恢复。
+     */
+    private volatile boolean userStopped = false;
+    /** 上一次写状态文件的时刻，只在读线程里读写 */
+    private long lastStateAt = 0;
+
     /** 上一次是否显示数字，只在翻转时打日志，避免刷屏 */
     private Boolean shown = null;
     /** 上一次读的读数文件，切换时打一条日志 */
@@ -86,17 +107,19 @@ public class OverlayService extends Service {
         final long at;          // 产出这份样本的时刻
         final String pos;       // pos.txt 的内容，null 表示读不到
         final int fps;          // >= 0 有效；-1 表示该隐藏
+        final String ft;        // 帧间隔 P95（"16.0" 这种），null 表示这一拍没有有效窗口
         final String path;      // 读数来源文件
         final long age;         // 采样时该文件已多久没更新
         final String why;       // 隐藏原因
 
-        Sample(long at, String pos, int fps, String path, long age, String why) {
-            this.at = at; this.pos = pos; this.fps = fps; this.path = path; this.age = age; this.why = why;
+        Sample(long at, String pos, int fps, String ft, String path, long age, String why) {
+            this.at = at; this.pos = pos; this.fps = fps; this.ft = ft;
+            this.path = path; this.age = age; this.why = why;
         }
 
         boolean sameAs(Sample o) {
             if (o == null) return false;
-            return fps == o.fps && eq(pos, o.pos) && eq(path, o.path) && eq(why, o.why);
+            return fps == o.fps && eq(pos, o.pos) && eq(path, o.path) && eq(why, o.why) && eq(ft, o.ft);
         }
 
         private static boolean eq(String a, String b) { return a == null ? b == null : a.equals(b); }
@@ -175,6 +198,7 @@ public class OverlayService extends Service {
 
     /** 关浮层：撤视图、停服务；pos.txt 由调用方写好，看护脚本据此不再拉起 */
     private void shutdown() {
+        userStopped = true;
         stopping = true;
         h.removeCallbacksAndMessages(null);
         try {
@@ -216,18 +240,26 @@ public class OverlayService extends Service {
             @Override
             public void run() {
                 while (!stopping) {
+                    long t = System.currentTimeMillis();
+                    if (t - lastStateAt >= STATE_EVERY_MS) {
+                        lastStateAt = t;
+                        writeState(t);
+                    }
                     try {
                         sample = makeSample();
-                    } catch (Throwable t) {
-                        Log.w(TAG, "读线程异常", t);
+                    } catch (Throwable t2) {
+                        Log.w(TAG, "读线程异常", t2);
                     }
-                    if (stopping) return;
+                    if (stopping) break;
                     try {
                         Thread.sleep(READ_INTERVAL_MS);
                     } catch (InterruptedException e) {
-                        return;
+                        break;
                     }
                 }
+                // 退出前落一份最终状态：命令关闭时是 stopping=1（看护脚本据此不再拉起），
+                // 服务被回收时留的是最后一次正常心跳，超时后由看护脚本判"失联"并恢复。
+                writeState(System.currentTimeMillis());
             }
         }, "fps-reader");
         reader.setDaemon(true);
@@ -270,6 +302,15 @@ public class OverlayService extends Service {
         tvFps.setShadowLayer(dp(2), 0, 0, Color.BLACK);
         tvFps.setGravity(Gravity.CENTER);
         box.addView(tvFps);
+
+        tvFt = new TextView(this);
+        tvFt.setTextSize(9);
+        tvFt.setTextColor(Color.parseColor("#C8C8C8"));
+        tvFt.setIncludeFontPadding(false);
+        tvFt.setShadowLayer(dp(2), 0, 0, Color.BLACK);
+        tvFt.setGravity(Gravity.CENTER);
+        tvFt.setVisibility(View.GONE);
+        box.addView(tvFt);
 
         lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -344,13 +385,57 @@ public class OverlayService extends Service {
     /** 读数/位置文件所在目录；算一次就存着——读线程每 500ms 要用好几回，别每次都走 binder */
     private volatile File filesDir;
 
+    /**
+     * 共享文件目录：external files；个别 ROM 上 getExternalFilesDir 返回 null，
+     * 退回同路径的绝对路径。MainActivity 写 pos.txt 也走这里——两边目录不一致时，
+     * 用户点了位置/关闭、服务却读到另一份旧文件。
+     */
+    static File dataDir(android.content.Context c) {
+        File d = c.getExternalFilesDir(null);
+        if (d == null) d = new File("/sdcard/Android/data/com.doubao.fpsoverlay/files");
+        return d;
+    }
+
     private File dir() {
         File d = filesDir;
         if (d != null) return d;
-        d = getExternalFilesDir(null);
-        if (d == null) d = new File("/sdcard/Android/data/com.doubao.fpsoverlay/files");
+        d = dataDir(this);
         filesDir = d;
         return d;
+    }
+
+    /**
+     * 写服务健康状态（读线程里跑，不占主线程）：一行 key=value。
+     * 看护脚本据此判断 Service 是否真的在跑，而不是拿 pidof 当替代品——
+     * addView 重试到上限后服务会 stopSelf()，进程却还留着。
+     */
+    private void writeState(long now) {
+        File d = dir();
+        File tmp = new File(d, STATE_NAME + ".tmp");
+        File dst = new File(d, STATE_NAME);
+        OutputStreamWriter w = null;
+        try {
+            w = new OutputStreamWriter(new FileOutputStream(tmp), "UTF-8");
+            w.write("beat=" + (now / 1000)
+                    + " attached=" + (attached ? 1 : 0)
+                    + " retry=" + addRetry
+                    + " stopping=" + (userStopped ? 1 : 0)
+                    + " pos=" + curPos + "\n");
+            w.close();
+            w = null;
+            // 临时文件 + rename：guard 不会读到写了一半的状态
+            if (!tmp.renameTo(dst)) {
+                dst.delete();
+                if (!tmp.renameTo(dst)) {
+                    tmp.delete();
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "写 " + STATE_NAME + " 失败", t);
+            tmp.delete();
+        } finally {
+            try { if (w != null) w.close(); } catch (Throwable ignored) { }
+        }
     }
 
     /** 读文件首行；读不到返回 null。 */
@@ -397,7 +482,7 @@ public class OverlayService extends Service {
 
         long newestAge = now - cands[0].lastModified();
         if (newestAge > STALE_MS) {
-            return new Sample(now, pos, -1, null, newestAge,
+            return new Sample(now, pos, -1, null, null, newestAge,
                     "读数过期（最新 " + cands[0].getPath() + " 已 " + newestAge + "ms 未更新）");
         }
 
@@ -409,13 +494,31 @@ public class OverlayService extends Service {
             String[] p = line.trim().split("\\s+");
             // "--" 表示游戏不在前台：这份是新鲜的，按它隐藏，不要拿另一份的旧数字顶上
             if (p.length >= 1 && "--".equals(p[0])) {
-                return new Sample(now, pos, -1, f.getPath(), age, "读数为 --（" + f.getPath() + "）");
+                return new Sample(now, pos, -1, null, f.getPath(), age, "读数为 --（" + f.getPath() + "）");
             }
             int fps;
             try { fps = (int) Float.parseFloat(p[0]); } catch (Throwable t) { continue; }
-            return new Sample(now, pos, fps, f.getPath(), age, null);
+            return new Sample(now, pos, fps, frameTime(p), f.getPath(), age, null);
         }
-        return new Sample(now, pos, -1, null, 0, "两份读数都不可用");
+        return new Sample(now, pos, -1, null, null, 0, "两份读数都不可用");
+    }
+
+    /**
+     * 读数第三列是帧间隔 P95（ms），由 frame_pct.awk 用 10 秒窗口差分算出；
+     * 窗口不足、换层、计数器重置时是 "-"，此时不显示帧时间行——用 1000/fps 冒充真实帧时间
+     * 会把"平均帧率"当成"帧间隔分布"，卡顿被抹平。
+     */
+    private static String frameTime(String[] p) {
+        if (p.length < 3) return null;
+        String s = p[2];
+        if (s == null || s.length() == 0 || "-".equals(s)) return null;
+        try {
+            float v = Float.parseFloat(s);
+            if (v <= 0 || v > 1000) return null;
+            return String.format(Locale.US, "%.1f", v);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     /** 主线程里跑：把一份样本落到 UI 上；内容没变就什么都不做 */
@@ -427,11 +530,11 @@ public class OverlayService extends Service {
         applied = s;
         // 先处理 pos：读到 off 会 shutdown，后面就不用刷了
         if (s.pos != null && usePos(s.pos)) return;
-        if (s.fps >= 0) showReading(s.path, s.fps, s.age);
+        if (s.fps >= 0) showReading(s.path, s.fps, s.ft, s.age);
         else showIdle(s.why);
     }
 
-    private void showReading(String path, int fps, long age) {
+    private void showReading(String path, int fps, String ft, long age) {
         if (!path.equals(lastPath)) {
             Log.i(TAG, "读数来源切到 " + path + "（" + age + "ms 前更新）");
             lastPath = path;
@@ -441,6 +544,14 @@ public class OverlayService extends Service {
         root.setVisibility(View.VISIBLE);
         tvFps.setText(String.valueOf(fps));
         tvFps.setTextColor(Color.parseColor(fps >= 110 ? "#8CFFA8" : (fps >= 80 ? "#FFD166" : "#FF8A80")));
+        // 帧时间只在窗口算得出来时显示：P95 是"这段时间 95% 的帧间隔不超过多少 ms"，
+        // 比 1000/fps 更能看出卡顿；没有有效窗口就整行收起，不留半截数字
+        if (ft != null) {
+            tvFt.setText(ft + "ms");
+            tvFt.setVisibility(View.VISIBLE);
+        } else {
+            tvFt.setVisibility(View.GONE);
+        }
     }
 
     private void showIdle(String why) {

@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -15,16 +16,18 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.OutputStreamWriter;
 
 /**
  * 位置选择器：两列按钮，选完即关，位置写入 files/pos.txt 由 OverlayService 读取。
  * 带 silent extra 启动时只拉起服务、不显示界面（供守护脚本调用）。
  */
 public class MainActivity extends Activity {
+
+    private static final String TAG = "FpsOverlay";
 
     private int dp(float v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
@@ -128,26 +131,61 @@ public class MainActivity extends Activity {
         t.setLayoutParams(p);
         t.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                writePos(pos);
+                boolean saved = writePos(pos);
                 // 直接把命令送给服务：不再指望它去轮询 pos.txt
                 startForegroundService(new Intent(MainActivity.this, OverlayService.class).putExtra("pos", pos));
+                // 落盘失败不能静默：关闭命令会立刻生效，但磁盘上还是旧位置，看护脚本按旧位置
+                // 可能把浮层重新拉起来。至少要让用户知道"这次选择重启后不保留"。
+                if (!saved) {
+                    Toast.makeText(MainActivity.this,
+                            "位置没能保存（重启后可能失效），浮层本轮仍会按这次选择切换",
+                            Toast.LENGTH_LONG).show();
+                }
                 finish();
             }
         });
         return t;
     }
 
-    private void writePos(String pos) {
-        File d = getExternalFilesDir(null);
-        if (d == null) return;
+    /**
+     * 写 pos.txt，返回是否真的落盘成功。
+     * 旧实现拿 getExternalFilesDir() 当唯一目录、异常全部吞掉：目录返回 null 就直接 return，
+     * 写失败也不告诉任何人——服务按命令关掉了，磁盘上却还是旧位置。
+     * 这里与 OverlayService 共用同一个目录解析，并先写临时文件再改名，
+     * 避免"写了一半被杀掉"留下半个位置值。
+     */
+    private boolean writePos(String pos) {
+        File d = OverlayService.dataDir(this);
+        File dst = new File(d, "pos.txt");
+        File tmp = new File(d, "pos.txt.tmp");
         FileOutputStream fo = null;
         try {
-            fo = new FileOutputStream(new File(d, "pos.txt"));
-            OutputStreamWriter ow = new OutputStreamWriter(fo, "UTF-8");
-            ow.write(pos);
-            ow.close();
-        } catch (Throwable ignored) {
-            try { if (fo != null) fo.close(); } catch (Throwable ignored2) { }
+            if (!d.exists() && !d.mkdirs()) {
+                Log.w(TAG, "pos.txt 目录不可用：" + d);
+                return false;
+            }
+            fo = new FileOutputStream(tmp);
+            fo.write(pos.getBytes("UTF-8"));
+            fo.flush();
+            fo.getFD().sync();
+            fo.close();
+            fo = null;
+            if (!tmp.renameTo(dst)) {
+                // 个别 FUSE 实现不支持 rename 覆盖已存在文件，先删再改名；仍失败就报错
+                dst.delete();
+                if (!tmp.renameTo(dst)) {
+                    Log.w(TAG, "pos.txt 改名失败：" + tmp + " -> " + dst);
+                    tmp.delete();
+                    return false;
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "写 pos.txt 失败", t);
+            tmp.delete();
+            return false;
+        } finally {
+            try { if (fo != null) fo.close(); } catch (Throwable ignored) { }
         }
     }
 

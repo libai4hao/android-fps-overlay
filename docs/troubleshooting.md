@@ -54,6 +54,26 @@ adb shell "date -r /data/local/tmp/fpsd.beat +%s; date +%s"    # 心跳不走了
 - **心跳也停了**：采集循环卡死（`dumpsys` 长时间不返回等）。`fpsd_guard.sh` 会在 120 秒后重启它；也可以手动 `pkill -f '^sh /data/local/tmp/fpsd\.sh$'`，guard 立刻拉起。
 - **心跳正常、CSV 有新行，浮层仍不更新**：`adb shell "ls -l /data/local/tmp/fps.txt /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"` 看哪份在更新。App 按 mtime 读较新的那份，写入失败的那份会停在旧内容上。
 
+## 帧率有数字、下面那行帧时间不显示
+
+帧时间来自 10 秒窗口的帧间隔 P95，窗口有效才出数：
+
+- 刚启动 / 刚换过图层 / 计数器被 `-clear` 重置后，窗口不足 3 拍，或首末两拍不是同一条累计曲线（任何一个桶出现负增量，包括"首拍有、末拍整桶消失"）→ `frame_pct.awk` 输出 `- -`，浮层把这一行收起，FPS 照常显示
+- 一直不出现：`adb shell "tail -3 /data/local/tmp/fpsd-hist.txt"` 看窗口在不在；CSV 的 `interval_p95` 列同样是 `-` 就说明是窗口问题，不是显示问题
+
+## 进程在，浮层却一直不出现（Service 自己停了）
+
+`pidof` 有值不代表服务在跑：`addView` 重试到上限（约两分钟，通常是还没给悬浮窗权限）后 `OverlayService` 会 `stopSelf()`。看状态文件：
+
+```powershell
+adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/overlay.state
+# beat=1766000000 attached=0 retry=40 stopping=0 pos=top_left
+```
+
+- `beat` 是服务心跳（epoch 秒），超过 30 秒没更新就是服务没在跑；`attached=0` 且 `retry` 接近 40 说明窗口一直加不上 → 去开悬浮窗权限
+- `stopping=1` 是用户点过「关闭浮层」，guard 不会拉起；把 `pos.txt` 改回位置即可
+- guard 的恢复动作有退避：权限被拒（`appops get com.doubao.fpsoverlay SYSTEM_ALERT_WINDOW` 为 `deny`）或游戏不在前台时不拉起，两次尝试至少隔 120 秒
+
 ## 数字一直是 0 / 12
 
 - **一直是 0**：连续零帧现在会记为 `stall`，所以 CSV 里出现 stall 是正常记录；但如果整局都是 stall，通常是 `totalFrames` 冻结（部分 ROM 的 timestats 计数会停），脚本在连续 3 秒零帧时会 `-clear` 重建基线（不再周期性清理，避免丢样本）。仍不行就手动执行一次看差值：
@@ -78,7 +98,7 @@ pwsh -NoProfile -Command "Get-Content fps-YYYYMMDD.csv | Select-Object -Skip 1 |
 ```
 
 - **约每 18 秒缺一条、整局平均 1.06 秒一行**：旧版按"每轮补差额"排节拍（`sleep 1000-本轮耗时`），单轮的 fork/sleep 开销会累加进周期。已改为绝对锚点推进，正常情况下应当逐秒连续。
-- **出现重复时间戳（同一秒两行，一行 `clamp` 一行 `ok`）**：设备上同时跑了两个 `fpsd.sh`。两个进程各 dump 一次、各写一行。查 `pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | wc -l`，大于 1 就是这个问题；`fpsd_guard.sh` 和 `tools\keepalive.ps1` 现在都会只保留最新的那个。
+- **出现重复时间戳（同一秒两行，一行 `clamp` 一行 `ok`）**：设备上同时跑了两个 `fpsd.sh`。两个进程各 dump 一次、各写一行。查 `pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | wc -l`，大于 1 就是这个问题；`fpsd_guard.sh` 和 `tools\keepalive.ps1` 现在会按 `/proc/<pid>/stat` 的启动时间保留最新实例（优先保留 `fpsd.pid` 里那个），不再按 pid 大小挑。
 - **中间整整断掉几分钟**：采集进程被 ROM 清了，见下一节。
 
 ## 对局中偶发掉到 30 帧、刷新率同时切到 60Hz

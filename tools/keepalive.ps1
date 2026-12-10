@@ -11,6 +11,10 @@
       - adb 掉线时自动 reconnect，避免整轮检查白跑
     手机重启后也可以用它代替手动重跑 start-mobile（脚本已推送过的话）。
 
+    探测结果分三种：Running（确认在跑）、Missing（确认没有）、Unknown（adb 失败/结果无法解析）。
+    只有 Missing 才自动拉起：把"查不到"当成"不存在"会在设备忙、adb 抖动时不断堆出新的
+    guard 和采集进程，而进程数观察本身又会因为抖动继续误判。
+
 .PARAMETER Serial
     指定设备序列号。多设备在线时必填。
 
@@ -43,6 +47,21 @@ param(
 $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'lib\Common.ps1')
 
+# 单实例锁：两个看门狗各看各的，会同时发现"少一个采集进程"、同时拉起一份；
+# 设备端去重又要花几十秒收拾，期间 CSV 会出现重复时间戳。拿不到锁就退出，不抢。
+$lockPath = Join-Path ([System.IO.Path]::GetTempPath()) 'fps-overlay-keepalive.lock'
+$script:lock = $null
+try {
+    $script:lock = [System.IO.File]::Open(
+        $lockPath,
+        [System.IO.FileMode]::OpenOrCreate,
+        [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None)
+} catch {
+    Write-Host "已有一个看门狗在运行（$lockPath 被占用），本实例退出。" -ForegroundColor Yellow
+    exit 1
+}
+
 $adb = Resolve-AdbPath -Given $Adb
 # 锚定匹配：只认 "sh /data/local/tmp/fpsd.sh" 这一条命令行。
 # 宽匹配会命中任何命令行里带这个路径的进程——包括本脚本自己发出的
@@ -68,7 +87,10 @@ echo "$n $g"
 '@
 $startDaemon = 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & echo ok'
 $startGuard  = 'setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo ok'
-# 两个采集进程会同时写 CSV，产生重复行：只保留最新的那个（pgrep 按 pid 升序，旧的在前面）。
+# 两个采集进程会同时写 CSV，产生重复行：只保留一个。
+# 选谁：优先 /data/local/tmp/fpsd.pid 里那个自己写的单实例指针（命令行对得上、心跳 10 秒内），
+# 否则取 /proc/PID/stat 第 22 列（starttime）排最后的一个——不是 pid 最大的：
+# pid 会复用，`sort -u` 下 "10000 9999" 的最后一行还是 9999，正好杀错新进程。
 # `pgrep -f` 还会命中采集进程自己的管道子 shell（argv 与父进程完全相同，fpsd 每拍都有一两个），
 # 按 ppid 排掉：父进程也在候选里就是子 shell，不是第二个采集进程。不排的话这里"保留最新的"
 # 保留的正是刚 fork 出来的子 shell，会把真进程杀掉。
@@ -82,16 +104,30 @@ d() {
   for p in $all; do
     pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
     case " $allsp " in *" $pp "*) continue ;; esac
-    echo "$p"
-  done
+    st=$(awk '{print $22}' "/proc/$p/stat" 2>/dev/null)
+    case "$st" in ''|*[!0-9]*) st=0 ;; esac
+    printf '%s %s\n' "$st" "$p"
+  done | sort -n -k1,1 -k2,2 | awk '{print $2}'
 }
-for p in $(d | awk 'NR>1{print p} {p=$1}'); do
+keep=''
+cand=$(cat /data/local/tmp/fpsd.pid 2>/dev/null)
+if [ -n "$cand" ] && kill -0 "$cand" 2>/dev/null; then
+  cb=$(tr '\0' ' ' < "/proc/$cand/cmdline" 2>/dev/null)
+  beat=$(date -r /data/local/tmp/fpsd.beat +%s 2>/dev/null)
+  case "$cb" in
+    "sh /data/local/tmp/fpsd.sh "*)
+      if [ -n "$beat" ] && [ $(( $(date +%s) - beat )) -le 10 ]; then keep=$cand; fi
+      ;;
+  esac
+fi
+[ -n "$keep" ] || keep=$(d | tail -n 1)
+for p in $(d); do
+  [ "$p" = "$keep" ] && continue
   kill -CONT "$p" 2>/dev/null; kill "$p" 2>/dev/null
 done
 sleep 1
-new=$(d | tail -n 1)
 for p in $(d); do
-  [ "$p" = "$new" ] && continue
+  [ "$p" = "$keep" ] && continue
   kill -CONT "$p" 2>/dev/null; kill -9 "$p" 2>/dev/null
 done
 d | wc -l
@@ -119,45 +155,52 @@ function Invoke-Dev([string]$cmd) {
 
 Write-Host "看门狗启动：间隔 ${IntervalSec}s，Ctrl+C 结束" -ForegroundColor Cyan
 
-while ($true) {
-    $stamp = Get-Date -Format 'HH:mm:ss'
-    try {
-        $dev = Get-Dev -Want $Serial
-        if (-not $dev) {
-            Write-Host "[$stamp] 设备不在线，等待重连…" -ForegroundColor Yellow
-        } else {
-            $script:dev = $dev
-            # 一条 shell 取两个计数；拿不到（adb 超时/设备忙）时两个都当"未知"，按缺失处理
-            $probe = Invoke-Dev $probeAll
-            $nD = $null
-            $nG = $null
-            if ($probe) {
-                $parts = @($probe -split '\s+' | Where-Object { $_ -ne '' })
-                if ($parts.Count -ge 2) {
-                    $nD = $parts[0]
-                    $nG = $parts[1]
+try {
+    while ($true) {
+        $stamp = Get-Date -Format 'HH:mm:ss'
+        try {
+            $dev = Get-Dev -Want $Serial
+            if (-not $dev) {
+                Write-Host "[$stamp] 设备不在线，等待重连…" -ForegroundColor Yellow
+            } else {
+                $script:dev = $dev
+                # 一条 shell 取两个计数；拿不到（adb 超时/设备忙）时两个都是 Unknown，本轮不拉起
+                $probeState = ConvertFrom-DaemonProbe -Text (Invoke-Dev $probeAll)
+
+                if (-not $probeState.Known) {
+                    # 无法确认 ≠ 进程不存在：这里盲目拉起只会堆进程，等下一轮重新探测
+                    Write-Host "[$stamp] 状态未知（$($probeState.Reason)），本轮不自动拉起" -ForegroundColor Yellow
+                } else {
+                    $nD = $probeState.Fpsd
+                    $nG = $probeState.Guard
+                    $restarted = @()
+                    if ($nD -lt 1) {
+                        if ((Invoke-Dev $startDaemon) -ne $null) { $restarted += 'fpsd' }
+                    } elseif ($nD -gt 1) {
+                        $left = Invoke-Dev $dedupeDaemon
+                        if ($null -eq $left) {
+                            Write-Host "[$stamp] 去重命令执行失败（fpsd=$nD），下一轮再试" -ForegroundColor Yellow
+                        } else {
+                            $restarted += "去重(fpsd=$nD → $left)"
+                        }
+                    }
+                    if ($nG -lt 1) {
+                        if ((Invoke-Dev $startGuard) -ne $null) { $restarted += 'guard' }
+                    }
+                    if ($restarted.Count -gt 0) {
+                        Write-Host "[$stamp] 已重启：$($restarted -join ' / ')" -ForegroundColor Green
+                    } else {
+                        Write-Host "[$stamp] 进程都在（fpsd=$nD guard=$nG）"
+                    }
                 }
             }
-            $restarted = @()
-            if ($nD -eq $null -or [int]$nD -lt 1) {
-                if ((Invoke-Dev $startDaemon) -ne $null) { $restarted += 'fpsd' }
-            } elseif ([int]$nD -gt 1) {
-                $left = Invoke-Dev $dedupeDaemon
-                $restarted += "去重(fpsd=$nD → ${left})"
-            }
-            if ($nG -eq $null -or [int]$nG -lt 1) {
-                if ((Invoke-Dev $startGuard) -ne $null) { $restarted += 'guard' }
-            }
-            if ($restarted.Count -gt 0) {
-                Write-Host "[$stamp] 已重启：$($restarted -join ' / ')" -ForegroundColor Green
-            } else {
-                Write-Host "[$stamp] 进程都在（fpsd=$nD guard=$nG）"
-            }
+        } catch {
+            Write-Host "[$stamp] 异常：$($_.Exception.Message)" -ForegroundColor Yellow
         }
-    } catch {
-        Write-Host "[$stamp] 异常：$($_.Exception.Message)" -ForegroundColor Yellow
-    }
 
-    if ($Once) { break }
-    Start-Sleep -Seconds $IntervalSec
+        if ($Once) { break }
+        Start-Sleep -Seconds $IntervalSec
+    }
+} finally {
+    if ($script:lock) { $script:lock.Dispose() }
 }

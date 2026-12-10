@@ -127,28 +127,23 @@ $guardN = Invoke-Shell 'pgrep -f ''^sh /data/local/tmp/fpsd_guard\.sh$'' | wc -l
 $winN   = Invoke-Shell "dumpsys window windows | grep -c '$appPkg}'"
 
 # 新鲜度必须在设备侧算：电脑与手机的时钟可能差几分钟，用电脑时间减手机 mtime 会得出负值。
-# 两份读数各取 mtime，用较新的那份——App 也是按 mtime 择优。
-$probe = 'echo NOW=$(date +%s); echo ALT=$(date -r ' + $fpsTxtAlt + ' +%s 2>/dev/null); ' +
-         'echo EXT=$(date -r ' + $fpsTxt + ' +%s 2>/dev/null)'
+# 内容与 mtime 必须来自同一个文件：旧实现用两份里较新的 mtime、却允许内容退回另一份，
+# 于是可能"拿旧文件的有效 FPS + 新文件的 mtime"证明数据新鲜。App 是按 mtime 择优读一份，
+# 自检也照同一条规则来：先挑文件，再从这份文件同时取 mtime 和首行。
+$probe = 'n=$(date +%s); a=$(date -r ' + $fpsTxtAlt + ' +%s 2>/dev/null); ' +
+         'b=$(date -r ' + $fpsTxt + ' +%s 2>/dev/null); ' +
+         'if [ -n "$b" ] && { [ -z "$a" ] || [ "$b" -ge "$a" ]; }; then f=' + $fpsTxt + '; else f=' + $fpsTxtAlt + '; fi; ' +
+         'echo "FILE=$f"; echo "NOW=$n"; echo "MT=$(date -r $f +%s 2>/dev/null)"; echo "VAL=$(head -n 1 $f 2>/dev/null)"'
 $probeOut = Invoke-Shell $probe
-$devNow = 0; $altMt = 0; $extMt = 0
+$devNow = 0; $newestMt = 0; $val = ''; $valFile = ''
 foreach ($line in ($probeOut -split "`r?`n")) {
     if ($line -match '^NOW=(\d+)$') { $devNow = [int]$Matches[1] }
-    elseif ($line -match '^ALT=(\d+)$') { $altMt = [int]$Matches[1] }
-    elseif ($line -match '^EXT=(\d+)$') { $extMt = [int]$Matches[1] }
+    elseif ($line -match '^MT=(\d+)$') { $newestMt = [int]$Matches[1] }
+    elseif ($line -match '^FILE=(.+)$') { $valFile = $Matches[1].Trim() }
+    elseif ($line -match '^VAL=(.*)$') { $val = $Matches[1].Trim() }
 }
-$newestMt = [Math]::Max($altMt, $extMt)
 $ageSec = -1
 if ($devNow -gt 0 -and $newestMt -gt 0) { $ageSec = $devNow - $newestMt }
-
-# 读数取"更新那份"的内容；两份都读一下，避免只读旧的那份得出过期内容
-$valAlt = Invoke-Shell "cat $fpsTxtAlt 2>/dev/null"
-$valExt = Invoke-Shell "cat $fpsTxt 2>/dev/null"
-if ($altMt -ge $extMt) {
-    $val = if ($valAlt) { $valAlt } else { $valExt }
-} else {
-    $val = if ($valExt) { $valExt } else { $valAlt }
-}
 
 $state = Get-SmokeCheckState -ProcLine $procN -WinLine $winN -GuardLine $guardN `
                              -Reading $val -AgeSec $ageSec
@@ -165,8 +160,9 @@ else {
     Write-Host '   设置 -> 应用 -> 特殊应用权限 -> 悬浮窗 -> 帧率浮层 -> 打开（用 adb 授权会被系统拒绝，必须手动点）'
 }
 
-$ageText = if ($ageSec -ge 0) { "$ageSec 秒前更新" } else { '取不到更新时间' }
-Write-Host "   当前读数：$val（$ageText）"
+$ageText = if ($ageSec -ge 0) { "$ageSec 秒前更新" } else { '取不到更新时间（Unknown）' }
+$srcText = if ($valFile) { $valFile } else { '未知' }
+Write-Host "   当前读数：$val（$ageText，来自 $srcText）"
 
 if ($state.Passed) {
     Write-Host ''
@@ -174,9 +170,11 @@ if ($state.Passed) {
 } else {
     Write-Host ''
     if (-not $state.ReadOk) {
-        Write-Host '   读数不是合法格式（应为 "<fps> <hz>" 或 "-- 0"）' -ForegroundColor Yellow
+        Write-Host '   读数不是合法格式（应为 "<fps> <hz> [帧间隔P95]" 或 "-- 0"）' -ForegroundColor Yellow
     }
-    if (-not $state.FreshOk) {
+    if (-not $state.FreshKnown) {
+        Write-Host '   新鲜度无法确认：两份读数里取不到 mtime，不能据此判定自检通过' -ForegroundColor Yellow
+    } elseif (-not $state.FreshOk) {
         Write-Host "   读数已 $ageSec 秒没更新（阈值 6 秒）：采集进程在，但没在写新数据" -ForegroundColor Yellow
     }
     Write-Host '自检未全部通过，退出码 1（CI/脚本可据此判断失败）。' -ForegroundColor Yellow

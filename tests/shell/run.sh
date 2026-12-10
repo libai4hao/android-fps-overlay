@@ -169,6 +169,16 @@ eq '窗口内帧数太少输出 - -' '- -' \
 eq '缺失直方图（-）输出 - -' '- -' \
    "$(win '4100 - -' '4100 - -' '4100 - -')"
 
+# 直方图是稀疏编码：-clear 之后首拍有的桶可能一个都不剩，末拍里根本不出现这个键。
+# 只遍历末拍的键就会把"旧桶整桶消失"当成没发生，把新桶的累计值当成整段增量——
+# 首拍 16ms/33ms 各上百帧、末拍只剩 50ms 桶时，旧实现会给出 50，实际这段窗口无效。
+eq '计数器重置后旧桶整体消失：窗口无效（不是拿新桶算 P95）' '- -' \
+   "$(win '4100 16:100,33:50 10:100' '4100 50:100 10:100' '4100 50:120 10:110')"
+
+# 反向：窗口里冒出新桶、旧桶还在且只增不减，这是正常的累计曲线，照常出数
+eq '窗口内新增分桶不影响差分' '33 10' \
+   "$(win '4100 16:800 10:400' '4100 16:1700,33:100 10:900' '4100 16:1700,33:100 10:900')"
+
 # ---------- 端到端：三拍快照 -> 选图层 -> 帧差 -> 一次读数 ----------
 
 # 第一拍（无基线）：4001=50000、4002=60，只能拿累计帧数建基线，不出读数
@@ -562,9 +572,11 @@ guard_cleanup
 # 真机 2026-12-10：TERM 发出去没生效，guard 连记 7 拍"保留最新"却始终两个进程并存，
 # 半小时 CSV 写了 139 个重复时间戳。旧的 kill_dups 只发信号不回读，这里是回归用例：
 # 进程忽略 TERM 时必须能发现残留、记下状态、补 KILL，并真的只剩一个。
+# 两个进程都忽略 TERM：不依赖谁被选成保留实例——保留的那份也可能收不到 TERM，
+# 用例只验证"发现残留 → 补 KILL → 最后只剩一个，且留下的正是日志里说的保留实例"。
 guard_setup termfail
 sh -c 'trap "" TERM; sleep 30' & p1=$!
-sleep 30 & p2=$!
+sh -c 'trap "" TERM; sleep 30' & p2=$!
 echo "$p1
 $p2" > "$g/pids"
 touch "$g/dlt/fpsd.beat"
@@ -572,10 +584,12 @@ guard_run
 got=$(grep -c 'TERM 未生效' "$g_log")
 [ "$got" -ge 1 ] && got='>=1'
 eq 'TERM 不生效时记一条残留（带 pid/状态）' '>=1' "$got"
-if kill -0 "$p1" 2>/dev/null; then got='还在'; else got='已清掉'; fi
-eq '忽略 TERM 的旧进程最终被 KILL 清掉' '已清掉' "$got"
-if kill -0 "$p2" 2>/dev/null; then got='在'; else got='没了'; fi
-eq '补 KILL 时仍保留最新进程' '在' "$got"
+keep=$(sed -n 's/.*保留 \([0-9][0-9]*\)$/\1/p' "$g_log" | tail -n 1)
+alive=0
+for p in $p1 $p2; do kill -0 "$p" 2>/dev/null && alive=$((alive + 1)); done
+eq '补 KILL 之后只剩一个采集进程' '1' "$alive"
+if [ -n "$keep" ] && kill -0 "$keep" 2>/dev/null; then got='在'; else got='没了'; fi
+eq '补 KILL 时留的是日志里的保留实例' '在' "$got"
 kill -9 "$p1" "$p2" 2>/dev/null
 guard_cleanup
 
@@ -799,6 +813,194 @@ sz=$(wc -c < "$g_log")
 eq '轮转后新日志从头写' 'small' "$got"
 guard_cleanup
 
+
+
+# 双读数：guard 挑哪一份必须和 App 一致（按 mtime 从新到旧，第一份新鲜且非空的说了算）。
+# 旧版固定先看 external、再看 /data/local/tmp，见到第一份是 "--" 就直接判"游戏不在前台"。
+guard_setup readmtime
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$ap/status")
+mkdir -p "$g/cg/apps/uid_$uid/pid_$ap"
+echo 1 > "$g/cg/apps/uid_$uid/pid_$ap/cgroup.freeze"
+# /data/local/tmp 那份较旧、内容是 --；external 那份更新时间更新、内容是有效读数
+printf -- '-- 0\n' > "$g/dlt/fps.txt"
+touch -d '3 seconds ago' "$g/dlt/fps.txt"
+printf '47 120 12\n' > "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"
+touch "$g/dlt/fpsd.beat"
+( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
+[ "$got" -ge 1 ] && got='>=1'
+eq '双读数按 mtime 选新的一份：新的有效读数照样唤醒' '>=1' "$got"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 进程在 ≠ Service 在。addView 重试到上限后 OverlayService 会 stopSelf()，pidof 仍然非空；
+# 没有 overlay.state 时是"未知"（老版本 App 不写），不能当成"服务已死"去 flash 选择器。
+wstate() {
+    printf 'beat=%s attached=%s retry=%s stopping=%s pos=%s\n' "$1" "$2" "$3" "$4" "${5:-top_left}" \
+        > "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/overlay.state"
+}
+
+guard_setup statemissing
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+printf '47 120 12\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+guard_run
+got=$(grep -c '服务状态未知' "$g_log")
+[ "$got" -ge 1 ] && got='>=1'
+eq '没有状态文件时按未知处理并记一条' '>=1' "$got"
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
+eq '状态未知时不拉起服务（不闪选择器）' '0' "${got:-0}"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 状态文件在但心跳过期：服务确实没在跑（进程还活着）。先广播，广播没换来心跳才 am start。
+guard_setup statestale
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+printf '47 120 12\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+wstate $(( $(date +%s) - 120 )) 0 40 0
+guard_run
+got=$(grep -c '服务未运行' "$g_log")
+[ "$got" -ge 1 ] && got='>=1'
+eq 'Service 心跳过期时判为服务未运行' '>=1' "$got"
+got=$(grep -c 'WakeReceiver' "$g/am.log" 2>/dev/null | tr -d ' ')
+[ "${got:-0}" -ge 1 ] && got='>=1'
+eq '服务未运行时先发唤醒广播' '>=1' "$got"
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
+[ "${got:-0}" -ge 1 ] && got='>=1'
+eq '广播没换回心跳时退回 am start' '>=1' "$got"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 心跳新鲜 = 服务在跑：什么都不做（哪怕浮层处于隐藏状态，也轮不到看护脚本干预）
+guard_setup statefresh
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+printf '47 120 12\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+wstate "$(date +%s)" 0 0 0
+guard_run
+got=$(grep -cE '服务未运行|状态未知' "$g_log")
+eq 'Service 心跳新鲜时不干预' '0' "$got"
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
+eq 'Service 心跳新鲜时不 am start' '0' "${got:-0}"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 用户点过关闭（pos=off）时，即便服务已停也不再拉起
+guard_setup stateoff
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+printf 'off' > "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"
+printf '47 120 12\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+wstate $(( $(date +%s) - 120 )) 0 40 1 off
+guard_run
+got=$(grep -c 'pos=off' "$g_log")
+[ "$got" -ge 1 ] && got='>=1'
+eq 'pos=off 时服务停了也不拉起' '>=1' "$got"
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
+eq 'pos=off 时不 am start' '0' "${got:-0}"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 去重保留谁：不能用 pid 大小或字符串排序。这里起两个真实进程，后起的启动时间必然更大，
+# keeper_pid 必须选中它；再验证 fpsd.pid 里那个（命令行对得上、心跳新鲜）优先于"启动时间最新"。
+keeper_fn=$(sed -n -e '/^list_daemons()/,/^}/p' -e '/^keeper_pid()/,/^}/p' \
+                -e '/^file_age()/,/^}/p' -e '/^file_mtime()/,/^}/p' "$root/scripts/fpsd_guard.sh")
+keeper_setup() {
+    kg=$tmp/keeper_$1
+    rm -rf "$kg"; mkdir -p "$kg/bin" "$kg/dlt"
+    cat > "$kg/bin/pgrep" <<'FAKE'
+#!/bin/sh
+for p in $(cat "$KROOT/pids" 2>/dev/null); do
+    kill -0 "$p" 2>/dev/null && echo "$p"
+done
+FAKE
+    chmod +x "$kg/bin/pgrep"
+}
+keeper_call() {
+    ( cd "$kg" && KROOT="$kg" PIDF="$kg/dlt/fpsd.pid" BEAT="$kg/dlt/fpsd.beat" \
+        DAEMON=/data/local/tmp/fpsd.sh DAEMON_RE='^sh /data/local/tmp/fpsd\.sh$' \
+        PATH="$kg/bin:$PATH" sh -c "$keeper_fn
+keeper_pid" ) 2>/dev/null
+}
+
+keeper_setup order
+sleep 60 & k1=$!
+sleep 0.7
+sleep 60 & k2=$!
+printf '%s\n%s\n' "$k1" "$k2" > "$kg/pids"
+touch "$kg/dlt/fpsd.beat"
+got=$(keeper_call)
+eq '去重保留启动时间最新的实例（不是 pid 字符串最大的）' "$k2" "$got"
+kill -9 "$k1" "$k2" 2>/dev/null
+
+keeper_setup pidfile
+sleep 60 & k1=$!
+sleep 60 & k2=$!
+bash -c 'exec -a "sh /data/local/tmp/fpsd.sh" sleep 60' &
+kpf=$!
+i=0
+while [ ! -r "/proc/$kpf/cmdline" ] && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+echo "$kpf" > "$kg/dlt/fpsd.pid"
+touch "$kg/dlt/fpsd.beat"
+printf '%s\n%s\n%s\n' "$k1" "$k2" "$kpf" > "$kg/pids"
+got=$(keeper_call)
+eq 'fpsd.pid 里的实例（命令行+心跳都对得上）优先于启动时间最新的' "$kpf" "$got"
+kill -9 "$k1" "$k2" "$kpf" 2>/dev/null
+
+# 结构约束：去重排序必须看 starttime，不能再按 pid 大小/字符串顺序挑"最新"
+got=$(grep -c 'sort -n -k1,1 -k2,2' "$root/scripts/fpsd_guard.sh")
+[ "$got" -ge 1 ] && got='>=1'
+eq '守护按 /proc starttime 排序采集进程' '>=1' "$got"
+got=$(grep -c 'sort -n -k1,1' "$root/tools/keepalive.ps1")
+[ "$got" -ge 1 ] && got='>=1'
+eq 'Windows 看护的去重同样按 starttime 排序' '>=1' "$got"
 
 
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do

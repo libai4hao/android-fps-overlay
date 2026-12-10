@@ -12,11 +12,11 @@
 ## 特性
 
 - **免 root**：借助 `adb shell` 的读权限采集，全部在用户态完成
-- **极简显示**：11sp 数字 + 半透明底，默认贴左上角，可切换 6 个位置
-- **一眼读懂**：数字颜色随帧率分档——≥110 绿、80–109 黄、<80 红
+- **极简显示**：11sp 数字 + 9sp 帧时间（`16.0ms`），半透明底，默认贴左上角，可切换 6 个位置
+- **一眼读懂**：数字颜色随帧率分档——≥110 绿、80–109 黄、<80 红；帧时间取 10 秒窗口的 P95，比 `1000/fps` 更能看出卡顿
 - **不干扰操作**：窗口带 `FLAG_NOT_TOUCHABLE`，绝不拦截触摸；`FLAG_NOT_FOCUSABLE` 不抢焦点
 - **可核对**：每秒写一行 CSV（出帧率 / 刷新率 / SurfaceFlinger 自报均值），能复盘整局
-- **自愈**：guard 脚本每 20 秒巡检，采集进程或浮层被杀后自动拉起
+- **自愈**：guard 脚本每 20 秒巡检，采集进程或浮层被杀后自动拉起；App 进程在、Service 已被回收时也能识别并恢复
 - **口径明确**：显示的是「该图层每秒真正上屏的帧数」，不是面板刷新率
 
 ## 架构
@@ -26,13 +26,14 @@ dumpsys SurfaceFlinger --timestats -dump        （每秒一次）
         │
         ▼
    fpsd.sh（在 adb shell 里跑，uid 2000）
-        ├─ 写 fps.txt：external files + /data/local/tmp（0644），内容 "<fps> <hz>"
-        │      └─► Overlay App 每 500ms 按更新时间择优读，屏幕上显示一个数字
+        ├─ 写 fps.txt：external files + /data/local/tmp（0644），内容 "<fps> <hz> <帧间隔P95>"
+        │      └─► Overlay App 每 500ms 按更新时间择优读，屏幕上显示帧率 + 帧时间
         ├─ 写 fpsd.beat：采集心跳，给守卫判活（不经过上面的落盘）
         ├─ 写 fpsd.log：采集与守卫共用的运行日志，超过 1MB 就挪成 fpsd.log.1（只留一份）
         └─ 追加 CSV：/sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv（每秒一行）
 
-fpsd_guard.sh（设备端，每 20s）：采集进程没了就拉起；心跳停 120s 就重启
+Overlay App（每 2s）：写 files/overlay.state 服务心跳，guard 靠它区分"进程在"和"Service 在跑"
+fpsd_guard.sh（设备端，每 20s）：采集进程没了就拉起；心跳停 120s 就重启；Service 失联则广播 + am start
 keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 adb 再拉起来
 ```
 
