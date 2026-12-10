@@ -33,7 +33,7 @@ fps = (totalFrames_now - totalFrames_prev) / (t_now - t_prev)
 除此之外还做了两道校验：
 
 - 采样间隔 `dt` 必须落在 400ms–4000ms，否则丢弃（dumpsys 卡顿时不写脏数据）
-- 结果超过 180fps 直接丢弃（只可能是采样抖动）；读数高于当前刷新率时钳到刷新率；低于 5fps 不丢，记为 `stall` 并计入导出汇总
+- 结果超过 180fps 直接丢弃（只可能是采样抖动）；读数高于**本窗口内有新增帧的最高刷新率桶**时钳到该刷新率（不是直接拿 `displayRefreshRate` 字段：同一图层会按刷新率拆块，帧数不涨的高刷块说明这段时间其实跑在低刷上；该字段缺失时记 0，等于不钳制）；低于 5fps 不丢，记为 `stall` 并计入导出汇总
 
 解析与算速率拆成了几个 awk 文件（`scripts/timestats.awk` 抠每层计数、`select_layer.awk` 选活跃图层、`fps_delta.awk` 算速率），`fpsd.sh` 只负责调度与落盘。拆开的原因不只是好读：这些文件可以用真实快照在电脑上直接跑单测，不需要手机（见 [testing.md](testing.md)）。
 

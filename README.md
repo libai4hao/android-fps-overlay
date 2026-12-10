@@ -29,6 +29,7 @@ dumpsys SurfaceFlinger --timestats -dump        （每秒一次）
         ├─ 写 fps.txt：external files + /data/local/tmp（0644），内容 "<fps> <hz>"
         │      └─► Overlay App 每 500ms 按更新时间择优读，屏幕上显示一个数字
         ├─ 写 fpsd.beat：采集心跳，给守卫判活（不经过上面的落盘）
+        ├─ 写 fpsd.log：采集与守卫共用的运行日志，超过 1MB 就挪成 fpsd.log.1（只留一份）
         └─ 追加 CSV：/sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv（每秒一行）
 
 fpsd_guard.sh（设备端，每 20s）：采集进程没了就拉起；心跳停 120s 就重启

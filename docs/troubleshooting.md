@@ -66,7 +66,7 @@ adb shell "date -r /data/local/tmp/fpsd.beat +%s; date +%s"    # 心跳不走了
 
 ## 数字跳得比刷新率还高
 
-采样间隔抖动会放大差分结果。脚本已做两道保护：`dt` 限定 400–4000ms、结果钳制到 `displayRefreshRate`。若仍出现，说明 `displayRefreshRate` 没读到（个别 ROM 该字段缺失），可临时在 `fpsd.sh` 里把它换成固定值。
+采样间隔抖动会放大差分结果。脚本已做两道保护：`dt` 限定 400–4000ms、结果钳到"本窗口内有新增帧的最高刷新率桶"。若仍出现，先看 CSV 的 `hz` 列：`hz=0` 表示这次采样没拿到刷新率（个别 ROM 的 dump 没有 `displayRefreshRate` 字段），此时不钳制、读数就是原始差分值；需要硬性上限时可临时在 `fpsd.sh` 里把它换成固定值。
 
 ## CSV 里时间戳不是逐秒 / 每十几秒缺一条
 
@@ -190,3 +190,24 @@ logcat 里看到 `MissingForegroundServiceTypeException` / `IllegalArgumentExcep
 设备端 guard 每 20 秒自检，但它本身也是 shell 进程；实测游戏启动、系统负载 10+ 时，guard 会和采集进程一起被清掉，没人再拉起它们。
 
 处理：在电脑上跑 `tools\keepalive.cmd`（或 `pwsh -File tools\keepalive.ps1`），默认每 15 秒通过 adb 检查一次（一条 shell 同时取采集与 guard 的计数），缺了就 `setsid` 拉起来，adb 掉线会自动 reconnect。要更密用 `-IntervalSec 5` 显式指定——设备端 guard 本身每 20 秒还会兜一次，间隔再短只是多开 adb shell。打局时挂着它即可，Ctrl+C 停。
+## fpsd.log 越来越大 / 之前的记录不见了
+
+`fpsd.log` 由采集（`fpsd.sh`）和守卫（`fpsd_guard.sh`）共用。没有轮转时，`pos=off`
+期间守卫每 20 秒写一行"不拉起浮层"，一天 4300 行，跑几天就能把 `/data/local/tmp` 顶满。
+现在守卫每轮查一次大小，超过 1MB 就把旧文件挪成 `fpsd.log.1`（只留一份），新文件从空开始。
+看到 `fpsd.log.1` 说明旧记录被轮转走了，不是"日志丢了"。
+
+同一状态也不再重复记：`pos=off`、`start overlay app`、`浮层进程被冻结` 这几条只在状态
+翻转时落一行；启动、重启、去重、心跳过期这些事件照旧每次都记。
+
+## 浮层不显示、CSV 没数据、日志里也什么都没有
+
+`dumpsys SurfaceFlinger --timestats` 处于关闭状态时，dump 里一个图层都没有：快照恒空、
+"连续零帧"永远不成立，旧版唯一那条 `-enable`（在 `need_clear` 分支里）就永远走不到，
+表现就是整条链路静默。现在 `fpsd.sh` 启动时无条件 `-enable` 一次（AOSP 的 `enable()`
+在已开启时直接返回，不清计数），并在"前台是游戏却连续 30 拍没有候选图层"时记一行
+日志再重开一次。
+
+排查顺序：先看 `fpsd.log` 里有没有"没有它的 SurfaceView"这条；再跑
+`dumpsys SurfaceFlinger --timestats -dump | head` 确认是否有该游戏的图层记录；
+两者都没有，`am force-stop` 目标游戏重进一次。
