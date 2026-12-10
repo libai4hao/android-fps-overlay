@@ -15,7 +15,7 @@
 | `/data/local/tmp/fpsd-hist.txt` | 直方图滑动窗口：最近 10 拍各一行 `<图层id> <p2p> <d2p>`，用来算 P95；换层/退后台时清空 |
 | `/data/local/tmp/fpsd.pid` | 当前采集进程 pid，启动时自检"是否已有实例在跑" |
 | `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层 |
-| `/sdcard/Android/data/<app>/files/overlay.state` | App 的服务健康状态：`beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1>`，读线程每 2 秒覆盖写一次；看护脚本据此区分"进程在"和"Service 在跑" |
+| `/sdcard/Android/data/<app>/files/overlay.state` | App 的服务健康状态：`beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`，读线程每 2 秒覆盖写一次；看护脚本据此区分"进程在"和"Service 在跑" |
 
 两份读数各自从本拍内容发布，互不依赖。发布失败时不写任何文件（也就不会刷新旧文件的时间戳），失败信息只进 `fpsd.log` 的 `publish failed` 行。
 

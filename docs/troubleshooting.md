@@ -39,7 +39,7 @@ adb shell "am broadcast -n com.doubao.fpsoverlay/.WakeReceiver -a com.doubao.fps
 adb shell "am start -n com.doubao.fpsoverlay/.MainActivity --ez silent true"
 ```
 
-1.4.2 起 `fpsd_guard.sh` 会自己发现（每 20 秒一次，且只在读数新鲜、游戏确实在前台时动手）。日志里先记 `浮层进程被冻结（pid=…），先发唤醒广播`，2 秒后还冻着才会多一行 `广播没解开冻结，退回 am start`——两行都有说明这台 ROM 只能靠 `am start` 解冻，可以据此判断要不要升级 APK。老版本只能手动解冻，或者重跑 `start-mobile.cmd` 把 guard 刷新。
+1.4.2 起 `fpsd_guard.sh` 会自己发现（每 20 秒一次，且只在读数新鲜、游戏确实在前台时动手）。日志里先记 `浮层进程被冻结，先发唤醒广播`，2 秒后还冻着才会多一行 `广播没解开冻结，退回 am start`——两行都有说明这台 ROM 只能靠 `am start` 解冻，可以据此判断要不要升级 APK。老版本只能手动解冻，或者重跑 `start-mobile.cmd` 把 guard 刷新。
 
 ## 浮层显示的读数不更新（停在上一秒的数字）
 
