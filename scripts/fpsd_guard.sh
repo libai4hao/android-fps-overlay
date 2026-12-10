@@ -7,6 +7,10 @@
 
 # ======== 配置（与 fpsd.sh 保持一致）========
 APP_PKG=com.doubao.fpsoverlay
+# 唤醒用的显式广播：App 侧 WakeReceiver 挂着 android:permission="android.permission.DUMP"，
+# 只有 shell/root 发得进来。用它替代 am start MainActivity —— 后者会把选择器界面推到前台、
+# 抢走游戏焦点（对局中每 20 秒一次，肉眼可见）。
+WAKE_ACTION=com.doubao.fpsoverlay.WAKE
 DAEMON=/data/local/tmp/fpsd.sh
 # 采集进程的命令行精确匹配。
 # 宽匹配（只写 "sh $DAEMON"）会命中任何命令行里带这个路径的进程：部署脚本的
@@ -221,16 +225,24 @@ while true; do
       # 这里原来每 20 秒一行：用户关掉浮层、把采集也停了之后，一天能写 4300 行
       note "guard: pos=off, 不拉起浮层"
     else
+      # 进程不存在只能 am start：真机实测（Android 17）从广播里 startForegroundService 会被
+      # 后台启动限制直接拒（ForegroundServiceStartNotAllowedException），进程起来了服务却不跑，
+      # 而 pidof 又非空，判活会当成"已恢复"。am start 把 Activity 拉到前台，豁免随之生效。
       note "guard: start overlay app"
       am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
     fi
   elif is_frozen && reading_active && [ "$(cat "$POSFILE" 2>/dev/null)" != "off" ]; then
-    # 进程在但被冻住：静默拉一次 Activity 把它解冻（am start 本身就是一次前台触发），
-    # 解冻后 tick 恢复，浮层自己再按读数显示出来。
+    # 进程在但被冻住：先发显式广播。服务本来就在跑，收广播不需要新起前台服务，不会撞后台启动
+    # 限制；而且它不抢焦点——旧版这里 am start 会在对局中把选择器界面闪到前台。
+    # 广播没解开（还在冻）才退回 am start，保证恢复能力不比旧版差。
     # pos=off（用户点过"关闭浮层"）时不解冻：拉起来只会读 off 立刻自停，每 20 秒空转一轮。
-    # 记住 pid：解冻失败时每 20 秒重试一次，但日志只在 pid 变化（进程重启过）时才多一行
-    note "guard: 浮层进程被冻结（pid=$(pidof $APP_PKG)），拉一次前台解冻"
-    am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+    note "guard: 浮层进程被冻结（pid=$(pidof $APP_PKG)），先发唤醒广播"
+    am broadcast -n $APP_PKG/.WakeReceiver -a $WAKE_ACTION >/dev/null 2>&1
+    sleep 2
+    if is_frozen; then
+      note "guard: 广播没解开冻结，退回 am start"
+      am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+    fi
   fi
 
   sleep 20

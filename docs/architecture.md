@@ -133,7 +133,7 @@ alpha = 0.8f;
 两块：
 
 - `fpsd.sh` 每一拍先写一次采集心跳 `/data/local/tmp/fpsd.beat`（不经过发布链路，所以"写不出去"不会让心跳停）
-- `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在就 `am start --ez silent true`（静默模式，不弹界面）
+- `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在就 `am start --ez silent true`（静默模式，不弹界面）；进程在但被冻住则先发显式广播 `com.doubao.fpsoverlay.WAKE` 唤醒前台服务，广播解不开才退回 `am start`
 - 采集进程用 `setsid` 启动，父进程挂到 init 下，`adb disconnect` 后继续运行
 
 判活的依据是心跳，不是某一个输出文件。旧版只盯 external files 的 `fps.txt`，而 App 读的是两份里 mtime 更新的那份（更早的版本只读 `/data/local/tmp`）：两份健康状况不一致时，会出现"App 读到过期读数、guard 认为一切正常"，或者反过来"采集好好的，只因为 external 写失败就被每 20 秒杀一次"。心跳同时解决这两种情况；发布失败只在日志里体现，不触发重启（重启也治不了权限或空间问题）。老设备上只更新了 guard、没重推 `fpsd.sh` 时没有心跳文件，会自动退回"看两份输出里较新的那份"。
@@ -153,6 +153,8 @@ alpha = 0.8f;
 `pid` 会被系统复用，而 `/data/local/tmp/fpsd.pid` 能跨重启活下来：重启后同一个 pid 可能是 guard 自己，也可能是部署用的 adb shell。所以动手前先核对 `/proc/<pid>/cmdline` 是不是 `sh <本脚本>`；对不上就按过期残留处理——不杀、也不让位（否则心跳文件缺失时会被当成"已有实例"直接退出，一个采集进程都不剩），自己接管并把 pid 文件改写。
 
 找采集进程用锚定匹配 `^sh /data/local/tmp/fpsd\.sh$`，不是 `sh /data/local/tmp/fpsd.sh` 这种宽匹配。宽匹配会命中任何命令行里带这串路径的进程——部署命令的 `setsid sh /data/local/tmp/fpsd.sh ...` 就在其中，guard 于是把正在部署的 shell 当成"多出来的采集进程"杀掉，部署脚本报 `adb 退出码 143`（2026-12-10 真机遇到过）。`tools\keepalive.ps1` 与 `start-mobile.ps1` 的自检同一口径：只认进程名为 `sh`、参数恰好是脚本路径的那个进程。
+
+**浮层 App 的两条恢复路径不一样。** 进程不存在时只能 `am start`：Activity 到前台，Android 12+ 的后台启动限制才豁免。进程还在、只是被 ROM 冻住时走广播——服务本来就在跑，收广播不需要新起前台服务，不撞限制，而且完全不碰焦点（旧版这里 `am start` 会在对局中把选择器闪到前台）。广播是显式带组件的（`-n <pkg>/.WakeReceiver`），避开 Android 8+ 对隐式广播的限制；接收方在 manifest 上挂 `android:permission="android.permission.DUMP"`（signature|privileged，只有 shell/root 持有），普通应用发不进来。真机验证（PKG110 / Android 17）：App 在后台时发广播，`logcat` 出 `FPSOverlay: wake: broadcast received, service started`；被 `am force-stop` 之后再发广播（即使带 `FLAG_INCLUDE_STOPPED_PACKAGES`）进程能拉起，但 `startForegroundService` 被拒（`ForegroundServiceStartNotAllowedException`，日志里是 `wake: startForegroundService refused`）——所以 force-stop 这种情形必须留在 `am start` 分支，且不能只用 `pidof` 判活。
 
 **进程在 ≠ 进程在跑**。2026-12-10 真机上：游戏切到桌面再切回来，浮层一直是隐藏的。`pidof` 有值、`dumpsys activity services` 里 `isForeground=true`、窗口对象也还在（`mViewVisibility=0x8`、没有 surface），但 `tick` 不再回调——进程被 ROM 的 freezer 冻住了，`/sys/fs/cgroup/apps/uid_<uid>/pid_<pid>/cgroup.freeze` 是 `1`。ROM 之所以敢冻它：浮层隐藏时 App 没有可见窗口，前台服务身份不足以豁免。
 

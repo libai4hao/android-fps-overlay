@@ -53,5 +53,17 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- 只给 adb shell 用的唤醒入口：android:permission="...DUMP" 是 signature|privileged 权限，
+             只有 shell/root 持有，普通应用发不进来。守护脚本用显式广播（-n）拉起前台服务，
+             不再 am start MainActivity —— 那会抢走游戏焦点、屏幕上闪一下。 -->
+        <receiver
+            android:name=".WakeReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.doubao.fpsoverlay.WAKE" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

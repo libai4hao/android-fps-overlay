@@ -11,6 +11,10 @@
 - **每拍 dump 是 1MB、光解析就占 20% 一个核**：真机（PKG110 / Android 17，开机 18 小时）实测 dump 1,007,876 字节 / 223 条记录，单次 90ms，连解析整拍 0.32s —— 每秒一次就是常驻 20% 一个核，全程还持有 TimeStats 锁。体积不是游戏撑起来的：一局里游戏自己只有 33 条切片、散在 11 个旧 Activity 实例 id 上，涨上去的是历次启动留下的旧图层。现在**进入和退出游戏时各 `-clear` 一次**（两处都是基线本来就要重建的时刻，不丢样本，对局中途绝不清）；局中手动清一次后实测从 1,007,880 字节 / 223 条降到 **10,064 字节 / 2 条**，整拍从 0.32s 降到 **0.03s**。正常退出后 `fpsd.log` 会各留一行"进入 / 已退出 … 清理 TimeStats 累计记录"。
 - **前台判断改读 `/proc/<pid>/oom_score_adj`**：旧版每 10 秒一次 `dumpsys activity activities`，要拿 ActivityManager / WindowManager 的锁。对局中游戏进程的 adj 恒为 `0`（后台应用如微信是 `455`），一次文件读即可判前台；`pidof` 或 `/proc` 读不到时才回退 dumpsys，行为与旧版一致。
 
+**改进**（App 侧，需要更新 APK）
+
+- **对局中不再被 `am start` 抢焦点**：旧版守卫在"浮层进程不见了 / 被系统冻住"时用 `am start --ez silent true` 拉起 App。即便带 silent，Activity 也会被推到前台——对局中屏幕上闪一下选择器，部分 ROM 还会因此抖一下。现在新增 `WakeReceiver`，manifest 上挂 `android:permission="android.permission.DUMP"`（signature|privileged，只有 shell/root 持有），**冻结**时改发显式广播 `am broadcast -n <pkg>/.WakeReceiver -a com.doubao.fpsoverlay.WAKE` 把前台服务唤醒，不抢焦点；广播没能解开冻结才退回 `am start`。**进程不存在**时仍用 `am start`：真机实测（PKG110 / Android 17）从广播里 `startForegroundService` 会被后台启动限制直接拒（`ForegroundServiceStartNotAllowedException`），进程起来了服务却不跑，而 `pidof` 非空会让判活误以为已恢复。
+
 **修复**（看护，推 `fpsd_guard.sh` 即生效）
 
 - **`fpsd.log` 无限增长**：`pos=off` 时守卫每 20 秒写一行"不拉起浮层"，一天 4300 行，而采集与守卫两边都没有轮转，跑几天就能把 `/data/local/tmp` 顶满。现在同一状态只在翻转时记一次，日志超过 1MB 就挪成 `fpsd.log.1`（只留一份）。
