@@ -135,7 +135,7 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 2. `pester`：安装 Pester 后跑 `tests/run-tests.ps1 -Only Pester`；再装 JDK 17 跑 `-Only Java`（纯函数单测，几秒）；最后跑 `tests/docs/check.ps1`
 3. `apk`：JDK 17 + runner 自带 Android SDK，跑 `tools/build-apk.ps1`，再断言包内有 `classes.dex`、签名可验、`aapt2 dump badging` 正常，产物上传为 artifact
 
-`release.yml` 在 `v*` 标签上复用同一构建，但**先重跑一遍测试门禁**（shellcheck + awk 单测 + Pester，参数与 `ci.yml` 相同），失败即停：CI 是另一个工作流，它的红点拦不住发布，只要标签指向的提交能编译出 APK 就会被发出去。之后再：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1）、生成 `app.apk.sha256` 一并上传、**手动触发时按输入的标签检出源码**（`checkout` 带 `ref`，并核对 HEAD 与 `refs/tags/<tag>` 的 SHA 一致，避免在同版本号的分支上构建出"看起来合法"的包）。
+`release.yml` 在 `v*` 标签上复用同一构建，但**先重跑一遍测试门禁**（shellcheck + awk 单测 + Pester + Java 纯函数，参数与 `ci.yml` 相同），失败即停：CI 是另一个工作流，它的红点拦不住发布，只要标签指向的提交能编译出 APK 就会被发出去。之后再：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1）、生成 `app.apk.sha256` 一并上传、**手动触发时按输入的标签检出源码**（`checkout` 带 `ref`，并核对 HEAD 与 `refs/tags/<tag>` 的 SHA 一致，避免在同版本号的分支上构建出"看起来合法"的包）。
 
 ## 加用例
 
