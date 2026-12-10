@@ -5,6 +5,10 @@
 ## 前置
 
 - **JDK 11 或更高**（脚本按 `JAVA_HOME` → PATH 中的 `javac` → 常见安装目录顺序探测）
+  实际建议直接用 **17**：`build/debug.jks` 一旦被 17 的 `keytool` 创建，就成了带
+  `HmacPBESHA256` 的 PKCS12，11 的 `apksigner` 打不开（`Algorithm HmacPBESHA256 not
+  available`，Java 12 才支持）。换用 11 时要先删掉这个 keystore 让它重新生成。CI 与
+  发版用的一直是 17。
 - **Android SDK**，需要：
   - `build-tools` ≥ 33（用其中的 `aapt2`、`d8`、`zipalign`、`apksigner`）
   - `platforms/android-34`（提供 `android.jar`）
@@ -112,6 +116,7 @@ apksigner sign --ks build\debug.jks --out app.apk aligned.apk
 | --- | --- | --- |
 | `aapt2 link` 报 `failed to create archive: 数据无效 (13)` | build-tools 36 的 aapt2 在 Windows 上有回归；而且**只要 `-OutDir` 不在本仓库的 `build\` 下就必现**（`%TEMP%`、`D:\dev\_out1`、另一个工作树的 `build\o2` 全部复现，`build\o3` 正常），同一版本换台机器/换 Linux 又能用 | 输出目录留在 `build\` 下（默认即可），或 `-BuildTools 34.0.0` 回退一版 |
 | `d8` 报 `UnsupportedClassVersionError ... 52` | build-tools 34/35 的 d8 需要 JDK 11+，而 PATH 上是 JDK 8 | 用 JDK 11+，或改用 build-tools 28.0.2 的 d8 |
+| `apksigner 签名失败` → `Integrity check failed: java.security.NoSuchAlgorithmException: Algorithm HmacPBESHA256 not available` | `build/debug.jks` 是 JDK 17 的 `keytool` 建的（PKCS12 + `HmacPBESHA256`），而签名用的是 JDK 11 的 `apksigner` | 换 JDK 17 构建（推荐），或删掉 `build/debug.jks` 让 11 重新生成；发布 keystore 同理，别混用两个 JDK 版本 |
 | 装完启动崩溃 `ClassNotFoundException` | dex 没进包，或注入时覆盖了 `resources.arsc` | 只新增 `classes.dex` 条目，不要重建整个 zip |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | 新 keystore 与已装应用的签名不一致 | 先 `adb uninstall <pkg>` 再装；发布包请用固定的发布 keystore（见上一节） |
 | 构建脚本报 `-Release 需要 -KeystorePath` | 有意为之：发布包不允许退回调试签名 | 补上 `-KeystorePath` 与 `-KeystorePass`，或去掉 `-Release` 打调试包 |

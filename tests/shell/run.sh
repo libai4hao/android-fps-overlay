@@ -630,6 +630,37 @@ eq '解冻用的是静默启动同一条命令' '>=1' "$got"
 kill -9 "$ap" 2>/dev/null
 guard_cleanup
 
+# 广播能解开冻结时不许再 am start：am start 会把 Activity 推到前台，对局中会闪一下选择器。
+# 假 am 收到 broadcast 就把冻结位改成 0，模拟"收广播即解冻"，守卫不该再走兜底。
+guard_setup thawok
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+case "$*" in
+    *broadcast*) printf '0' > "$GUARDROOT/cg/apps/uid_$THAW_UID/pid_$THAW_PID/cgroup.freeze" ;;
+esac
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$ap/status")
+mkdir -p "$g/cg/apps/uid_$uid/pid_$ap"
+echo 1 > "$g/cg/apps/uid_$uid/pid_$ap/cgroup.freeze"
+printf '35 120\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" THAW_UID="$uid" THAW_PID="$ap" \
+    PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+got=$(grep -c 'WakeReceiver' "$g/am.log" 2>/dev/null | tr -d ' ')
+[ "${got:-0}" -ge 1 ] && got='>=1'
+eq '冻结时先发唤醒广播' '>=1' "$got"
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
+eq '广播已经解开时不许 am start' '0' "$got"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
 # 游戏不在前台（读数是 --）时别去解冻：否则游戏没开也每 20 秒叫醒进程一次
 guard_setup thawidle
 sleep 60 & ap=$!

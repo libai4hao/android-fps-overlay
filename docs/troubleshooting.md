@@ -32,13 +32,14 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt   # 镜�
 adb shell 'pid=$(pidof com.doubao.fpsoverlay); uid=$(awk "/^Uid:/{print \$2; exit}" /proc/$pid/status); cat /sys/fs/cgroup/apps/uid_$uid/pid_$pid/cgroup.freeze'
 ```
 
-`1` 就是冻住了，手动解冻：
+`1` 就是冻住了，手动解冻（1.4.5 起守卫用的就是前一条，不抢焦点；老版本 App 没有 `WakeReceiver` 时才用后一条）：
 
 ```powershell
+adb shell "am broadcast -n com.doubao.fpsoverlay/.WakeReceiver -a com.doubao.fpsoverlay.WAKE"
 adb shell "am start -n com.doubao.fpsoverlay/.MainActivity --ez silent true"
 ```
 
-1.4.2 起 `fpsd_guard.sh` 会自己发现（每 20 秒一次，且只在读数新鲜、游戏确实在前台时动手），日志里记 `浮层进程被冻结（pid=…），拉一次前台解冻`。老版本只能手动解冻，或者重跑 `start-mobile.cmd` 把 guard 刷新。
+1.4.2 起 `fpsd_guard.sh` 会自己发现（每 20 秒一次，且只在读数新鲜、游戏确实在前台时动手）。日志里先记 `浮层进程被冻结（pid=…），先发唤醒广播`，2 秒后还冻着才会多一行 `广播没解开冻结，退回 am start`——两行都有说明这台 ROM 只能靠 `am start` 解冻，可以据此判断要不要升级 APK。老版本只能手动解冻，或者重跑 `start-mobile.cmd` 把 guard 刷新。
 
 ## 浮层显示的读数不更新（停在上一秒的数字）
 
@@ -197,8 +198,9 @@ logcat 里看到 `MissingForegroundServiceTypeException` / `IllegalArgumentExcep
 现在守卫每轮查一次大小，超过 1MB 就把旧文件挪成 `fpsd.log.1`（只留一份），新文件从空开始。
 看到 `fpsd.log.1` 说明旧记录被轮转走了，不是"日志丢了"。
 
-同一状态也不再重复记：`pos=off`、`start overlay app`、`浮层进程被冻结` 这几条只在状态
-翻转时落一行；启动、重启、去重、心跳过期这些事件照旧每次都记。
+同一状态也不再重复记：`pos=off`、`start overlay app`、`广播没解开冻结` 这几条只在状态
+翻转时落一行；启动、重启、去重、心跳过期这些事件照旧每次都记。冻结那条例外——它带着
+`pid`，pid 变了（进程重启过）就会再记一行，这正是想知道的信息。
 
 ## 想在桌面上确认 dump 有多大 / 记录集该不该清
 

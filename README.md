@@ -145,6 +145,10 @@ gh release view v1.4.3 --json assets,body                 # 核对 app.apk 与 a
 - 采集脚本只读系统统计，写入的文件留在手机本地
 - 仓库内不含任何设备序列号、IP、SSID、账号等标识
 
+对外只暴露两个入口：启动用的 `MainActivity`，以及给 adb 用的 `WakeReceiver`。后者在
+manifest 上挂 `android:permission="android.permission.DUMP"`——这是 signature|privileged
+权限，只有 shell/root 持有，普通应用发不进来，所以它不能被第三方应用用来唤醒浮层。
+
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
