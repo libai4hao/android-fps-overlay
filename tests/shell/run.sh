@@ -732,6 +732,32 @@ kill -9 "$parent" "$child" 2>/dev/null
 gp=''
 guard_cleanup
 
+# 日志不再无限增长：pos=off 时旧实现每 20 秒写一行"不拉起浮层"，一天 4300 行，
+# 而 fpsd.log 从不轮转。现在状态没变就不落新行。
+guard_setup logonce
+printf '#!/bin/sh\nexit 1\n' > "$g/bin/pidof"
+chmod +x "$g/bin/pidof"
+echo off > "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"
+guard_run
+got=$(grep -c 'pos=off' "$g_log")
+eq 'pos=off 连续两轮只记一条' '1' "$got"
+got=$(grep -c 'guard start' "$g_log")
+eq 'guard 启动行只记一次' '1' "$got"
+guard_cleanup
+
+# 超过 1MB 就挪成 .1。检查挂在每轮循环顶部而不是只挂在写入路径上：
+# 状态稳定时根本不写日志，挂在写入路径上就永远轮转不了；fpsd 写进来的量也因此被封住。
+guard_setup logrotate
+head -c 1153433 /dev/zero | tr '\0' 'x' > "$g/dlt/fpsd.log"
+guard_run
+if [ -f "$g/dlt/fpsd.log.1" ]; then sz=$(wc -c < "$g/dlt/fpsd.log.1"); else sz=0; fi
+[ "$sz" -gt 1048576 ] && got=big || got="not-big($sz)"
+eq '日志超过 1MB 时轮转出 .1' 'big' "$got"
+sz=$(wc -c < "$g_log")
+[ "$sz" -lt 4096 ] && got=small || got="big($sz)"
+eq '轮转后新日志从头写' 'small' "$got"
+guard_cleanup
+
 
 
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do

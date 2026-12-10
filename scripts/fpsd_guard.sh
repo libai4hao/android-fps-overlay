@@ -24,7 +24,38 @@ POSFILE=/sdcard/Android/data/$APP_PKG/files/pos.txt
 # 测试里指到临时目录；真机上就是 /sys/fs/cgroup
 CGROUP_ROOT=${CGROUP_ROOT:-/sys/fs/cgroup}
 
-echo "$(date +%T) guard start pid=$$" >> "$LOG"
+# 日志用量：guard 与 fpsd 共用 fpsd.log，两边都没有轮转。旧版在 pos=off 时每 20 秒写一行
+# "不拉起浮层"，一天 4300 行；再叠上采集侧的 need_clear / 无图层提示，跑几天就能把
+# /data/local/tmp 顶满，出事时那份日志也翻不动。
+# 两条约束：状态没变就不写（note），大小超了就挪成 .1（rotate_log）。
+# 大小检查放在每轮循环顶部，而不是只挂在写入路径上——状态稳定时根本不写日志，
+# 挂在写入路径上就永远轮转不了；fpsd 写进去的量也因此一并被封住。
+LOG_MAX=1048576
+last_note=""
+
+rotate_log() {
+  sz=$(wc -c < "$LOG" 2>/dev/null)
+  # wc 读不到（文件刚建/被轮转走）时按 0 算，不要把空串喂给 test
+  case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+  if [ "$sz" -gt "$LOG_MAX" ]; then
+    mv -f "$LOG" "$LOG.1" 2>/dev/null
+  fi
+  return 0
+}
+
+logline() {
+  rotate_log
+  echo "$(date +%T) $1" >> "$LOG"
+}
+
+# 同一句话只记一次：状态翻转时才落新行，同一状态持续多久都不会刷屏
+note() {
+  [ "$1" = "$last_note" ] && return 0
+  last_note=$1
+  logline "$1"
+}
+
+logline "guard start pid=$$"
 
 # 文件年龄（秒）；取不到 mtime 时输出空串
 file_age() {
@@ -57,7 +88,7 @@ beat_age() {
 }
 
 start_daemon() {
-  echo "$(date +%T) guard: start fpsd" >> "$LOG"
+  logline 'guard: start fpsd'
   setsid sh "$DAEMON" >/data/local/tmp/fpsd.out 2>&1 < /dev/null &
 }
 
@@ -106,7 +137,7 @@ kill_dups() {
     kill -9 "$p" 2>/dev/null
   done
   sleep 1
-  echo "$(date +%T) guard: TERM 未生效，残留${detail:- 未知}，已补 KILL，现存 $(list_daemons | wc -l) 个" >> "$LOG"
+  logline "guard: TERM 未生效，残留${detail:- 未知}，已补 KILL，现存 $(list_daemons | wc -l) 个"
 }
 
 # 进程是否被系统 freezer 冻住。pidof 只能证明"这个 pid 还在"，冻住的进程
@@ -146,6 +177,10 @@ reading_active() {
 }
 
 while true; do
+  # 每轮先查一次日志大小：这是唯一一个能封住"fpsd 一直往里写"的地方，
+  # 只在自己的写入路径上查，会在状态稳定时永远不触发
+  rotate_log
+
   # 用 list_daemons 而不是裸 pgrep：要排掉采集进程自己的管道子 shell（见上面的说明）
   n=$(list_daemons | wc -l)
   if [ "$n" -lt 1 ]; then
@@ -154,7 +189,7 @@ while true; do
     if [ "$n" -gt 1 ]; then
       # 两个采集进程会同时写 CSV，产生重复行/跳秒：只留最新的
       pids=$(list_daemons | tr '\n' ' ')
-      echo "$(date +%T) guard: 发现 ${n} 个 fpsd（${pids% }），保留最新" >> "$LOG"
+      logline "guard: 发现 ${n} 个 fpsd（${pids% }），保留最新"
       kill_dups
     fi
 
@@ -162,7 +197,7 @@ while true; do
     # 不能因此就不再判断心跳
     age=$(beat_age)
     if [ -n "$age" ] && [ "$age" -gt 120 ]; then
-      echo "$(date +%T) guard: 采集心跳 ${age}s 未更新，重启" >> "$LOG"
+      logline "guard: 采集心跳 ${age}s 未更新，重启"
       pkill -f "$DAEMON_RE"
       sleep 1
       # 同上：挂起状态的老进程 TERM 杀不掉，CONT 之后补一刀
@@ -183,16 +218,18 @@ while true; do
     # 用户点过「关闭浮层」就别再拉起，否则每 20 秒复活一次
     pos=$(cat "$POSFILE" 2>/dev/null)
     if [ "$pos" = "off" ]; then
-      echo "$(date +%T) guard: pos=off, 不拉起浮层" >> "$LOG"
+      # 这里原来每 20 秒一行：用户关掉浮层、把采集也停了之后，一天能写 4300 行
+      note "guard: pos=off, 不拉起浮层"
     else
-      echo "$(date +%T) guard: start overlay app" >> "$LOG"
+      note "guard: start overlay app"
       am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
     fi
   elif is_frozen && reading_active && [ "$(cat "$POSFILE" 2>/dev/null)" != "off" ]; then
     # 进程在但被冻住：静默拉一次 Activity 把它解冻（am start 本身就是一次前台触发），
     # 解冻后 tick 恢复，浮层自己再按读数显示出来。
     # pos=off（用户点过"关闭浮层"）时不解冻：拉起来只会读 off 立刻自停，每 20 秒空转一轮。
-    echo "$(date +%T) guard: 浮层进程被冻结（pid=$(pidof $APP_PKG)），拉一次前台解冻" >> "$LOG"
+    # 记住 pid：解冻失败时每 20 秒重试一次，但日志只在 pid 变化（进程重启过）时才多一行
+    note "guard: 浮层进程被冻结（pid=$(pidof $APP_PKG)），拉一次前台解冻"
     am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
   fi
 
