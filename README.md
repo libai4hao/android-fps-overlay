@@ -114,7 +114,7 @@ tests/          单测（不需要真机）
   docs/check.ps1          文档与代码一致性（版本号、协议、字段、阈值）
   run-tests.ps1           本地一次跑完四组
 docs/           原理、构建、排错、数据格式、测试
-.github/        CI（shellcheck + Pester + APK 构建）与标签发布流水线
+.github/        CI（shellcheck + Pester/Java + APK 构建）与标签发布流水线
 ```
 
 ## 开发与测试

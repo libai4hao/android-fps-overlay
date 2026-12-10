@@ -91,6 +91,11 @@ jobs:
           Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck
           pwsh -NoProfile -File tests/run-tests.ps1 -Only Pester
 
+      # 与 ci.yml 的 pester job 同参数：纯函数单测不依赖设备，漏跑就等于没有
+      - name: 单元测试（Java 纯函数）
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/run-tests.ps1 -Only Java
+
       # 发布包必须用固定 keystore 签名，否则每次构建签名都不同，老用户覆盖安装会被
       # INSTALL_FAILED_UPDATE_INCOMPATIBLE 拒掉。四个 secret 的配置方式见 docs/build.md。
       - name: 还原发布签名

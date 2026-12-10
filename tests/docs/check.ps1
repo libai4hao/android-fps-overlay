@@ -126,9 +126,14 @@ Check '阈值数字与文档一致（30/120/2/6）' ($drift.Count -eq 0) ($drift
 # ---------- 7 测试条数声明 ----------
 $hasShellN = $testing -match 'shell 侧（\d+ 条'
 $hasPesterN = $testing -match 'Pester 侧（\d+ 条'
-$hasJavaN = $testing -match 'Java 侧（\d+ 条'
-Check 'testing.md 写明三组条数' ($hasShellN -and $hasPesterN -and $hasJavaN) `
-    "shell=$hasShellN pester=$hasPesterN java=$hasJavaN"
+# Java 用例是逐条字面量（一条 eq/ok 一行），条数可以静态数出来，就直接与文档比对；
+# shell / Pester 的条数要跑起来才知道，只能查"写了没有"。
+$javaSrc = Read-Text 'tests/java/src/com/doubao/fpsoverlay/Tests.java'
+$javaCount = ([regex]::Matches($javaSrc, '(?m)^\s*(?:eq|ok)\("')).Count
+$docJava = if ($testing -match 'Java 侧（(\d+) 条') { [int]$Matches[1] } else { -1 }
+Check 'testing.md 写明三组条数（Java 与用例数一致）' `
+    ($hasShellN -and $hasPesterN -and $docJava -eq $javaCount) `
+    "shell=$hasShellN pester=$hasPesterN java 文档=[$docJava] 用例=[$javaCount]"
 
 Write-Host ''
 if ($failed -gt 0) {

@@ -79,6 +79,14 @@ public final class Tests {
         eq("posFile/rename_failed", PosFile.Result.RENAME_FAILED, PosFile.save(d2, "off"));
         ok("posFile/rename_failed_keeps_dst", dst.isDirectory() && new File(dst, "keep").exists());
         ok("posFile/rename_failed_no_tmp", !new File(d2, "pos.txt.tmp").exists());
+
+        // 临时文件的位置被一个目录占住 → FileOutputStream 直接抛异常，必须报 WRITE_FAILED
+        // 且不动已有的 pos.txt（这里本来就没有）
+        File d3 = new File(root, "files3");
+        d3.mkdirs();
+        ok("posFile/mkdir_tmp_blocker", new File(d3, "pos.txt.tmp").mkdirs());
+        eq("posFile/write_failed", PosFile.Result.WRITE_FAILED, PosFile.save(d3, "off"));
+        ok("posFile/write_failed_no_dst", !new File(d3, "pos.txt").exists());
     }
 
     private static void eq(String name, Object want, Object got) {

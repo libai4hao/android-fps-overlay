@@ -92,11 +92,11 @@ Pester 侧（56 条）：
 - 包名校验：常见包名通过；单段、数字开头、空串，以及带 `;`、`&&`、换行、`$()` 的注入尝试全部拒绝
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
 
-Java 侧（24 条，不需要设备与 `android.jar`）：
+Java 侧（27 条，不需要设备与 `android.jar`）：
 
 - `Reading.frameTime` 的边界：三列正常值四舍五入到一位（`16.06` → `16.1`）、整数 `16` → `16.0`；两列（`-- 0`，游戏不在前台）、第三列 `-` / 空串 / `null` / `0` / 负数一律不显示；`1000` 保留、`1000.4` 拒绝；非数字返回 `null`；多余列被忽略
 - `Reading.dirOr`：`getExternalFilesDir()` 有值就用它，返回 `null` 时退回 `/sdcard/Android/data/<包名>/files`（App 与服务必须落到同一个目录）
-- `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动
+- `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`
 
 ## 本地运行
 
@@ -123,7 +123,7 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 5. `overlay.state` 的字段说明必须与 `OverlayService` 实际写的一致（`beat` / `attached` / `retry` / `stopping` / `pos`）
 6. README 里链接的 `docs/*.md` 必须存在
 7. 守护脚本的阈值必须与 `docs/architecture.md` 的数字一致（服务失联 30s、恢复退避 120s、状态心跳 2s、读数过期 6s）
-8. `docs/testing.md` 必须写明 shell、Pester 与 Java 三组的条数
+8. `docs/testing.md` 必须写明 shell、Pester 与 Java 三组的条数；Java 那一条会与 `Tests.java` 里的用例数静态比对（脚本里是逐条字面量，数得准）
 
 （第 3–5、7 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

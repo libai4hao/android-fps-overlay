@@ -406,6 +406,9 @@ public class OverlayService extends Service {
      * 写服务健康状态（读线程里跑，不占主线程）：一行 key=value。
      * 看护脚本据此判断 Service 是否真的在跑，而不是拿 pidof 当替代品——
      * addView 重试到上限后服务会 stopSelf()，进程却还留着。
+     *
+     * 不复用 PosFile：这里不 fsync（每 2 秒重写一次，丢一拍无所谓）、失败即丢，
+     * 也不需要把原因带回给 UI，硬抽公共类只会多一层参数。
      */
     private void writeState(long now) {
         File d = dir();
