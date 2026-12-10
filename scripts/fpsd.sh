@@ -212,6 +212,9 @@ tick=0
 need_clear=0
 # 本次退出游戏是否已经清理过 TimeStats（每次进出游戏只清一次）
 exit_cleared=0
+# 退出游戏后那行 "-- 0" 是否已经写出去过。退出后这一支每 2 秒跑一次，重复写同一份内容
+# 只是白刷 mtime：App 只看份新鲜度和内容，读到 "--" 就隐藏，慢半拍不会有肉眼差别。
+idle_published=0
 fg_checked_at=0
 fg=-1
 lastidle=0
@@ -292,6 +295,7 @@ while true; do
         # 进入游戏（或进程刚起来就已在游戏里）：先清一次累计记录，把对局期间要解析的记录集
         # 压到"这一局自己碰过的图层"。进入时基线本来就要重建（prevt=0），清不丢读数。
         exit_cleared=0
+        idle_published=0
         timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
         timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
         echo "$(date +%T) 进入 $TARGET_PKG，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
@@ -306,7 +310,10 @@ while true; do
 
   # 不在前台：写 "-- 0"，清掉基线，一分钟记一条退出标记
   if [ "$fg" = "0" ]; then
-    printf -- "-- 0\n" > "$TMP"; publish
+    if [ "$idle_published" = "0" ]; then
+      idle_published=1
+      printf -- "-- 0\n" > "$TMP"; publish
+    fi
     reset_baseline
     # 退出游戏时把 TimeStats 的累计记录清一次。真机 dump 是 1MB / 223 条记录（单次 90ms、
     # 连解析 0.32s ≈ 20% 一个核），而其中游戏自己只有 33 条切片、散在 11 个旧 Activity 实例 id

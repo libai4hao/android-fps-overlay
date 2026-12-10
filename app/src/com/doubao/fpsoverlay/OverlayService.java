@@ -66,6 +66,13 @@ public class OverlayService extends Service {
     private volatile Sample sample;
     /** 上一次已经刷到 UI 上的样本（内容相同就不重复 setText） */
     private Sample applied;
+    /**
+     * 最近一次收到位置/关闭命令的时刻。读线程每 500ms 读一次 pos.txt，主线程可能在命令生效
+     * 之后才消费到"命令之前读出来的"那份样本——里面是旧位置，usePos 会拿它把刚设好的位置
+     * 又切回去（真机上表现为"选了右下角，一秒钟后自己跳回左上角"）。比这个时刻更早产出的
+     * 样本直接丢弃。
+     */
+    private volatile long cmdAt = 0;
     /** 读线程停摆（FUSE 卡住等）后置位，恢复时强制重刷一次 */
     private boolean stalled = false;
     private Thread reader;
@@ -153,6 +160,8 @@ public class OverlayService extends Service {
         String pos = intent == null ? null : intent.getStringExtra("pos");
         if (pos != null) {
             Log.i(TAG, "收到位置命令 " + pos);
+            // 先打时间戳：这之后读线程读到的 pos.txt 一定是新值（MainActivity 先写文件后发命令）
+            cmdAt = System.currentTimeMillis();
             if ("off".equals(pos)) { shutdown(); return START_NOT_STICKY; }
             curPos = pos;
             // 没挂载时也要把 lp 更新掉：授权是异步的（addRetry 每 3s 重试一次），
@@ -411,6 +420,9 @@ public class OverlayService extends Service {
 
     /** 主线程里跑：把一份样本落到 UI 上；内容没变就什么都不做 */
     private void apply(Sample s) {
+        // 命令之前产出的样本里 pos 是旧值：拿它走 usePos 会把刚设好的位置切回去。
+        // 只丢这一份，下一份（命令之后读的）就是新值。
+        if (s.at < cmdAt) return;
         if (s.sameAs(applied)) return;
         applied = s;
         // 先处理 pos：读到 off 会 shutdown，后面就不用刷了
