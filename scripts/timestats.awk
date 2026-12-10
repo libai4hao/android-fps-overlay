@@ -86,7 +86,14 @@ function hist_str(id, kind,   key, parts, arr, n, i, j, t, out) {
 in_layer && /^totalFrames = / {
     block_frames = $3
     frames[layer_id] += block_frames
-    buckets[layer_id] = buckets[layer_id] (buckets[layer_id] ? "," : "") hz ":" block_frames
+    # 同一刷新率可能有多块（renderRate / gameMode 不同各成一块），必须按刷新率合并：
+    # 不合并的话 "120:1588,60:48,120:30" 里有两个 120，fps_delta.awk 按刷新率建索引时
+    # 后一块覆盖前一块，只有 60Hz 在涨也会被判成 120Hz 有新增帧。
+    # 没有 displayRefreshRate 的老 ROM 记成 0：不处理会拼出 ":1000" 这种空 key 的分桶，
+    # 下游按 ":" 切出来的刷新率是空串，既和 0 分不开，串本身也不自解释
+    h = (hz == "" ? 0 : hz)
+    if (!((layer_id, h) in hzf)) hz_order[layer_id] = hz_order[layer_id] (hz_order[layer_id] != "" ? " " : "") h
+    hzf[layer_id, h] += block_frames
 }
 
 in_layer && /^droppedFrames = / { dropped[layer_id] += $3 }
@@ -115,8 +122,11 @@ in_layer && hist_want != "" && /^[0-9]+ms=/ {
 
 END {
     for (id in frames) {
+        nb = split(hz_order[id], hs, " ")
+        b = ""
+        for (k = 1; k <= nb; k++) b = b (b != "" ? "," : "") hs[k] ":" hzf[id, hs[k]]
         avg = (avg_time[id] ? sprintf("%.1f", avg_frames[id] / avg_time[id]) : "-")
         j = (id in jank) ? jank[id] + 0 : "-"
-        print id, frames[id], buckets[id], avg, dropped[id] + 0, j, hist_str(id, "p2p"), hist_str(id, "d2p")
+        print id, frames[id], b, avg, dropped[id] + 0, j, hist_str(id, "p2p"), hist_str(id, "d2p")
     }
 }

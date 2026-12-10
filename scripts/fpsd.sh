@@ -237,6 +237,11 @@ trap cleanup EXIT
 trap 'exit 0' INT TERM HUP
 
 echo "$(date +%T) daemon start pid=$$" >> "$SLOG"
+# TimeStats 关着时 dump 里一个图层都没有：snap 恒为空 -> 帧差恒不成立 -> zeros 不涨 ->
+# need_clear 永远不触发，下面那唯一一处 -enable 也就永远走不到。启动时无条件开一次：
+# 已开启时 enable() 是空操作，不会清计数。
+timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+nolayer=0
 tick=$(now_ms)
 # 上一轮留下的快照不能当基线：进程刚重启，计数与时间都对不上
 rm -f "$SNAP"
@@ -400,8 +405,16 @@ while true; do
   if [ -n "$snap" ]; then
     mv -f "$SNAPT" "$SNAP" 2>/dev/null
     previd=$id; prevt=$dump_at
+    nolayer=0
   else
     reset_baseline
+    # 前台是游戏却一个候选图层都没有：TimeStats 被关、包名不对、或游戏换了渲染方式。
+    # 以前这里完全静默，浮层只是"不显示"，看不出卡在哪。30 拍记一条并顺手再开一次。
+    nolayer=$((nolayer + 1))
+    if [ $((nolayer % 30)) -eq 0 ]; then
+      echo "$(date +%T) 前台是 $TARGET_PKG 但 timestats 里没有它的 SurfaceView（已连续 ${nolayer} 拍），重新 -enable" >> "$SLOG"
+      timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+    fi
   fi
 
   # 连续 3 秒零帧：可能锁在不出帧的图层上，或计数器冻结，下一轮重建基线

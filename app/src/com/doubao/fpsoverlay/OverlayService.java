@@ -271,6 +271,9 @@ public class OverlayService extends Service {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
+        // 不能调高：Android 12 起，穿透到其它应用的触摸只有在上方窗口不透明度 <= 0.8
+        // （InputManager 的 maximum obscuring opacity）时才放行，超过会被系统直接丢弃，
+        // FLAG_NOT_TOUCHABLE 也救不了——游戏在这块区域会"点不动"。
         lp.alpha = 0.8f;
 
         root = box;

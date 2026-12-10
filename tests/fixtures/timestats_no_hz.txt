@@ -1,0 +1,3 @@
+layerName = a SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#5564
+totalFrames = 1000
+averageFPS = 60.0

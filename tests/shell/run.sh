@@ -74,6 +74,16 @@ got=$(parse_of timestats_blocks.txt)
 eq '分块直方图按桶累加' \
    '4200 1230 120:1200,60:30 117.1 1 3 8:1120,16:8,17:60,33:42 12:910,20:5,31:315' "$got"
 
+# 同一刷新率会因 renderRate 不同拆成多块：必须按刷新率合并成一个桶，否则 fps_delta.awk
+# 按刷新率建索引时后块覆盖前块，只有 60Hz 在涨也会被判成 120Hz。
+got=$(parse_of timestats_dup_hz.txt | cut -d' ' -f3)
+eq '同刷新率多块按刷新率合并' '120:1618,60:108' "$got"
+got=$(awk -v d=60 -v t=1000 -v pb='120:1618,60:48' -v cb='120:1618,60:108' -f "$fpsawk")
+eq '只有 60Hz 在涨时 hz 记 60' '60 ok 60' "$got"
+# 老 ROM 没有 displayRefreshRate：刷新率记 0，列数不能少
+got=$(parse_of timestats_no_hz.txt | awk '{print NF, $3}')
+eq '缺 displayRefreshRate 时分桶列非空' '8 0:1000' "$got"
+
 got=$(sed 's/$/\r/' "$fixtures/timestats_a.txt" | awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" | cut -d' ' -f2)
 eq 'CRLF 输入也能解析' '1636' "$got"
 
