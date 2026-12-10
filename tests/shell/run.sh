@@ -249,6 +249,7 @@ exit 0
 FAKE
     cat > "$s/bin/dumpsys" <<'FAKE'
 #!/bin/sh
+echo "$*" >> "$SIMROOT/dumpsys_calls"
 now=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
 if [ "$1" = "SurfaceFlinger" ]; then
     case "$*" in
@@ -319,6 +320,11 @@ eq '退出游戏后不记假 stall' '0' "$got"
 got=$(head -1 "$s/dlt/fps.txt")
 eq '退出游戏后浮层读到 --' '-- 0' "$got"
 
+# 退出游戏时清理 TimeStats 累计记录（真机 dump 1MB/223 条，主要是历次启动留下的旧图层；
+# 每拍 dump+解析 0.32s）。只清一次：清多次没有额外收益，反而在反复进出时多打两次 dumpsys
+got=$(grep -c 'timestats -clear' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '退出游戏时清理一次 TimeStats 累计记录' '1' "$got"
+
 # v2 表头是九列，数据行宽度必须与表头一致（exit_game 行也要补空列）
 got=$(head -1 "$sim_csv")
 eq 'CSV 表头带丢帧与 P95 四列' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95' "$got"
@@ -336,6 +342,10 @@ sim_setup histwin
 sim_run histwin - 99999999999999
 got=$(wc -l < "$s/dlt/fpsd-hist.txt" 2>/dev/null | tr -d ' ')
 eq '直方图窗口只保留 10 拍' '10' "$got"
+
+# 一直在游戏里时绝不能 -clear：清理会丢掉 3–4 秒样本（这正是当年定时 -clear 被去掉的原因）
+got=$(grep -c 'timestats -clear' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '全程在游戏里时不清理 TimeStats' '0' "$got"
 
 # 丢帧/卡顿列：假 dump 的 droppedFrames 恒定，增量应为 0；jank 字段缺失时留空
 got=$(awk -F, 'NR>1 && $6 != "" {print $6}' "$sim_csv" | sort -u | tr '\n' ' ')

@@ -100,11 +100,13 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 
 ## 5. 前台判断
 
-每 10 秒执行一次 `dumpsys activity activities`，只 dump 一次，然后交给 `scripts/top_activity.awk` 取前台行：先找 `topResumedActivity`，没有（或为 `null`）才依次退回 `mResumedActivity:` / `ResumedActivity:` 等写法。命中目标包名才开始采样，这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。
+首选是**不调 dumpsys**：`pidof <pkg>` 拿到游戏主进程，读 `/proc/<pid>/oom_score_adj`，`0` 就是前台 TOP（负值属于系统进程，同样算前台）。一次文件读，不碰 ActivityManager / WindowManager 的锁。2026-12-10 真机（PKG110 / Android 17）实测：对局中游戏进程 `0`，后台的 `com.tencent.mm` `455`，判据分得开。
 
-不用 `grep -m1` 的原因：有的 ROM 会同时输出多个相关字段、还按 Display 分段各来一份，取"第一个匹配"可能正好是别的 Display 的 resumed 行，前台判断就翻了。优先级写死之后，多种排列顺序都有 fixture 覆盖。
+拿不到 pid 或读不到 adj（游戏没跑、ROM 限制 `/proc`、`pidof` 不可用）时才回退 `dumpsys activity activities`，每 10 秒只 dump 一次，交给 `scripts/top_activity.awk` 取前台行：先找 `topResumedActivity`，没有（或为 `null`）才依次退回 `mResumedActivity:` / `ResumedActivity:` 等写法。命中目标包名才开始采样，这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。
 
-频率是压出来的：`dumpsys activity` 要拿 ActivityManager / WindowManager 的锁，3 秒一次（还带一次补偿调用）在 120fps 游戏里会变成肉眼可见的周期性卡顿。现在 10 秒一次、只 dump 一次。
+回退路径里不用 `grep -m1` 的原因：有的 ROM 会同时输出多个相关字段、还按 Display 分段各来一份，取"第一个匹配"可能正好是别的 Display 的 resumed 行，前台判断就翻了。优先级写死之后，多种排列顺序都有 fixture 覆盖。
+
+频率是压出来的：`dumpsys activity` 要拿 ActivityManager / WindowManager 的锁，3 秒一次（还带一次补偿调用）在 120fps 游戏里会变成肉眼可见的周期性卡顿。回退路径保持 10 秒一次、只 dump 一次；主路径（读 adj）随 10 秒复检节拍走，但代价只是一次 `pidof` + 一次 `read`。
 
 唯一的例外是"读到零帧"这一拍：计数器冻结和真的卡住，数值上完全一样，只问前台分得开。退出游戏后 `TimeStats` 仍保留该图层的累计计数，帧差一直是 0，如果不问，退到桌面后的几秒会被记成 `0` + `stall`（浮层先红一下 0，CSV 多出几行假记录，还会进导出汇总）。所以 `note` 为 `stall` 时补探一次前台，确认不在目标包里就切到"不在游戏"状态、这一拍不记，下一拍走正常的 `--` 分支。
 
@@ -160,7 +162,15 @@ guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`�
 
 帧数差分的时间窗取"两次 dump 各自完成的时刻"，不是这一拍的起点。`dumpsys --timestats -dump` 本身要 150–300ms，拿起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高、撞上刷新率上限被钳制（CSV 里 `clamp`）。
 
-## 8.5 帧时间与丢帧
+## 8.5 dump 体积与清理
+
+`--timestats -dump` 是**全量**输出：所有被统计过的图层、每个图层的所有刷新率分块。2026-12-10 真机（PKG110 / Android 17，开机约 18 小时）实测 **1,007,876 字节 / 223 条记录**，单次 dump 90ms，连 `timestats.awk` 解析整拍 **0.32s**（`user` 0.21s）—— 每秒一次就是常驻 20% 一个核，全程还持有 TimeStats 锁。对局中这个数几乎不变（多 3 条），说明体积不是游戏帧数撑起来的，是**历次启动/Activity 重建留下的旧图层**：一局里游戏自己只占 33 条切片，散在 11 个旧实例 id 上。
+
+对策是**退出游戏时清一次**（`fg` 变 0 且本次退出还没清过 → `-enable` + `-clear`）。基线本来就要重置，这个时机清理不丢任何可用样本；下次进游戏时记录集只剩当前活跃图层，dump 与解析回落到几十毫秒。
+
+不用 `-maxlayers` 截断：它按记录顺序截，真机上 `-maxlayers 64` 只留下 15/33 条游戏切片（`30` 留 13 条），而我们是按图层 id 累加帧数 —— 少一条切片就是少算帧，等于给读数制造负差。
+
+## 8.6 帧时间与丢帧
 
 `timestats` 每个图层除了 `totalFrames`，还给 `droppedFrames`、`jankyFrames` 和七条 1ms 分桶的累计直方图（`present2present` / `desired2present` / `latch2present` / `acquire2present` / `post2present` / `post2acquire` / `present2presentDelta`）。**没有现成的百分位**，也全是累计值，所以只能差分。
 

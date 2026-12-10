@@ -180,9 +180,38 @@ is_target_fg() {
   return 1
 }
 
+# 前台判断（返回 0 = 判断成功，fg 已更新；1 = 探不到，调用方保持上一次判断）。
+# 优先读 /proc/<pid>/oom_score_adj：一次文件读，不碰 AM/WM 的锁。真机实测（PKG110 / Android 17）：
+# 对局中游戏进程 = 0，后台的 com.tencent.mm = 455，TOP 应用恒为 0。
+# 读不到（游戏没跑、ROM 限制 /proc、pidof 不可用）时回退 dumpsys activity，与旧版行为一致。
+probe_fg() {
+  pids=$(pidof "$TARGET_PKG" 2>/dev/null)
+  if [ -n "$pids" ]; then
+    # shellcheck disable=SC2086  # pidof 可能给出多个 pid，只要第一个
+    set -- $pids
+    adj=$(tr -d ' \r\n' < "/proc/$1/oom_score_adj" 2>/dev/null)
+    case "$adj" in
+      ''|*[!0-9-]*) adj="" ;;
+    esac
+    if [ -n "$adj" ]; then
+      # 0 = 前台 TOP。负值是系统进程/持久化白名单，同样算在前台
+      if [ "$adj" -le 0 ]; then fg=1; else fg=0; fi
+      fg_checked_at=$now
+      return 0
+    fi
+  fi
+  act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
+  [ -n "$act" ] || return 1
+  if is_target_fg "$act"; then fg=1; else fg=0; fi
+  fg_checked_at=$now
+  return 0
+}
+
 prevt=0
 tick=0
 need_clear=0
+# 本次退出游戏是否已经清理过 TimeStats（每次进出游戏只清一次）
+exit_cleared=0
 fg_checked_at=0
 fg=-1
 lastidle=0
@@ -257,13 +286,13 @@ while true; do
   # 各 ROM/版本输出标签不同：topResumedActivity= / mResumedActivity: / ResumedActivity:，
   # 优先 topResumedActivity，其余写法只在没有 top 时回退（见 scripts/top_activity.awk）
   if [ "$fg" = "-1" ] || [ $((now - fg_checked_at)) -ge 10000 ]; then
-    act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
-    if [ -n "$act" ]; then
-      if is_target_fg "$act"; then fg=1; else fg=0; fi
-      fg_checked_at=$now
+    was=$fg
+    if probe_fg; then
+      # 回到游戏：清掉"这次退出已经清过"的标记，下次退出再清一次
+      [ "$was" = "0" ] && [ "$fg" = "1" ] && exit_cleared=0
     else
-      # dumpsys 被限流 / 超时的时候输出是空的，不能当成"退到后台"——那会让浮层白藏 10 秒。
-      # 保持上一次判断，3 秒后再试；首轮就拿不到输出时先按前台试采样。
+      # 探不到（dumpsys 被限流 / 超时，或 pid/adj 读不到）：不能当成"退到后台"——那会让浮层
+      # 白藏 10 秒。保持上一次判断，3 秒后再试；首轮就拿不到输出时先按前台试采样。
       [ "$fg" = "-1" ] && fg=1
       fg_checked_at=$((now - 7000))
     fi
@@ -273,6 +302,16 @@ while true; do
   if [ "$fg" = "0" ]; then
     printf -- "-- 0\n" > "$TMP"; publish
     reset_baseline
+    # 退出游戏时把 TimeStats 的累计记录清一次。真机 dump 是 1MB / 223 条记录（单次 90ms、
+    # 连解析 0.32s ≈ 20% 一个核），而其中游戏自己只有 33 条切片、散在 11 个旧 Activity 实例 id
+    # 上，涨上去主要是历次启动留下的旧图层。放在这里而不是定时清：基线本来就要重置，
+    # 退出游戏时清不丢任何可用样本。
+    if [ "$exit_cleared" = "0" ]; then
+      exit_cleared=1
+      timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+      timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
+      echo "$(date +%T) 已退出 $TARGET_PKG，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
+    fi
     if [ $((now - lastidle)) -ge 60000 ]; then
       next_stamp
       csv_append "$stamp_now,,,,exit_game,,,,"
@@ -342,14 +381,10 @@ while true; do
       # dumpsys activity 会把 AM/WM 的锁占得更死，反而加重卡顿。
       if [ "$note" = "stall" ] && { [ "$stallprobe" = "0" ] || [ $((now - fg_checked_at)) -ge 2000 ]; }; then
         stallprobe=1
-        act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
-        if [ -n "$act" ]; then
-          if is_target_fg "$act"; then
-            fg_checked_at=$now
-          else
+        if probe_fg; then
+          if [ "$fg" != "1" ]; then
             # 不在游戏里：不记这一拍，状态切到"不在游戏"，下一拍走正常的 "-- 0" 分支
-            fg=0
-            fg_checked_at=$now
+            # （-clear 也在那里做，这里不动基线之外的东西）
             zeros=0
             stallprobe=0
             reset_baseline

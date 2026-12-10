@@ -200,6 +200,28 @@ logcat 里看到 `MissingForegroundServiceTypeException` / `IllegalArgumentExcep
 同一状态也不再重复记：`pos=off`、`start overlay app`、`浮层进程被冻结` 这几条只在状态
 翻转时落一行；启动、重启、去重、心跳过期这些事件照旧每次都记。
 
+## 想在桌面上确认 dump 有多大 / 记录集该不该清
+
+```sh
+adb shell "dumpsys SurfaceFlinger --timestats -dump | wc -c"        # 字节数
+adb shell "dumpsys SurfaceFlinger --timestats -dump | grep -c '^layerName'"   # 记录数
+```
+
+真机参考值（PKG110 / Android 17，开机 18 小时、只跑日常应用）：**约 1MB / 220 条**，单次 dump
+90ms，连解析整拍 0.32s。屏幕亮着、每秒一次的话就是常驻 20% 一个核，并且全程持有 TimeStats 锁。
+
+采集脚本现在**退出游戏时自动 `-clear` 一次**（`fpsd.log` 里记一行"已退出 … 清理 TimeStats 累计
+记录"）。所以正常的清晨或进了几次游戏之后，上面的数字应该回落到几十 KB、记录数几十条。如果
+它长期停在 1MB 附近，先确认 `fpsd.log` 里有没有那行清理记录——没有的话，可能是脚本停在"一直在
+游戏里"的状态（游戏被杀了但它没来得及判退出），手动跑一次：
+
+```sh
+adb shell "dumpsys SurfaceFlinger --timestats -clear"
+```
+
+不要用 `-maxlayers` 去压体积：它按记录顺序截，真机上给 64 也只留下 15/33 条游戏切片，而我们
+按图层 id 累加帧数，少一条就少算帧，读数会偏低。
+
 ## 浮层不显示、CSV 没数据、日志里也什么都没有
 
 `dumpsys SurfaceFlinger --timestats` 处于关闭状态时，dump 里一个图层都没有：快照恒空、
