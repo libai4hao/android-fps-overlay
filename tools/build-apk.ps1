@@ -170,30 +170,39 @@ Write-Step 'zipalign 对齐'
 if ($LASTEXITCODE -ne 0) { throw "zipalign 失败（退出码 $LASTEXITCODE）" }
 
 # 6. 签名（调试模式下首次生成 keystore；发布模式用给定的固定 keystore）
-if ($sign.Mode -eq 'debug' -and -not (Test-Path -LiteralPath $sign.Keystore)) {
-    # keystore 固定在 <repo>\build 下，而 -OutDir 可以指到别处：那种情况下 build\ 还不存在，
-    # keytool 不会自己建目录，直接 java.io.FileNotFoundException。先补上，别让干净检出 +
-    # -OutDir 的组合撞在这里。
-    $ksDir = Split-Path -Parent $sign.Keystore
-    if ($ksDir -and -not (Test-Path -LiteralPath $ksDir)) {
-        New-Item -ItemType Directory -Force -Path $ksDir | Out-Null
+# 口令不走命令行：`--ks-pass "pass:..."` 会把明文留在进程 argv 里，本机任何进程都能从
+# 进程列表/WMI 的 CommandLine 读到它，构建日志里一抄也是明文。keytool 与 apksigner
+# 都支持 `env:NAME` 修饰符，改成从本进程的环境变量取，签完立刻删掉。
+$env:AFO_KS_PASS = $sign.StorePass
+$env:AFO_KEY_PASS = $sign.KeyPass
+try {
+    if ($sign.Mode -eq 'debug' -and -not (Test-Path -LiteralPath $sign.Keystore)) {
+        # keystore 固定在 <repo>\build 下，而 -OutDir 可以指到别处：那种情况下 build\ 还不存在，
+        # keytool 不会自己建目录，直接 java.io.FileNotFoundException。先补上，别让干净检出 +
+        # -OutDir 的组合撞在这里。
+        $ksDir = Split-Path -Parent $sign.Keystore
+        if ($ksDir -and -not (Test-Path -LiteralPath $ksDir)) {
+            New-Item -ItemType Directory -Force -Path $ksDir | Out-Null
+        }
+        Write-Step "生成调试 keystore（$($sign.Keystore)，口令来自 -KeystorePass）"
+        & $keytool -genkeypair -keystore $sign.Keystore -storepass:env AFO_KS_PASS -keypass:env AFO_KEY_PASS `
+            -alias $sign.Alias -keyalg RSA -keysize 2048 -validity 10000 `
+            -dname 'CN=FPS Overlay Debug, O=Debug, C=CN'
+        if ($LASTEXITCODE -ne 0) { throw 'keytool 生成 keystore 失败' }
     }
-    Write-Step "生成调试 keystore（$($sign.Keystore)，口令来自 -KeystorePass）"
-    & $keytool -genkeypair -keystore $sign.Keystore -storepass $sign.StorePass -keypass $sign.KeyPass `
-        -alias $sign.Alias -keyalg RSA -keysize 2048 -validity 10000 `
-        -dname 'CN=FPS Overlay Debug, O=Debug, C=CN'
-    if ($LASTEXITCODE -ne 0) { throw 'keytool 生成 keystore 失败' }
-}
 
-Write-Step "apksigner 签名（$($sign.Mode)）"
-# 只签 v2（minSdk 26，Android 7 起就支持），刻意不开 v1：v1 会在 META-INF 里写 PKCS#7，
-# 里面带 signingTime，同一份输入每次签名都不一样——这正是之前"同 tag 同提交重建 sha 不同"的主因。
-# 关掉 v1 之后签名只受 v2 签名块影响（RSA PKCS#1 v1.5 是确定性的），配合上面的固定时间戳即可复现。
-& $apksigner sign --ks $sign.Keystore --ks-key-alias $sign.Alias `
-    --ks-pass "pass:$($sign.StorePass)" --key-pass "pass:$($sign.KeyPass)" `
-    --v1-signing-enabled false `
-    --out $finalApk $aligned
-if ($LASTEXITCODE -ne 0) { throw "apksigner 签名失败（退出码 $LASTEXITCODE）" }
+    Write-Step "apksigner 签名（$($sign.Mode)）"
+    # 只签 v2（minSdk 26，Android 7 起就支持），刻意不开 v1：v1 会在 META-INF 里写 PKCS#7，
+    # 里面带 signingTime，同一份输入每次签名都不一样——这正是之前"同 tag 同提交重建 sha 不同"的主因。
+    # 关掉 v1 之后签名只受 v2 签名块影响（RSA PKCS#1 v1.5 是确定性的），配合上面的固定时间戳即可复现。
+    & $apksigner sign --ks $sign.Keystore --ks-key-alias $sign.Alias `
+        --ks-pass env:AFO_KS_PASS --key-pass env:AFO_KEY_PASS `
+        --v1-signing-enabled false `
+        --out $finalApk $aligned
+    if ($LASTEXITCODE -ne 0) { throw "apksigner 签名失败（退出码 $LASTEXITCODE）" }
+} finally {
+    Remove-Item Env:\AFO_KS_PASS, Env:\AFO_KEY_PASS -ErrorAction SilentlyContinue
+}
 
 Write-Step '校验签名'
 $certOut = (& $apksigner verify --print-certs $finalApk 2>&1 | Out-String)
