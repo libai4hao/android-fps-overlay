@@ -18,7 +18,8 @@
     adb 路径，默认自动探测。
 
 .PARAMETER IntervalSec
-    巡检间隔，默认 5 秒。
+    巡检间隔，默认 15 秒。设备端 guard 每 20 秒自己会兜一次，这里再快也只是多开 adb shell；
+    每轮本来要跑 2 条 adb shell（各扫一遍设备上的 /proc），合成一条之后才敢把间隔放缓。
 
 .PARAMETER Once
     只检查并补齐一次，不进入循环。
@@ -35,7 +36,7 @@ param(
     [string]$Adb,
     # 0 会让循环变成无间隔的 adb 轮询，直接把设备和 adb server 打满
     [ValidateRange(1, 3600)]
-    [int]$IntervalSec = 5,
+    [int]$IntervalSec = 15,
     [switch]$Once
 )
 
@@ -46,20 +47,25 @@ $adb = Resolve-AdbPath -Given $Adb
 # 锚定匹配：只认 "sh /data/local/tmp/fpsd.sh" 这一条命令行。
 # 宽匹配会命中任何命令行里带这个路径的进程——包括本脚本自己发出的
 # `setsid sh /data/local/tmp/fpsd.sh ...`，那会被数成"多了一个采集进程"。
-# 真正的采集进程计数。`pgrep -f` 还会命中采集进程自己的管道子 shell（argv 与父进程完全相同，
-# fpsd 每拍都有一两个），按 ppid 排掉：父进程也在候选里就是子 shell，不是第二个采集进程。
-$probeDaemon = @'
-all=$(pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | sort -u)
-allsp=$(printf '%s ' $all)
+# 采集进程计数 + guard 计数，一次 adb shell 取回（输出 "<fpsd> <guard>"）。
+# 原来每轮发 2 条 shell，每条都在设备上跑一遍 `pgrep -f`（扫整个 /proc），而 USB 往返
+# 本身就要几百毫秒——5 秒一轮时这两条占了看门狗开销的大头。合成一条后：
+#   1) pgrep 的候选只算一次，ppid 过滤也只需要一小段 shell；
+#   2) 间隔就能从 5 秒放到 15 秒（设备端 guard 每 20 秒还有一次兜底）。
+# `pgrep -f` 还会命中采集进程自己的管道子 shell（argv 与父进程完全相同，fpsd 每拍都有一两个），
+# 按 ppid 排掉：父进程也在候选里就是子 shell，不是第二个采集进程。
+$probeAll = @'
+d=$(pgrep -f '^sh /data/local/tmp/fpsd\.sh$' | sort -u)
+dsp=$(printf '%s ' $d)
 n=0
-for p in $all; do
+for p in $d; do
   pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
-  case " $allsp " in *" $pp "*) continue ;; esac
+  case " $dsp " in *" $pp "*) continue ;; esac
   n=$((n + 1))
 done
-echo $n
+g=$(pgrep -f '^sh /data/local/tmp/fpsd_guard\.sh$' | wc -l)
+echo "$n $g"
 '@
-$probeGuard  = 'pgrep -f ''^sh /data/local/tmp/fpsd_guard\.sh$'' | wc -l'
 $startDaemon = 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & echo ok'
 $startGuard  = 'setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo ok'
 # 两个采集进程会同时写 CSV，产生重复行：只保留最新的那个（pgrep 按 pid 升序，旧的在前面）。
@@ -121,8 +127,17 @@ while ($true) {
             Write-Host "[$stamp] 设备不在线，等待重连…" -ForegroundColor Yellow
         } else {
             $script:dev = $dev
-            $nD = Invoke-Dev $probeDaemon
-            $nG = Invoke-Dev $probeGuard
+            # 一条 shell 取两个计数；拿不到（adb 超时/设备忙）时两个都当"未知"，按缺失处理
+            $probe = Invoke-Dev $probeAll
+            $nD = $null
+            $nG = $null
+            if ($probe) {
+                $parts = @($probe -split '\s+' | Where-Object { $_ -ne '' })
+                if ($parts.Count -ge 2) {
+                    $nD = $parts[0]
+                    $nG = $parts[1]
+                }
+            }
             $restarted = @()
             if ($nD -eq $null -or [int]$nD -lt 1) {
                 if ((Invoke-Dev $startDaemon) -ne $null) { $restarted += 'fpsd' }

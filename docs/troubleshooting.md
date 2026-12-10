@@ -189,4 +189,4 @@ logcat 里看到 `MissingForegroundServiceTypeException` / `IllegalArgumentExcep
 
 设备端 guard 每 20 秒自检，但它本身也是 shell 进程；实测游戏启动、系统负载 10+ 时，guard 会和采集进程一起被清掉，没人再拉起它们。
 
-处理：在电脑上跑 `tools\keepalive.cmd`（或 `pwsh -File tools\keepalive.ps1 -IntervalSec 5`），它每 5 秒通过 adb 检查一次，缺了就 `setsid` 拉起来，adb 掉线会自动 reconnect。打局时挂着它即可，Ctrl+C 停。
+处理：在电脑上跑 `tools\keepalive.cmd`（或 `pwsh -File tools\keepalive.ps1`），默认每 15 秒通过 adb 检查一次（一条 shell 同时取采集与 guard 的计数），缺了就 `setsid` 拉起来，adb 掉线会自动 reconnect。要更密用 `-IntervalSec 5` 显式指定——设备端 guard 本身每 20 秒还会兜一次，间隔再短只是多开 adb shell。打局时挂着它即可，Ctrl+C 停。

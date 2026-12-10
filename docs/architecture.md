@@ -138,7 +138,7 @@ alpha = 0.8f;
 
 只发信号不算完，去重要**回读确认**。2026-12-10 真机上出现过 `TERM` 发出去没生效、guard 连续 7 拍都记"发现 2 个 fpsd，保留最新"却始终两个进程并存，半小时里 CSV 写了 139 个重复时间戳。现在的做法是：发完 `TERM` 等 1 秒重新 `pgrep`，还有残留就记下 `pid(进程状态)`（`/proc/<pid>/stat` 第三列，`D`/`T` 一眼能看出是卡在 IO 还是被挂起），对非最新的补 `kill -9`，再确认一次才落日志。`tools\keepalive.ps1` 的去重命令同一口径。
 
-**"数到 2 个"不等于真有两个进程**。sh 跑管道时会 fork 一个 argv 与父进程完全相同的子进程（`$(printf … | awk …)` 这种），而 `fpsd.sh` 每拍都有一两个这样的管道：`pgrep -f '^sh /data/local/tmp/fpsd\.sh$'` 会间歇命中它们。真机实测 guard 每 6–7 分钟记一次"发现 2 个 fpsd（列表里只有一个 pid）"、每轮多睡 1 秒，`kill_dups` 再回读时又只剩一个。危险的是"保留 pid 最大的"——刚 fork 出来的子 shell 恰好最大，照着做会杀掉真进程。所以所有"有几个采集进程"的判断都走 `list_daemons()`：候选里某个 pid 的父进程也在候选里，就说明它是子 shell，排除掉。`tools\keepalive.ps1` 用同一段逻辑（`probeDaemon` / `dedupeDaemon`）。
+**"数到 2 个"不等于真有两个进程**。sh 跑管道时会 fork 一个 argv 与父进程完全相同的子进程（`$(printf … | awk …)` 这种），而 `fpsd.sh` 每拍都有一两个这样的管道：`pgrep -f '^sh /data/local/tmp/fpsd\.sh$'` 会间歇命中它们。真机实测 guard 每 6–7 分钟记一次"发现 2 个 fpsd（列表里只有一个 pid）"、每轮多睡 1 秒，`kill_dups` 再回读时又只剩一个。危险的是"保留 pid 最大的"——刚 fork 出来的子 shell 恰好最大，照着做会杀掉真进程。所以所有"有几个采集进程"的判断都走 `list_daemons()`：候选里某个 pid 的父进程也在候选里，就说明它是子 shell，排除掉。`tools\keepalive.ps1` 用同一段逻辑（`probeAll` / `dedupeDaemon`，前者把采集与 guard 两个计数合成一条 adb shell）。
 
 这条也回头解释了上面那次事故的日志：当时 7 连发的"发现 2 个 fpsd"里混着这种假象，不能只凭日志断言"确实有两个进程并存"；真重复要由心跳和 CSV 时间戳判定。
 

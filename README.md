@@ -32,7 +32,7 @@ dumpsys SurfaceFlinger --timestats -dump        （每秒一次）
         └─ 追加 CSV：/sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv（每秒一行）
 
 fpsd_guard.sh（设备端，每 20s）：采集进程没了就拉起；心跳停 120s 就重启
-keepalive.ps1（电脑端，每 5s）：连 guard 都被 ROM 清了，就经 adb 再拉起来
+keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 adb 再拉起来
 ```
 
 三层职责划分是刻意的：**采集要 shell 权限，显示要悬浮窗权限，两者都拿不到时就无法工作**，拆开后任何一层挂了都能单独重启。
