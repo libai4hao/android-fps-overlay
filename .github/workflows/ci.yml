@@ -29,7 +29,7 @@ jobs:
         run: bash tests/shell/run.sh
 
   pester:
-    name: PowerShell 单测（Pester）
+    name: PowerShell 单测（Pester）+ 文档一致性
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -43,6 +43,12 @@ jobs:
       - name: 单元测试
         shell: pwsh
         run: pwsh -NoProfile -File tests/run-tests.ps1 -Only Pester
+
+      # 版本号、三列协议、overlay.state 字段、阈值数字这些"两处必须相同"的地方，
+      # 以前只能靠人看；这里机械校验一次，漂了就红。
+      - name: 文档与代码一致性
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/docs/check.ps1
 
   apk:
     name: 构建 APK（Linux 工具链）

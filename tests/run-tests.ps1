@@ -4,13 +4,14 @@
     本地跑全部测试（CI 里按同样的命令分组执行）。
 
 .DESCRIPTION
-    两组：
+    三组：
       Shell  - awk/sh 解析器单测（需要 bash；Windows 上用 Git Bash）
       Pester - tools/lib/Common.ps1 的纯函数单测
+      Docs   - 文档与代码的一致性（版本号、协议列数、状态字段、阈值）
     任一失败即返回非零退出码。
 
 .PARAMETER Only
-    All（默认）/ Shell / Pester。
+    All（默认）/ Shell / Pester / Docs。
 
 .EXAMPLE
     pwsh -File tests\run-tests.ps1
@@ -20,7 +21,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('All', 'Shell', 'Pester')]
+    [ValidateSet('All', 'Shell', 'Pester', 'Docs')]
     [string]$Only = 'All'
 )
 
@@ -71,6 +72,15 @@ if ($Only -in @('All', 'Pester')) {
         $result = Invoke-Pester -Path $path -PassThru
         if ($result.FailedCount -gt 0) { $failed += "Pester（失败 $($result.FailedCount)）" }
     }
+}
+
+if ($Only -in @('All', 'Docs')) {
+    Write-Host ''
+    Write-Host '== 文档一致性（版本号 / 协议 / 状态字段 / 阈值）==' -ForegroundColor Cyan
+    # 直接 & 调用，不写 `pwsh`：5.1 机器上可能没有 pwsh；脚本里的 exit 只结束子脚本，
+    # 由 $LASTEXITCODE 把结果带回来
+    & (Join-Path $PSScriptRoot 'docs/check.ps1')
+    if ($LASTEXITCODE -ne 0) { $failed += 'Docs' }
 }
 
 Write-Host ''

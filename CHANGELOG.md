@@ -35,6 +35,7 @@
 **测试**
 
 - 新增：P95 桶整体消失 / 窗口内新增分桶、双读数按 mtime 择优唤醒、Service 状态文件缺失 / 过期 / 新鲜 / `pos=off` 四种情形、去重按启动时间与 `fpsd.pid` 选实例、看护三态探测、自检 Unknown。
+- 新增 `tests/docs/check.ps1`（8 条文档一致性：版本号、三列协议、`overlay.state` 字段、阈值数字、README 引用的文档是否存在），`tests/run-tests.ps1 -Only Docs` 与 CI 都会跑——这次就是这么发现"文档写着 `16.0ms`、代码其实是整数毫秒"的。
 - 全量：`bash tests/shell/run.sh` 与 `pwsh tests/run-tests.ps1 -Only Pester` 均通过。
 
 ## 1.4.6（2026-12-11）

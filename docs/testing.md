@@ -92,20 +92,36 @@ Pester 侧（56 条）：
 ## 本地运行
 
 ```powershell
-pwsh -File tests\run-tests.ps1               # 两组
+pwsh -File tests\run-tests.ps1               # 三组
 pwsh -File tests\run-tests.ps1 -Only Shell   # 只 awk/sh
 pwsh -File tests\run-tests.ps1 -Only Pester  # 只 Pester
+pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 ```
 
 - Windows 上 `-Only Shell` 先找 Git Bash（`C:\Program Files\Git\bin\bash.exe`）；一块都没有时退回 `system32\bash.exe`，即 WSL 的 bash（需要 WSL 能读到仓库所在盘符）
 - 没有 Pester 时该组标记为"未执行"并返回非零，不会假装通过
+
+## 文档一致性（`tests/docs/check.ps1`）
+
+只查机械可判、人工容易漏的地方，共 8 条：
+
+1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
+2. `versionCode` 是正整数
+3. README 与 `docs/` 里出现 `<fps> <hz>` 时，后面必须跟第三列（只写两列说明文档没跟上）
+4. README 与 `docs/data-format.md` 都必须写全 `<fps> <hz> <帧间隔P95>`
+5. `overlay.state` 的字段说明必须与 `OverlayService` 实际写的一致（`beat` / `attached` / `retry` / `stopping` / `pos`）
+6. README 里链接的 `docs/*.md` 必须存在
+7. 守护脚本的阈值必须与 `docs/architecture.md` 的数字一致（服务失联 30s、恢复退避 120s、状态心跳 2s、读数过期 6s）
+8. `docs/testing.md` 必须写明 shell 与 Pester 两组的条数
+
+（第 3–5、7 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 
 ## CI
 
 `.github/workflows/ci.yml` 三个 job 并行：
 
 1. `shell`：`shellcheck -s sh -S warning` 两个设备端脚本、`-s bash` 检查 `tests/shell/run.sh`，再跑 `bash tests/shell/run.sh`
-2. `pester`：安装 Pester 后跑 `tests/run-tests.ps1 -Only Pester`
+2. `pester`：安装 Pester 后跑 `tests/run-tests.ps1 -Only Pester`，再跑 `tests/docs/check.ps1`
 3. `apk`：JDK 17 + runner 自带 Android SDK，跑 `tools/build-apk.ps1`，再断言包内有 `classes.dex`、签名可验、`aapt2 dump badging` 正常，产物上传为 artifact
 
 `release.yml` 在 `v*` 标签上复用同一构建，但**先重跑一遍测试门禁**（shellcheck + awk 单测 + Pester，参数与 `ci.yml` 相同），失败即停：CI 是另一个工作流，它的红点拦不住发布，只要标签指向的提交能编译出 APK 就会被发出去。之后再：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1）、生成 `app.apk.sha256` 一并上传、**手动触发时按输入的标签检出源码**（`checkout` 带 `ref`，并核对 HEAD 与 `refs/tags/<tag>` 的 SHA 一致，避免在同版本号的分支上构建出"看起来合法"的包）。
