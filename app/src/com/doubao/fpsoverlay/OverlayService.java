@@ -27,7 +27,6 @@ import java.io.FileReader;
 import java.io.OutputStreamWriter;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.Locale;
 
 /**
  * 极简帧率浮层：屏幕上只有一个很小的数字，不拦截触摸、不抢焦点、不遮挡视野。
@@ -391,9 +390,8 @@ public class OverlayService extends Service {
      * 用户点了位置/关闭、服务却读到另一份旧文件。
      */
     static File dataDir(android.content.Context c) {
-        File d = c.getExternalFilesDir(null);
-        if (d == null) d = new File("/sdcard/Android/data/com.doubao.fpsoverlay/files");
-        return d;
+        return Reading.dirOr(c.getExternalFilesDir(null),
+                new File("/sdcard/Android/data/com.doubao.fpsoverlay/files"));
     }
 
     private File dir() {
@@ -498,28 +496,12 @@ public class OverlayService extends Service {
             }
             int fps;
             try { fps = (int) Float.parseFloat(p[0]); } catch (Throwable t) { continue; }
-            return new Sample(now, pos, fps, frameTime(p), f.getPath(), age, null);
+            return new Sample(now, pos, fps, Reading.frameTime(p), f.getPath(), age, null);
         }
         return new Sample(now, pos, -1, null, null, 0, "两份读数都不可用");
     }
 
-    /**
-     * 读数第三列是帧间隔 P95（ms），由 frame_pct.awk 用 10 秒窗口差分算出；
-     * 窗口不足、换层、计数器重置时是 "-"，此时不显示帧时间行——用 1000/fps 冒充真实帧时间
-     * 会把"平均帧率"当成"帧间隔分布"，卡顿被抹平。
-     */
-    private static String frameTime(String[] p) {
-        if (p.length < 3) return null;
-        String s = p[2];
-        if (s == null || s.length() == 0 || "-".equals(s)) return null;
-        try {
-            float v = Float.parseFloat(s);
-            if (v <= 0 || v > 1000) return null;
-            return String.format(Locale.US, "%.1f", v);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
+    /** 帧间隔列的解析见 {@link Reading#frameTime(String[])}：纯函数，单测在 tests/java */
 
     /** 主线程里跑：把一份样本落到 UI 上；内容没变就什么都不做 */
     private void apply(Sample s) {

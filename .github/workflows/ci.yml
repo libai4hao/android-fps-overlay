@@ -29,7 +29,7 @@ jobs:
         run: bash tests/shell/run.sh
 
   pester:
-    name: PowerShell 单测（Pester）+ 文档一致性
+    name: 单测（Pester / Java）+ 文档一致性
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -43,6 +43,18 @@ jobs:
       - name: 单元测试
         shell: pwsh
         run: pwsh -NoProfile -File tests/run-tests.ps1 -Only Pester
+
+      # Reading / PosFile 不 import android.*，普通 JDK 就能编、能跑：
+      # 帧时间列的边界与 pos.txt 的三条失败路径不需要设备也不需要 android.jar。
+      - name: JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Java 纯函数单测
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/run-tests.ps1 -Only Java
 
       # 版本号、三列协议、overlay.state 字段、阈值数字这些"两处必须相同"的地方，
       # 以前只能靠人看；这里机械校验一次，漂了就红。

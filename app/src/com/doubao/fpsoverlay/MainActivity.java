@@ -19,7 +19,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
-import java.io.FileOutputStream;
 
 /**
  * 位置选择器：两列按钮，选完即关，位置写入 files/pos.txt 由 OverlayService 读取。
@@ -151,42 +150,25 @@ public class MainActivity extends Activity {
      * 写 pos.txt，返回是否真的落盘成功。
      * 旧实现拿 getExternalFilesDir() 当唯一目录、异常全部吞掉：目录返回 null 就直接 return，
      * 写失败也不告诉任何人——服务按命令关掉了，磁盘上却还是旧位置。
-     * 这里与 OverlayService 共用同一个目录解析，并先写临时文件再改名，
-     * 避免"写了一半被杀掉"留下半个位置值。
+     * 落盘本身（临时文件 + fsync + 改名 + 覆盖失败重试）抽到 {@link PosFile}，与 UI 无关，
+     * 三条失败路径都在 tests/java 里跑过。
      */
     private boolean writePos(String pos) {
         File d = OverlayService.dataDir(this);
-        File dst = new File(d, "pos.txt");
-        File tmp = new File(d, "pos.txt.tmp");
-        FileOutputStream fo = null;
-        try {
-            if (!d.exists() && !d.mkdirs()) {
-                Log.w(TAG, "pos.txt 目录不可用：" + d);
-                return false;
-            }
-            fo = new FileOutputStream(tmp);
-            fo.write(pos.getBytes("UTF-8"));
-            fo.flush();
-            fo.getFD().sync();
-            fo.close();
-            fo = null;
-            if (!tmp.renameTo(dst)) {
-                // 个别 FUSE 实现不支持 rename 覆盖已存在文件，先删再改名；仍失败就报错
-                dst.delete();
-                if (!tmp.renameTo(dst)) {
-                    Log.w(TAG, "pos.txt 改名失败：" + tmp + " -> " + dst);
-                    tmp.delete();
-                    return false;
-                }
-            }
-            return true;
-        } catch (Throwable t) {
-            Log.w(TAG, "写 pos.txt 失败", t);
-            tmp.delete();
+        PosFile.Result r = PosFile.save(d, pos);
+        if (r == PosFile.Result.DIR_UNUSABLE) {
+            Log.w(TAG, "pos.txt 目录不可用：" + d);
             return false;
-        } finally {
-            try { if (fo != null) fo.close(); } catch (Throwable ignored) { }
         }
+        if (r == PosFile.Result.RENAME_FAILED) {
+            Log.w(TAG, "pos.txt 改名失败，目录：" + d);
+            return false;
+        }
+        if (r == PosFile.Result.WRITE_FAILED) {
+            Log.w(TAG, "写 pos.txt 失败，目录：" + d);
+            return false;
+        }
+        return true;
     }
 
     private void startSvc() {

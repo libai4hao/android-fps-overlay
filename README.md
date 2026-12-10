@@ -110,7 +110,9 @@ tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
 tests/          单测（不需要真机）
   shell/run.sh            awk/sh：解析、钳制、丢弃、换行
   powershell/*.Tests.ps1  Pester：设备选择、日志汇总、路径探测
-  run-tests.ps1           本地一次跑完两组
+  java/src/.../Tests.java Java 纯函数：帧时间列、目录回退、pos.txt 原子写
+  docs/check.ps1          文档与代码一致性（版本号、协议、字段、阈值）
+  run-tests.ps1           本地一次跑完四组
 docs/           原理、构建、排错、数据格式、测试
 .github/        CI（shellcheck + Pester + APK 构建）与标签发布流水线
 ```
@@ -118,14 +120,15 @@ docs/           原理、构建、排错、数据格式、测试
 ## 开发与测试
 
 ```powershell
-pwsh -File tests\run-tests.ps1              # 两组都跑
+pwsh -File tests\run-tests.ps1              # 四组都跑
 pwsh -File tests\run-tests.ps1 -Only Pester # 只跑 PowerShell 侧
+pwsh -File tests\run-tests.ps1 -Only Java   # 只跑 Java 纯函数（不需要手机）
 bash tests/shell/run.sh                     # 只跑 awk/sh 侧（Git Bash 亦可）
 ```
 
 测试不依赖手机：`tests/fixtures/` 里放了真实的 `timestats -dump` 快照和构造的双图层快照，用来验证图层匹配（不会误取窗口层、不会命中相似包名）、多图层按帧差选层、帧差计算、越界丢弃、刷新率钳制与前台 Activity 解析。`fpsd.sh` 的主循环也在假 `dumpsys` / 假时钟下跑真脚本，覆盖退出游戏、发布失败、跨午夜、守护判活。详情见 [docs/testing.md](docs/testing.md)。
 
-CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 先重跑同一套测试（CI 的红点拦不住发布），再按标签检出源码（并核对 SHA）、用 secret 里的固定 keystore 构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases（缺 keystore secret 会直接失败，不会发出调试签名的包）。发布签名的配置见 [docs/build.md](docs/build.md#发布签名)。
+CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 与 Java 纯函数单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 先重跑同一套测试（CI 的红点拦不住发布），再按标签检出源码（并核对 SHA）、用 secret 里的固定 keystore 构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases（缺 keystore secret 会直接失败，不会发出调试签名的包）。发布签名的配置见 [docs/build.md](docs/build.md#发布签名)。
 
 ### 发版与补发
 

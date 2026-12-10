@@ -11,7 +11,7 @@
       4. overlay.state 的字段说明必须与 App 实际写的一致（beat/attached/retry/stopping/pos）
       5. README 里链接的 docs/*.md 必须存在
       6. 守护脚本的几个阈值必须与文档里的数字一致（30 / 120 / 2 / 6）
-      7. testing.md 必须写明 shell 与 Pester 两组的条数
+      7. testing.md 必须写明 shell / Pester / Java 三组的条数
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -126,7 +126,9 @@ Check '阈值数字与文档一致（30/120/2/6）' ($drift.Count -eq 0) ($drift
 # ---------- 7 测试条数声明 ----------
 $hasShellN = $testing -match 'shell 侧（\d+ 条'
 $hasPesterN = $testing -match 'Pester 侧（\d+ 条'
-Check 'testing.md 写明两组条数' ($hasShellN -and $hasPesterN) "shell=$hasShellN pester=$hasPesterN"
+$hasJavaN = $testing -match 'Java 侧（\d+ 条'
+Check 'testing.md 写明三组条数' ($hasShellN -and $hasPesterN -and $hasJavaN) `
+    "shell=$hasShellN pester=$hasPesterN java=$hasJavaN"
 
 Write-Host ''
 if ($failed -gt 0) {

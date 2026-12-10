@@ -8,7 +8,10 @@
 | --- | --- | --- | --- |
 | awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、脚本语法与换行 |
 | Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测 |
+| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间列的解析边界、共享目录回退、pos.txt 原子写的成功与三条失败路径 |
 | 真机冒烟 | `tools/start-mobile.ps1` 的第 5 步 | 一台手机 | 采集进程、守护进程、浮层窗口、读数格式与新鲜度（≤6 秒） |
+
+Java 侧只测"纯函数"：`Reading`（帧时间列、目录回退）和 `PosFile`（原子写 pos.txt）不 import 任何 `android.*`，单独用 `javac` 编这三个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
 
 ## 解析器的契约
 
@@ -89,16 +92,24 @@ Pester 侧（56 条）：
 - 包名校验：常见包名通过；单段、数字开头、空串，以及带 `;`、`&&`、换行、`$()` 的注入尝试全部拒绝
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
 
+Java 侧（24 条，不需要设备与 `android.jar`）：
+
+- `Reading.frameTime` 的边界：三列正常值四舍五入到一位（`16.06` → `16.1`）、整数 `16` → `16.0`；两列（`-- 0`，游戏不在前台）、第三列 `-` / 空串 / `null` / `0` / 负数一律不显示；`1000` 保留、`1000.4` 拒绝；非数字返回 `null`；多余列被忽略
+- `Reading.dirOr`：`getExternalFilesDir()` 有值就用它，返回 `null` 时退回 `/sdcard/Android/data/<包名>/files`（App 与服务必须落到同一个目录）
+- `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动
+
 ## 本地运行
 
 ```powershell
-pwsh -File tests\run-tests.ps1               # 三组
+pwsh -File tests\run-tests.ps1               # 四组
 pwsh -File tests\run-tests.ps1 -Only Shell   # 只 awk/sh
 pwsh -File tests\run-tests.ps1 -Only Pester  # 只 Pester
+pwsh -File tests\run-tests.ps1 -Only Java    # 只 Java 纯函数
 pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 ```
 
 - Windows 上 `-Only Shell` 先找 Git Bash（`C:\Program Files\Git\bin\bash.exe`）；一块都没有时退回 `system32\bash.exe`，即 WSL 的 bash（需要 WSL 能读到仓库所在盘符）
+- `-Only Java` 依次找 `JAVA_HOME`、PATH 里的 `javac`、`D:\dev\java` 等常见位置；编译只用 `-source 8 -target 8`，JDK 8 也能跑（不需要 11+，那是 `build-apk.ps1` 的要求）
 - 没有 Pester 时该组标记为"未执行"并返回非零，不会假装通过
 
 ## 文档一致性（`tests/docs/check.ps1`）
@@ -112,7 +123,7 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 5. `overlay.state` 的字段说明必须与 `OverlayService` 实际写的一致（`beat` / `attached` / `retry` / `stopping` / `pos`）
 6. README 里链接的 `docs/*.md` 必须存在
 7. 守护脚本的阈值必须与 `docs/architecture.md` 的数字一致（服务失联 30s、恢复退避 120s、状态心跳 2s、读数过期 6s）
-8. `docs/testing.md` 必须写明 shell 与 Pester 两组的条数
+8. `docs/testing.md` 必须写明 shell、Pester 与 Java 三组的条数
 
 （第 3–5、7 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 
@@ -121,7 +132,7 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 `.github/workflows/ci.yml` 三个 job 并行：
 
 1. `shell`：`shellcheck -s sh -S warning` 两个设备端脚本、`-s bash` 检查 `tests/shell/run.sh`，再跑 `bash tests/shell/run.sh`
-2. `pester`：安装 Pester 后跑 `tests/run-tests.ps1 -Only Pester`，再跑 `tests/docs/check.ps1`
+2. `pester`：安装 Pester 后跑 `tests/run-tests.ps1 -Only Pester`；再装 JDK 17 跑 `-Only Java`（纯函数单测，几秒）；最后跑 `tests/docs/check.ps1`
 3. `apk`：JDK 17 + runner 自带 Android SDK，跑 `tools/build-apk.ps1`，再断言包内有 `classes.dex`、签名可验、`aapt2 dump badging` 正常，产物上传为 artifact
 
 `release.yml` 在 `v*` 标签上复用同一构建，但**先重跑一遍测试门禁**（shellcheck + awk 单测 + Pester，参数与 `ci.yml` 相同），失败即停：CI 是另一个工作流，它的红点拦不住发布，只要标签指向的提交能编译出 APK 就会被发出去。之后再：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1）、生成 `app.apk.sha256` 一并上传、**手动触发时按输入的标签检出源码**（`checkout` 带 `ref`，并核对 HEAD 与 `refs/tags/<tag>` 的 SHA 一致，避免在同版本号的分支上构建出"看起来合法"的包）。
@@ -130,4 +141,5 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 
 - 解析类 bug：把出错的那段 `-dump` 输出存成 `tests/fixtures/xxx.txt`，在 `run.sh` 里加一条 `eq`
 - 逻辑类 bug：先在 `Common.ps1` 里找到对应纯函数，在 `Common.Tests.ps1` 补 `It`
+- Java 纯函数：能把逻辑从 Activity/Service 摘出来的就摘到 `Reading` / `PosFile`（不 import `android.*`），在 `tests/java/src/.../Tests.java` 加一条 `eq`；摘不动说明它依赖 Android 对象，属于真机冒烟的范畴
 - 不要在测试里连真机：需要设备状态的场景，一律构造字符串输入

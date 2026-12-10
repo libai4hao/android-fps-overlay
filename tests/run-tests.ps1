@@ -4,14 +4,15 @@
     本地跑全部测试（CI 里按同样的命令分组执行）。
 
 .DESCRIPTION
-    三组：
+    四组：
       Shell  - awk/sh 解析器单测（需要 bash；Windows 上用 Git Bash）
       Pester - tools/lib/Common.ps1 的纯函数单测
+      Java   - Reading / PosFile 的纯函数单测（需要 JDK，不需要 android.jar 与设备）
       Docs   - 文档与代码的一致性（版本号、协议列数、状态字段、阈值）
     任一失败即返回非零退出码。
 
 .PARAMETER Only
-    All（默认）/ Shell / Pester / Docs。
+    All（默认）/ Shell / Pester / Java / Docs。
 
 .EXAMPLE
     pwsh -File tests\run-tests.ps1
@@ -21,7 +22,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('All', 'Shell', 'Pester', 'Docs')]
+    [ValidateSet('All', 'Shell', 'Pester', 'Java', 'Docs')]
     [string]$Only = 'All'
 )
 
@@ -72,6 +73,14 @@ if ($Only -in @('All', 'Pester')) {
         $result = Invoke-Pester -Path $path -PassThru
         if ($result.FailedCount -gt 0) { $failed += "Pester（失败 $($result.FailedCount)）" }
     }
+}
+
+if ($Only -in @('All', 'Java')) {
+    Write-Host ''
+    Write-Host '== Java 单测（Reading / PosFile，纯函数）==' -ForegroundColor Cyan
+    # 同样直接 & 调用：由子脚本的 exit 码经 $LASTEXITCODE 带回
+    & (Join-Path $PSScriptRoot 'java/run.ps1')
+    if ($LASTEXITCODE -ne 0) { $failed += 'Java' }
 }
 
 if ($Only -in @('All', 'Docs')) {
