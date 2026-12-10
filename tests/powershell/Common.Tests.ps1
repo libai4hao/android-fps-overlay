@@ -467,3 +467,41 @@ Describe 'Test-AndroidPackageName' {
         Test-AndroidPackageName -Name 'com.example.`game' | Should -BeFalse
     }
 }
+
+Describe 'ConvertFrom-OverlayState' {
+    It '解析完整的五行' {
+        $s = ConvertFrom-OverlayState -Text 'beat=1765400000 attached=1 retry=0 stopping=0 pos=top_right'
+        $s.Beat | Should -Be 1765400000
+        $s.Attached | Should -BeTrue
+        $s.Retry | Should -Be 0
+        $s.Stopping | Should -BeFalse
+        $s.Pos | Should -Be 'top_right'
+    }
+
+    It '关闭中：stopping=1、未挂载、重试 7 次' {
+        $s = ConvertFrom-OverlayState -Text 'beat=1765400005 attached=0 retry=7 stopping=1 pos=bottom_left'
+        $s.Attached | Should -BeFalse
+        $s.Retry | Should -Be 7
+        $s.Stopping | Should -BeTrue
+        $s.Pos | Should -Be 'bottom_left'
+    }
+
+    It '末尾换行、缺 pos 也能解析（Pos 为空串）' {
+        $s = ConvertFrom-OverlayState -Text "beat=42 attached=1 retry=0 stopping=0`n"
+        $s.Beat | Should -Be 42
+        $s.Pos | Should -Be ''
+    }
+
+    It '缺 beat 视为没有状态，返回 $null' {
+        ConvertFrom-OverlayState -Text 'attached=1 retry=0 stopping=0 pos=top_left' | Should -BeNullOrEmpty
+    }
+
+    It 'beat 不是整数返回 $null（不能当成 0）' {
+        ConvertFrom-OverlayState -Text 'beat=abc attached=1 retry=0 stopping=0 pos=top_left' | Should -BeNullOrEmpty
+    }
+
+    It '空串与 $null 返回 $null' {
+        ConvertFrom-OverlayState -Text '' | Should -BeNullOrEmpty
+        ConvertFrom-OverlayState -Text $null | Should -BeNullOrEmpty
+    }
+}

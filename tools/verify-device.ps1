@@ -1,0 +1,177 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    设备侧回归冒烟：验证 Service 真的在跑、浮层挂上了、关闭后不复活、再拉起能恢复。
+
+.DESCRIPTION
+    与 start-mobile.ps1 的分工：
+      start-mobile  部署（推脚本、起进程、拉起 App），自检"东西在不在 + 读数新不新"；
+      verify-device 回归（不重新部署），断言那几个只有真机才能验证的状态迁移：
+        1. 设备在线、App 已安装、设备上已有 overlay.state
+        2. beat 在 3 秒内前进（Service 没停、没被冻结）
+        3. attached=1（addView 成功；为 0 且 retry>0 多半是悬浮窗权限）
+        4. 发 pos=off 后 10 秒内 stopping=1，且 beat 停止前进
+        5. 再等 35 秒（guard 的失联阈值是 30 秒），beat 仍不变 —— 用户关了就不许自己复活
+        6. 发 pos=top_left 后 12 秒内 stopping 回到 0、beat 恢复前进
+
+    全部用 overlay.state 与 pid 判断，不解析 dumpsys 文案（ROM 之间不一样）。
+    退出码：0 全过，1 有失败（可以直接进 CI 之外的发布前检查清单）。
+
+.PARAMETER Serial
+    指定设备序列号。多台在线时必填。
+
+.PARAMETER Adb
+    adb 可执行文件路径，默认自动探测。
+
+.PARAMETER SkipLifecycle
+    只跑 1–3（状态与心跳），不发 off / 恢复命令——不想打断正在用的浮层时用。
+
+.PARAMETER ClosedWaitSec
+    发 off 之后等多久确认"没复活"。默认 35 秒，比 guard 的 30 秒失联阈值多 5 秒。
+
+.EXAMPLE
+    pwsh -File tools\verify-device.ps1
+
+.EXAMPLE
+    pwsh -File tools\verify-device.ps1 -SkipLifecycle
+#>
+[CmdletBinding()]
+param(
+    [string]$Serial,
+    [string]$Adb,
+    [switch]$SkipLifecycle,
+    [int]$ClosedWaitSec = 35
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+. (Join-Path $PSScriptRoot 'lib\Common.ps1')
+
+$appPkg = 'com.doubao.fpsoverlay'
+$statePath = "/sdcard/Android/data/$appPkg/files/overlay.state"
+$fpsPath = "/sdcard/Android/data/$appPkg/files/fps.txt"
+$results = @()
+
+function Add-Check([string]$Name, [bool]$Ok, [string]$Detail) {
+    $script:results += [pscustomobject]@{ Name = $Name; Ok = $Ok; Detail = $Detail }
+    if ($Ok) {
+        Write-Host "PASS  $Name" -ForegroundColor Green
+    } else {
+        Write-Host "FAIL  $Name" -ForegroundColor Red
+        if ($Detail) { Write-Host "        $Detail" -ForegroundColor Yellow }
+    }
+}
+
+# USB 侧偶发掉线：读命令失败就重选设备再试，仍失败返回空串（调用方按"未知"处理）
+function Invoke-Shell([string]$cmd) {
+    for ($i = 0; $i -lt 3; $i++) {
+        $r = & $script:adb -s $script:dev shell $cmd 2>$null
+        if ($LASTEXITCODE -eq 0) { return ($r | Out-String).Trim() }
+        Start-Sleep -Milliseconds 800
+        try { $script:dev = Select-AdbDevice -Devices (Get-AdbDeviceList -AdbPath $script:adb) -Serial $Serial } catch { }
+    }
+    return ''
+}
+
+function Read-State {
+    $txt = Invoke-Shell "cat $statePath 2>/dev/null"
+    return ConvertFrom-OverlayState -Text $txt
+}
+
+function Wait-Until([scriptblock]$Cond, [int]$TimeoutSec, [int]$IntervalMs = 1000) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        if (& $Cond) { return $true }
+        Start-Sleep -Milliseconds $IntervalMs
+    }
+    return $false
+}
+
+Write-Host '1) 设备与应用...'
+try {
+    $adb = Resolve-AdbPath -Given $Adb
+    $dev = Select-AdbDevice -Devices (Get-AdbDeviceList -AdbPath $adb) -Serial $Serial
+} catch {
+    Add-Check '设备在线' $false $_.Exception.Message
+    Write-Host ''
+    Write-Host '冒烟未执行：先跑 pwsh -File tools\start-mobile.ps1 部署一次。' -ForegroundColor Yellow
+    exit 1
+}
+Add-Check '设备在线' $true $dev
+Write-Host "   adb : $adb"
+Write-Host "   设备: $dev"
+
+$installed = (Invoke-Shell "pm list packages $appPkg") -match "package:$([regex]::Escape($appPkg))"
+Add-Check 'App 已安装' ([bool]$installed) '没装就先用 start-mobile.ps1 部署'
+
+$st = Read-State
+if ($null -eq $st) {
+    Add-Check 'overlay.state 可读' $false "读不到 $statePath（App 不是 1.4.7+，或 Service 没启动）"
+    Write-Host ''
+    Write-Host '冒烟中止：没有状态文件，后续断言都无从判断。' -ForegroundColor Yellow
+    exit 1
+}
+Add-Check 'overlay.state 可读' $true "beat=$($st.Beat) attached=$($st.Attached) retry=$($st.Retry) stopping=$($st.Stopping) pos=$($st.Pos)"
+
+Write-Host ''
+Write-Host '2) 心跳与浮层...'
+$beat0 = $st.Beat
+Start-Sleep -Seconds 3
+$st = Read-State
+$beat1 = if ($st) { $st.Beat } else { -1 }
+Add-Check '心跳在前进（3 秒）' ($st -ne $null -and $beat1 -gt $beat0) "beat $beat0 -> $beat1（Service 停了或被系统冻结）"
+Add-Check '浮层已挂载（attached=1）' ($st -ne $null -and $st.Attached) `
+    "attached=0 retry=$($st.Retry)：多半是悬浮窗权限没开，或 addView 还在重试"
+
+# 只验格式，不验新鲜度：新鲜度是 start-mobile 自检的职责，这里不重复一套口径
+$reading = Invoke-Shell "head -n 1 $fpsPath 2>/dev/null"
+$readOk = ($reading -match '^(--|\d{1,3})\s+\d{1,3}(?:\s+(?:\d+(?:\.\d+)?|-))?\s*$')
+Add-Check '读数格式合法' $readOk ('首行=[' + $reading + ']（应为 <fps> <hz> [帧间隔P95] 或 -- 0）')
+
+if ($SkipLifecycle) {
+    Write-Host ''
+    Write-Host '（-SkipLifecycle：跳过关闭/恢复两项）' -ForegroundColor DarkGray
+} else {
+    Write-Host ''
+    Write-Host '3) 关闭后不复活...'
+    $beforeOff = $st.Beat
+    $out = Invoke-Shell "am start-foreground-service -n $appPkg/.OverlayService --es pos off"
+    if ($out) { Write-Host "   $out" -ForegroundColor DarkGray }
+
+    $stopped = Wait-Until { $s = Read-State; $s -ne $null -and $s.Stopping } 10
+    $st = Read-State
+    Add-Check '收到 off 后 stopping=1' ([bool]$stopped) `
+        "10 秒内状态文件没写出 stopping=1（当前：$(if ($st) { "stopping=$($st.Stopping) beat=$($st.Beat)" } else { '读不到' })）"
+
+    $frozenBeat = if ($st) { $st.Beat } else { $beforeOff }
+    Write-Host "   等 $ClosedWaitSec 秒确认没有心跳恢复..." -ForegroundColor DarkGray
+    $resumed = Wait-Until { $s = Read-State; $s -ne $null -and $s.Beat -gt $frozenBeat } $ClosedWaitSec
+    $st = Read-State
+    Add-Check "关闭后 $ClosedWaitSec 秒内没有复活" (-not $resumed) `
+        "beat 从 $frozenBeat 前进到 $(if ($st) { $st.Beat } else { '?' })：guard 又把服务拉起来了（应看 stopping=1 时不动）"
+
+    Write-Host ''
+    Write-Host '4) 重新拉起...'
+    $out = Invoke-Shell "am start-foreground-service -n $appPkg/.OverlayService --es pos top_left"
+    if ($out) { Write-Host "   $out" -ForegroundColor DarkGray }
+
+    $back = Wait-Until {
+        $s = Read-State
+        $s -ne $null -and (-not $s.Stopping) -and $s.Beat -gt $frozenBeat
+    } 12
+    $st = Read-State
+    Add-Check '恢复后停止位归零且心跳继续' ([bool]$back) `
+        "当前：$(if ($st) { "stopping=$($st.Stopping) beat=$($st.Beat) attached=$($st.Attached)" } else { '读不到状态' })"
+    if ($st) { Write-Host "   位置：$($st.Pos)（pos.txt 未被本脚本改动）" -ForegroundColor DarkGray }
+}
+
+Write-Host ''
+$failed = @($results | Where-Object { -not $_.Ok })
+if ($failed.Count -gt 0) {
+    Write-Host "设备冒烟：通过 $(@($results).Count - $failed.Count)，失败 $($failed.Count)" -ForegroundColor Red
+    exit 1
+}
+Write-Host "设备冒烟：通过 $(@($results).Count)，失败 0" -ForegroundColor Green
+Write-Host '注意：游戏内帧率、冻结解冻、120/60Hz 切换仍要人看一眼（见 docs/testing.md）。' -ForegroundColor DarkGray
+# 显式 exit 0：被别的脚本用 & 调用时，不写会保留上一条外部命令的 $LASTEXITCODE
+exit 0

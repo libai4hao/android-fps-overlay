@@ -9,7 +9,7 @@
 | awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、脚本语法与换行 |
 | Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测 |
 | Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间列的解析边界、共享目录回退、pos.txt 原子写的成功与三条失败路径 |
-| 真机冒烟 | `tools/start-mobile.ps1` 的第 5 步 | 一台手机 | 采集进程、守护进程、浮层窗口、读数格式与新鲜度（≤6 秒） |
+| 真机冒烟 | `tools/start-mobile.ps1` 第 5 步、`tools/verify-device.ps1` | 一台手机 | 部署自检（进程、守护、窗口、读数新鲜度 ≤6 秒）；回归冒烟（心跳前进、`attached`、关闭不复活、恢复） |
 
 Java 侧只测"纯函数"：`Reading`（帧时间列、目录回退）和 `PosFile`（原子写 pos.txt）不 import 任何 `android.*`，单独用 `javac` 编这三个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
 
@@ -79,7 +79,7 @@ shell 侧（125 条，全部不需要网络）：
 - 子 shell 假象：造一个"父进程 + 它 fork 的子进程"都在匹配列表里（真的父子关系），guard 不得记"发现 2 个"，也不得杀掉父进程
 - `sh -n` 语法检查；七个设备端文件不得含 CRLF
 
-Pester 侧（56 条）：
+Pester 侧（62 条）：
 
 - `adb devices` 输出解析：表头、守护进程日志、`offline` / `unauthorized` 都要正确处理
 - 设备选择：唯一在线、指定序列号、指定了离线设备、无设备、多台在线（后三种必须报错）
@@ -91,6 +91,7 @@ Pester 侧（56 条）：
 - ADB 探测三态：进程数、`adb` 失败、输出不可解析必须区分成 Running / Missing / Unknown，只有 Missing 允许自动拉起
 - 包名校验：常见包名通过；单段、数字开头、空串，以及带 `;`、`&&`、换行、`$()` 的注入尝试全部拒绝
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
+- `overlay.state` 解析（`ConvertFrom-OverlayState`）：完整五行；关闭中（`stopping=1`、`attached=0`、`retry=7`）；末尾换行、缺 `pos` 时 `Pos` 为空串；缺 `beat` 或 `beat` 非整数时返回 `$null`（那是"没有状态"，不能当成心跳 0 去比较）
 
 Java 侧（27 条，不需要设备与 `android.jar`）：
 
@@ -111,6 +112,24 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 - Windows 上 `-Only Shell` 先找 Git Bash（`C:\Program Files\Git\bin\bash.exe`）；一块都没有时退回 `system32\bash.exe`，即 WSL 的 bash（需要 WSL 能读到仓库所在盘符）
 - `-Only Java` 依次找 `JAVA_HOME`、PATH 里的 `javac`、`D:\dev\java` 等常见位置；编译只用 `-source 8 -target 8`，JDK 8 也能跑（不需要 11+，那是 `build-apk.ps1` 的要求）
 - 没有 Pester 时该组标记为"未执行"并返回非零，不会假装通过
+
+## 设备冒烟（`tools/verify-device.ps1`）
+
+`start-mobile.ps1` 负责部署与"东西在不在"；`verify-device.ps1` 只做回归、不重新部署，专门断言只有真机才能看出来的状态迁移：
+
+1. 设备在线、App 已安装、`files/overlay.state` 可读
+2. `beat` 在 3 秒内前进（Service 没停、也没被系统冻结）
+3. `attached=1`（为 0 且 `retry>0` 时提示悬浮窗权限）
+4. 发 `--es pos off` 后 10 秒内 `stopping=1`，且心跳停止
+5. 再等 35 秒（比 guard 的 30 秒失联阈值多 5 秒），心跳仍不变——用户关了就不许自己复活
+6. 发 `--es pos top_left` 后 12 秒内 `stopping` 归零、心跳恢复
+
+```powershell
+pwsh -File tools\verify-device.ps1                  # 全跑（会短暂关掉浮层再拉起）
+pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，不打断正在用的浮层
+```
+
+退出码 0 全过、1 有失败。断言只用 `overlay.state` 与进程数，不解析 `dumpsys` 文案（ROM 之间文案不一样，匹配行尾 `}` 那种写法在真机上经常对不上）。游戏内帧率、冻结后被广播唤醒、120/60Hz 切换这三类仍然要人看一眼，脚本代替不了。它不进 CI：托管 runner 没有设备。
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
@@ -142,4 +161,5 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 - 解析类 bug：把出错的那段 `-dump` 输出存成 `tests/fixtures/xxx.txt`，在 `run.sh` 里加一条 `eq`
 - 逻辑类 bug：先在 `Common.ps1` 里找到对应纯函数，在 `Common.Tests.ps1` 补 `It`
 - Java 纯函数：能把逻辑从 Activity/Service 摘出来的就摘到 `Reading` / `PosFile`（不 import `android.*`），在 `tests/java/src/.../Tests.java` 加一条 `eq`；摘不动说明它依赖 Android 对象，属于真机冒烟的范畴
+- 设备状态类：能被字符串驱动的解析放 `Common.ps1`（如 `ConvertFrom-OverlayState`），在 Pester 里覆盖；只有真机才有的状态迁移写进 `verify-device.ps1`，不要塞进 `run-tests.ps1`——那会让没有设备的人一跑就红
 - 不要在测试里连真机：需要设备状态的场景，一律构造字符串输入

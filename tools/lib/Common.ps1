@@ -359,6 +359,39 @@ function ConvertFrom-DaemonProbe {
     return [pscustomobject]@{ Known = $false; Fpsd = $null; Guard = $null; Reason = $reason }
 }
 
+function ConvertFrom-OverlayState {
+    <#
+    .SYNOPSIS 解析 OverlayService 写的 files/overlay.state（一行 key=value）。
+    .DESCRIPTION
+        字段：beat（秒级时间戳）/ attached（0|1）/ retry（int）/ stopping（0|1）/ pos。
+        beat 缺失或不是整数时返回 $null：那是"没有状态"，不能当成"心跳为 0"去比较，
+        否则设备一忙、cat 读失败会把"查不到"误判成"服务刚重启"。
+    .PARAMETER Text
+        cat overlay.state 的输出；$null / 空串表示设备上还没有这个文件。
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Text
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $map = @{}
+    foreach ($m in [regex]::Matches($Text, '([A-Za-z_]+)=([^\s]*)')) {
+        $map[$m.Groups[1].Value] = $m.Groups[2].Value
+    }
+    $beat = 0
+    if (-not $map.ContainsKey('beat') -or -not [int]::TryParse($map['beat'], [ref]$beat)) { return $null }
+    $retry = 0
+    if ($map.ContainsKey('retry')) { [void][int]::TryParse($map['retry'], [ref]$retry) }
+    return [pscustomobject]@{
+        Beat     = $beat
+        Attached = ($map['attached'] -eq '1')
+        Retry    = $retry
+        Stopping = ($map['stopping'] -eq '1')
+        Pos      = if ($map.ContainsKey('pos')) { $map['pos'] } else { '' }
+    }
+}
+
 # ---------------- Android SDK / JDK 定位（构建脚本用） ----------------
 function Get-AndroidSdkRoot {
     <#

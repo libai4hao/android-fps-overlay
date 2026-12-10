@@ -37,6 +37,7 @@
 - 新增：P95 桶整体消失 / 窗口内新增分桶、双读数按 mtime 择优唤醒、Service 状态文件缺失 / 过期 / 新鲜 / `pos=off` 四种情形、去重按启动时间与 `fpsd.pid` 选实例、看护三态探测、自检 Unknown。
 - 新增 `tests/docs/check.ps1`（8 条文档一致性：版本号、三列协议、`overlay.state` 字段、阈值数字、README 引用的文档是否存在），`tests/run-tests.ps1 -Only Docs` 与 CI 都会跑——这次就是这么发现"文档写着 `16.0ms`、代码其实是整数毫秒"的。
 - 新增 Java 纯函数单测（27 条，`tests/java/`）：把 `MainActivity.writePos()` 的原子写抽成 `PosFile`、把帧时间列解析与目录回退抽成 `Reading`，两者都不 import `android.*`，用普通 `javac` / `java` 就能跑，不需要 `android.jar`、不需要设备、不引入 Gradle。覆盖帧时间列的每个边界（两列、`-`、0、负数、1000 边界、非数字）和 `pos.txt` 的全部失败路径（目录建不出来、改名失败不留 `.tmp`、临时文件写不出来），这几处以前只能靠真机或翻日志。发布门禁（`release.yml`）与 CI 使用同一组参数重跑。
+- 新增设备侧回归冒烟 `tools/verify-device.ps1`（+`.cmd`）：不重新部署，只断言设备上只有跑起来才能验证的 6 项——设备与安装、`overlay.state` 可读、心跳 3 秒内前进、`attached=1`、`pos=off` 后 10 秒内 `stopping=1` 且心跳停止、再等 35 秒不复活、`top_left` 后 12 秒内恢复。`overlay.state` 的解析抽成 `ConvertFrom-OverlayState`，补 6 条 Pester（共 62 条）；断言只看状态文件与进程数，不解析 `dumpsys` 文案。
 - 全量：`bash tests/shell/run.sh`、`pwsh tests/run-tests.ps1 -Only Pester` 与 `-Only Java` 均通过。
 
 ## 1.4.6（2026-12-11）

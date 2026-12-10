@@ -1,0 +1,17 @@
+@echo off
+chcp 65001 >nul
+setlocal
+rem ????????Service ?????????????????????
+rem ? keepalive.cmd ????? pwsh 7??????????? Windows PowerShell 5.1?
+set "PS="
+where pwsh >nul 2>nul && set "PS=pwsh"
+if not defined PS where powershell >nul 2>nul && set "PS=powershell"
+if not defined PS (
+    echo ??? PowerShell 7 ? Windows PowerShell?
+    pause
+    exit /b 1
+)
+"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0verify-device.ps1" %*
+set "RC=%errorlevel%"
+if not "%RC%"=="0" pause
+exit /b %RC%
