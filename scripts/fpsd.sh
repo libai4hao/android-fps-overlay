@@ -288,8 +288,14 @@ while true; do
   if [ "$fg" = "-1" ] || [ $((now - fg_checked_at)) -ge 10000 ]; then
     was=$fg
     if probe_fg; then
-      # 回到游戏：清掉"这次退出已经清过"的标记，下次退出再清一次
-      [ "$was" = "0" ] && [ "$fg" = "1" ] && exit_cleared=0
+      if [ "$fg" = "1" ] && [ "$was" != "1" ]; then
+        # 进入游戏（或进程刚起来就已在游戏里）：先清一次累计记录，把对局期间要解析的记录集
+        # 压到"这一局自己碰过的图层"。进入时基线本来就要重建（prevt=0），清不丢读数。
+        exit_cleared=0
+        timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+        timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
+        echo "$(date +%T) 进入 $TARGET_PKG，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
+      fi
     else
       # 探不到（dumpsys 被限流 / 超时，或 pid/adj 读不到）：不能当成"退到后台"——那会让浮层
       # 白藏 10 秒。保持上一次判断，3 秒后再试；首轮就拿不到输出时先按前台试采样。
