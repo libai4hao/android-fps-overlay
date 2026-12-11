@@ -30,7 +30,7 @@ final class HistorySource {
     private static final String TAG = "FpsOverlay";
     /** fps.txt 超过这个时长没更新就认为采集没在跑（采集每 2 秒写一次） */
     private static final long COLLECTING_MS = 15000;
-    /** 单行数保护：一天最多 86400 行，读到 2 万行说明文件不对，别把内存吃光 */
+    /** 单文件行数保护：一天最多 86400 行，读到 4 万行说明文件不对，别把内存吃光 */
     private static final int MAX_LINES_PER_FILE = 40000;
 
     interface Callback {

@@ -8,11 +8,15 @@
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
-      4. overlay.state 的字段说明必须与 App 实际写的一致（beat/attached/retry/stopping/pos）
-      5. README 里链接的 docs/*.md 必须存在
-      6. 守护脚本的几个阈值必须与文档里的数字一致（30 / 120 / 2 / 6）
-      7. testing.md 必须写明 shell / Pester / Java 三组的条数
-      8. fpsd.sh 的 CSV_HEADER 必须是十列，且与 data-format.md 里的示例逐字一致
+      4. README 与 data-format 都必须写全 `<fps> <hz> <帧间隔P95>`
+      5. overlay.state 的字段说明必须与 App 实际写的一致（beat/attached/retry/stopping/pos）
+      6. README 里链接的 docs/*.md 必须存在
+      7. 守护脚本的几个阈值必须与文档里的数字一致（30 / 120 / 2 / 6）
+      8. testing.md 必须写明 shell / Pester / Java 三组的条数，Java 与用例数比对
+      9. fpsd.sh 的 CSV_HEADER 必须是十列，且与 data-format.md 里的示例逐字一致
+     10. App 解析用的 HistoryStore.HEADER 必须与脚本写出的 CSV_HEADER 逐字相同
+     11. 低帧与切局常量（45 / 30 / 3）必须与 data-format.md 写的一致
+     12. 汇总表头必须是 12 列、以 max_interval_p95 结尾，且 data-format.md 提到该列名
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -145,6 +149,37 @@ $csvCols = if ($csvHeader) { ($csvHeader -split ',').Count } else { 0 }
 Check 'CSV 表头十列且与文档示例一致' `
     ($csvCols -eq 10 -and $csvHeader -match ',pkg$' -and $dataFmt.Contains($csvHeader)) `
     "CSV_HEADER=[$csvHeader] 列数=$csvCols 文档含该行=$($dataFmt.Contains($csvHeader))"
+
+# ---------- 9 App 解析表头 == 脚本写出表头 ----------
+# 两边各写一份"十列的字符串"是刻意的（App 不能读 shell 脚本的变量），但也正是最容易
+# 一边加列、另一边忘掉的地方。列名漂一个字符，App 就按错的列取 fps，页面上全是 0。
+$store = Read-Text 'app/src/com/doubao/fpsoverlay/HistoryStore.java'
+$appHeader = if ($store -match '(?s)String HEADER\s*=\s*"([^"]+)"') { $Matches[1] } else { '' }
+Check 'App 解析表头与脚本写出表头一致' `
+    ($appHeader -ne '' -and $appHeader -eq $csvHeader) `
+    "HistoryStore.HEADER=[$appHeader] fpsd.CSV_HEADER=[$csvHeader]"
+
+# ---------- 10 低帧与切局常量 ----------
+# 口径在代码里是三个 int，在 data-format.md 里是三句中文；改一处忘另一处，UI 与导出就会
+# 各按各的阈值算（1.5.0 之前就讨论过这个坑）。
+$lowFps = if ($store -match 'LOW_FPS\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
+$gapSec = if ($store -match 'GAP_SEC\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
+$segSec = if ($store -match 'SEG_MIN_SEC\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
+$docLow = $dataFmt -match ('fps < ' + $lowFps)
+$docGap = $dataFmt -match ('> ' + $gapSec + ' 秒')
+$docSeg = $dataFmt -match ('≥ ' + $segSec + ' 秒')
+Check '低帧与切局常量与 data-format 一致' `
+    ($lowFps -gt 0 -and $gapSec -gt 0 -and $segSec -gt 0 -and $docLow -and $docGap -and $docSeg) `
+    "代码 $lowFps/$gapSec/$segSec，文档命中 低帧=$docLow 断档=$docGap 成段=$docSeg"
+
+# ---------- 11 汇总表头 ----------
+# 列名里带 max_ 就是为了不让人把"局内 interval_p95 的最大值"误读成重算的全局分位数；
+# 名字被改回 interval_p95 就等于把那个歧义又放回文档里。
+$summaryHeader = if ($store -match '(?s)String SUMMARY_HEADER\s*=\s*"([^"]+)"') { $Matches[1] } else { '' }
+$summaryCols = if ($summaryHeader) { ($summaryHeader -split ',').Count } else { 0 }
+Check '汇总表头 12 列且以 max_interval_p95 结尾' `
+    ($summaryCols -eq 12 -and $summaryHeader -match ',max_interval_p95$' -and $dataFmt.Contains('max_interval_p95')) `
+    "SUMMARY_HEADER=[$summaryHeader] 列数=$summaryCols 文档提到=$($dataFmt.Contains('max_interval_p95'))"
 
 Write-Host ''
 if ($failed -gt 0) {

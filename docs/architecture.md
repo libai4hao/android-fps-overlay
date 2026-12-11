@@ -239,7 +239,7 @@ guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`�
 | target | 影响 | 处置 |
 | --- | --- | --- |
 | 31（Android 12） | 后台启动前台服务受限；`exported` 必填 | `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` 在豁免清单里，四个组件早已显式 `exported`，无需改 |
-| 33（Android 13） | `POST_NOTIFICATIONS` 变运行时权限 | `MainActivity` 首次交互式打开时申请一次；**拒绝也只影响通知栏条目**，服务与浮层照常，绝不因此停服务 |
+| 33（Android 13） | `POST_NOTIFICATIONS` 变运行时权限 | 1.5.0 起主界面是历史页，所以由 `HistoryActivity` 首次交互式打开时申请一次（设置页自检那一行也能补申请）；**拒绝也只影响通知栏条目**，服务与浮层照常，绝不因此停服务 |
 | 35（Android 15） | `BOOT_COMPLETED` 不得拉起 dataSync / camera / mediaPlayback 等类型；**后台启动前台服务的豁免收紧了**：持有 `SYSTEM_ALERT_WINDOW` 不再自动等于"可以从后台起 FGS"，还要求此刻已经有可见的悬浮窗 | `specialUse` 不在开机限制列表，开机自启仍可。升级 targetSdk 35 前必须实测 `WakeReceiver` 这条路径（它先 `startForegroundService`、再由 Service 建窗口，而窗口初始是 `GONE`，正好落在"没有可见窗口"那一侧）；不行就退回 `am start MainActivity`，代价是对局中闪一下界面 |
 | 36/37 | 延续 34 的类型校验；本项目无 native 库，无 16KB page 问题 | 回归为主 |
 
@@ -269,16 +269,27 @@ app/res/values/colors.xml       ic_launcher_background = #10151B
 
 ## 12. 历史页与导出
 
-界面只有三页，都不申请额外权限：
+三个页面加一个透明入口，都不申请额外权限：
 
 ```
 MainActivity      透明入口，只做分发：--es pos / --ez silent 处理完立刻 finish，
                   普通打开转 HistoryActivity（历史页是主界面）
-HistoryActivity   历史列表：时间（今天/昨天/近 7 天/任选）、游戏（≥2 个包名才出现）、
-                  低帧三档筛选；底部两个导出按钮（明细 / 汇总）
+HistoryActivity   历史列表：时间（今天 / 昨天 / 近 7 天 / 选日期…）、游戏（≥2 个包名才出现）、
+                  只看低帧开关；底部两个导出按钮（明细 / 汇总）
 SessionActivity   单局详情：摘要 + 低帧段列表，可只导出这一局
-SettingsActivity  位置六档、关闭浮层、状态自检（悬浮窗/通知权限、采集是否在跑、历史体积）
+SettingsActivity  位置六档、关闭浮层、状态自检（悬浮窗/通知权限、浮层服务、
+                  采集脚本、历史文件数与体积、最新数据时间）
 ```
+
+三页都在 `setContentView` 之前 `requestWindowFeature(FEATURE_NO_TITLE)`（1.5.1 起）：系统标题栏与页内标题重复，而且会把筛选条往下挤。
+
+| 自检项 | 数据来源 | 判据 |
+| --- | --- | --- |
+| 浮层服务 | `files/overlay.state` 的 `beat` | ≤30 秒算运行中；点一下能拉起服务，2.5 秒后自动刷新 |
+| 采集脚本 | `fpsd.beat` → 今天的历史文件 → `fps.txt` | 三档递退（20s / 150s / 15s），1.5.2 起不再只看 `fps.txt`——它只在游戏前台写，在桌面上永远是旧的 |
+| 最新数据 | `files/history/` 里最新文件的 mtime | 1.5.3 起用这个替代「最近一次采集」，后者读的是同一个 `fps.txt`，会与上一行自相矛盾 |
+
+`采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）。
 
 数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，91 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
 

@@ -45,7 +45,7 @@ final class HistoryStore {
         final int intervalP95;      // -1 = 没有数据
         final String pkg;           // 空串 = 老文件没有 pkg 列
 
-        /** 合并多文件、跨午夜后的连续秒（同一天内单调不减） */
+        /** 排序归一后的当天秒（同一天内单调不减；不做跨午夜 +24h 折算，一局不跨日） */
         int sec;
 
         Row(String raw, String time, int tod, int fps, int hz, String note,
@@ -166,7 +166,7 @@ final class HistoryStore {
     }
 
     /**
-     * 解析若干行（可以来自同一天多个文件），按当天时间排序、去重、跨午夜累加连续秒。
+     * 解析若干行（可以来自同一天多个文件），按当天时间排序、去重、把校时回拨的秒钳成单调不减。
      * 坏行（列不够、时间不合法、既没有帧率又不是 exit_game）直接跳过，不抛异常——
      * 采集侧正在写的最后一行可能是半截的。
      */
