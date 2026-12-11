@@ -502,6 +502,23 @@ Describe 'ConvertFrom-AdbInstallFailure' {
     }
 }
 
+Describe 'Compare-VersionString' {
+    It '相同版本返回 0，缺的段按 0 补齐' {
+        Compare-VersionString -Left '1.4.8' -Right '1.4.8' | Should -Be 0
+        Compare-VersionString -Left '1.4' -Right '1.4.0' | Should -Be 0
+    }
+
+    It '按数字比大小，不按字符串' {
+        Compare-VersionString -Left '1.10' -Right '1.9' | Should -Be 1
+        Compare-VersionString -Left '1.4.7' -Right '1.4.10' | Should -Be -1
+    }
+
+    It '解析不出来时返回 0（比不出来，不能拿它跳过安装）' {
+        Compare-VersionString -Left '' -Right '1.4.8' | Should -Be 0
+        Compare-VersionString -Left '1.4.8-beta' -Right '1.4.8' | Should -Be 0
+    }
+}
+
 Describe 'Test-AndroidPackageName' {
     It '接受常见包名' {
         Test-AndroidPackageName -Name 'com.tencent.tmgp.dfm' | Should -BeTrue

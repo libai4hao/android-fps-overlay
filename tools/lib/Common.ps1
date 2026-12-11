@@ -601,6 +601,41 @@ function Resolve-KeystorePass {
     return ''
 }
 
+function Compare-VersionString {
+    <#
+    .SYNOPSIS 比较两个 versionName（按数字段），返回 1 / 0 / -1。
+    .DESCRIPTION
+        只用于"手机上装的是不是已经等于这个包"，不做完整 semver：段数不同按 0 补齐，
+        任一侧解析不出数字就返回 0（判"比不出来"，调用方按需要装处理，不要因为猜错而跳过）。
+    #>
+    [CmdletBinding()]
+    param([string]$Left, [string]$Right)
+
+    $parse = {
+        param($v)
+        if (-not $v) { return $null }
+        $parts = @($v.Trim() -split '\.')
+        $nums = @()
+        foreach ($p in $parts) {
+            if ($p -notmatch '^\d+$') { return $null }
+            $nums += [int]$p
+        }
+        return $nums
+    }
+    # `return $null` 在脚本块里会输出一个 $null 元素，这里先滤掉，再按"段数 0 = 比不出来"处理
+    $a = @(@(& $parse $Left) | Where-Object { $null -ne $_ })
+    $b = @(@(& $parse $Right) | Where-Object { $null -ne $_ })
+    if ($a.Count -eq 0 -or $b.Count -eq 0) { return 0 }
+    $n = [Math]::Max($a.Count, $b.Count)
+    for ($i = 0; $i -lt $n; $i++) {
+        $x = if ($i -lt $a.Count) { $a[$i] } else { 0 }
+        $y = if ($i -lt $b.Count) { $b[$i] } else { 0 }
+        if ($x -gt $y) { return 1 }
+        if ($x -lt $y) { return -1 }
+    }
+    return 0
+}
+
 function ConvertFrom-AdbInstallFailure {
     <#
     .SYNOPSIS 把 adb install 的失败输出归成三类，决定是"换签名要卸载"还是"真失败"。

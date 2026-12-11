@@ -88,6 +88,32 @@ pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\fps-overlay.jks -K
 pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overlay\fps-overlay.jks
 ```
 
+## 更新流程（一条命令，不重装、不重授权、不重配置）
+
+```powershell
+pwsh -File tools\update.ps1          # 取最新 Release，覆盖安装，装完自检
+pwsh -File tools\update.ps1 -Force   # 同版本也强装（改完脚本要重推时用）
+```
+
+它做的事：`gh release download` 取最新发布包（校验 `app.apk.sha256`）→ 版本相同就跳过 → 否则调 `install-apk.ps1` 覆盖安装 → 装完检查版本、悬浮窗权限、`pos.txt`、`overlay.state`，缺哪项就直说。
+
+**为什么这样更新不会丢东西**：`adb install -r` 在**同签名**下是原地替换，不卸载、不清数据、不收回权限。所以：
+
+| 会丢 | 什么时候丢 | 现在怎么避免 |
+| --- | --- | --- |
+| 悬浮窗权限 | 只有卸载重装才丢 | 一律走 `update.ps1` / `install-apk.ps1`，永远不手工 `adb uninstall` |
+| 浮层位置（`pos.txt`） | 同上 | 同上；真要走卸载路径时脚本会读出位置再让 App 写回 |
+| 电池/后台白名单等系统设置 | 同上 | 同上 |
+
+只有两种情况仍然需要手机上点一次：**首次安装**，以及**换过签名**（比如中途装过本地调试包）。`update.ps1` 检测到权限不是 `allow` 会自动把系统的悬浮窗权限页打开，点一下「允许」即可，不用再找入口。
+
+**想连"扫描"和"重新授权"也不再出现**，手机上做一次性设置就行（做完之后每次都只剩上面那一条命令）：
+
+1. **USB 调试授权只问一次**：弹「允许 USB 调试吗」时勾 **「一律允许使用这台计算机进行调试」**。之后 `adb kill-server` / 重开终端都不会再问；只有换 USB 口、换线导致主机密钥变化时才会重新弹。
+2. **关掉外部来源安装的扫描提示**：设置 → 安全 → 更多安全设置 → 安装外部来源应用（ColorOS 在「密码与安全 → 系统安全」下），把"安装前扫描/安全检测"关掉。`adb install` 本身不经过应用商店，看到"正在扫描"是厂商安全组件在拦，关掉后不再出现。
+3. **别再手点每个权限**：悬浮窗权限在同签名更新下不会被收回；如果做过一次卸载，`update.ps1` 会替你打开设置页，点一次「允许」就永久保留。
+4. **别让系统把浮层冻住**（和"重新配置"相关）：设置 → 电池 → 应用耗电管理 → 帧率浮层 → 允许后台活动；关闭"智能省电/应用速冻"对该应用的自动处理。否则每次切后台都要等 guard 唤醒（见 `docs/troubleshooting.md` 的冻结一节）。
+
 ## 装包：更新不该清数据
 
 `adb install -r` 只在**同签名**时保留数据。调试签名与发布签名不同，混装会被 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 拒掉，只能卸载重装——而卸载会清掉 `/sdcard/Android/data/com.doubao.fpsoverlay/files`（`pos.txt` 里的浮层位置就在这）。
