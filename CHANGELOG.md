@@ -16,6 +16,7 @@
 **已知边界**
 
 - 无 root 时 Shizuku 每次重启都要重新启动一次，所以这是「免电脑启动 / 恢复」，不是「开机自启」；重启后仍可用电脑端 `start-mobile` 或手机上的 Shizuku 点一次。
+- **Android 16+ 上 Shizuku 自己授不了权**：系统收走了 shell 的 `GRANT_RUNTIME_PERMISSIONS`，`pm grant` 与 Shizuku 的授权页都会报 `SecurityException` / 「adb 权限受限」（2026-12-11 在 PKG110 / Android 17 / Shizuku 13.1.5 上实测）。这类机器上免电脑启动暂时用不了，仍走电脑端；降级路径（未授权提示、不崩）已验证。
 - APK 从 209KB 涨到 298KB（Shizuku 的类约 70KB + 7 个脚本压缩后约 27KB）。
 
 ## 1.5.3（2026-12-11）

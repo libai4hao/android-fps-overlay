@@ -215,6 +215,12 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
 - 杀掉采集进程，20 秒内 guard 自恢复
 - 关掉 Shizuku 后状态回落，App 不崩
 
+2026-12-11 真机实测（PKG110 / Android 17 / Shizuku 13.1.5）：
+
+- 降级路径全部成立：状态行显示「Shizuku 未授权」，点启动弹出 Shizuku 的授权页，退出后 App 不崩、采集与浮层不受影响
+- 自恢复成立：`kill -9` 采集进程后 guard 在 25 秒内换了新 pid 并刷新心跳
+- **授权这一步在这台机器上过不去**：Android 17 把 shell（uid 2000）的 `GRANT_RUNTIME_PERMISSIONS` 收走了。`pm grant … API_V23` 直接 `SecurityException`，Shizuku 自己的授权页也弹「adb 权限受限」。也就是说 13.1.5 装在 Android 17 上授不了自己的权限，与 App 侧代码无关；要么等 Shizuku 适配，要么用 root 起服务。等授权的机器上，默认链路（电脑端 `start-mobile.ps1`）必须继续可用，这一点已在本次验收里跑通
+
 ## 8. 采样节拍
 
 1 秒一拍，用**绝对锚点**推进（`tick += 1000`，睡到下一个 tick），不是"每轮补差额（1000 - 本轮耗时）"。补差额会把每轮的 fork/sleep 开销（约 50–60ms）累加进去：实测周期变成 1.06 秒，约 18 秒就越过一个整秒，CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响；某一拍超时就直接跳到下一个整秒，不补拍（补拍会产生重复时间戳）。
