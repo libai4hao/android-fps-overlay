@@ -163,6 +163,9 @@ else {
 $ageText = if ($ageSec -ge 0) { "$ageSec 秒前更新" } else { '取不到更新时间（Unknown）' }
 $srcText = if ($valFile) { $valFile } else { '未知' }
 Write-Host "   当前读数：$val（$ageText，来自 $srcText）"
+if ($state.Idle) {
+    Write-Host '   不在游戏（--）：采集侧按设计只写这一拍，新鲜度不参与判定；进游戏后才会持续刷新' -ForegroundColor DarkGray
+}
 
 if ($state.Passed) {
     Write-Host ''

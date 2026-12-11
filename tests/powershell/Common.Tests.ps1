@@ -352,6 +352,19 @@ Describe 'Get-SmokeCheckState' {
         (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec 1).ReadOk | Should -BeTrue
     }
 
+    It '读数是 --（不在游戏）时不拿 6 秒新鲜度卡它（采集侧只写一拍）' {
+        # 真机上踩过：部署完不在游戏里，fpsd 的 idle 分支写完 "-- 0" 就不再刷新，
+        # 自检跑到第 7 秒必然报"读数已 7 秒没更新"，把正常状态判成失败。
+        $s = Get-SmokeCheckState -ProcLine '2' -WinLine '1' -GuardLine '1' -Reading '-- 0' -AgeSec 120
+        $s.Idle | Should -BeTrue
+        $s.FreshOk | Should -BeTrue
+        $s.Passed | Should -BeTrue
+        # 探针完全取不到时间时仍然是 Unknown
+        (Get-SmokeCheckState -ProcLine '2' -WinLine '1' -GuardLine '1' -Reading '-- 0' -AgeSec -1).Passed | Should -BeFalse
+        # 有数字的读数不受影响，照旧按 6 秒判
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec 120).Passed | Should -BeFalse
+    }
+
     It '探针没取到时间（AgeSec -1）判为 Unknown，不能算通过' {
         $s = Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec -1
         $s.FreshKnown | Should -BeFalse

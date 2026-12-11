@@ -35,7 +35,22 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        if (getIntent() != null && getIntent().getBooleanExtra("silent", false)) {
+        Intent it = getIntent();
+        // 命令入口（给设备侧脚本用）：am start -n pkg/.MainActivity --es pos off
+        // 效果与用户点一下按钮完全一致——写 pos.txt 再显式送给服务。
+        // 为什么不直接 am start-foreground-service：Service 是 exported=false，adb shell（uid 2000）
+        // 发不进命令（Error: Requires permission not exported from uid 2000），而把 Service 导出
+        // 等于允许任意应用启停浮层。Activity 本来就是 launcher 入口（exported=true），
+        // 顺带还能解冻被 ROM 冻住的进程。放在 silent 之前：命令模式不需要界面。
+        String cmd = it == null ? null : it.getStringExtra("pos");
+        if (cmd != null) {
+            boolean saved = writePos(cmd);
+            startForegroundService(new Intent(this, OverlayService.class).putExtra("pos", cmd));
+            if (!saved) Log.w(TAG, "命令模式下 pos.txt 没写成功：" + cmd + "（本轮仍按命令执行）");
+            finish();
+            return;
+        }
+        if (it != null && it.getBooleanExtra("silent", false)) {
             startSvc();
             finish();
             return;

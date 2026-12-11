@@ -2,6 +2,28 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.4.8（2026-12-11）
+
+真机回归（OnePlus PKG110 / Android 17）暴露两件事：设备侧冒烟的"关闭 / 恢复"命令其实从来没到过服务；"心跳必须前进"这条断言把 ROM 的系统冻结当成了 App 故障。**需要同时更新 APK 与电脑端脚本**。
+
+**修复**（App 侧，需要更新 APK）
+
+- **给脚本用的命令入口**：`MainActivity` 支持 `--es pos`（`off` / `top_left` / …），效果与用户点一下按钮完全一致——先写 `pos.txt`，再把命令显式送给服务。此前设备侧只能 `am start-foreground-service`，而 `OverlayService` 是 `exported=false`，adb shell（uid 2000）会被直接拒（`Error: Requires permission not exported from uid 2000`），命令根本到不了服务。没有选择导出 Service：那等于允许任意应用启停浮层。
+- `WakeReceiver` 同样支持 `--es pos`，仍是 shell 专属（manifest 上挂 `android.permission.DUMP`），带上位置就是一条命令、不带就只是唤醒。
+
+**修复**（`tools\verify-device.ps1`）
+
+- **心跳断言改成"先唤醒再采样"**：ColorOS 会把后台的浮层进程按 pid 冻进 cgroup freezer（`/sys/fs/cgroup/apps/uid_<uid>/pid_<pid>/cgroup.freeze=1`），冻结期间心跳必然不动；`am start` 只解开约 6 秒。旧脚本先读一次、睡 3 秒再读，读到的必然是同一个 `beat`，于是把 ROM 行为报成"Service 停了"。
+- 关闭 / 恢复命令改走 `MainActivity --es pos`（同时完成解冻）；判定窗口从 10 秒放宽到 12 秒，输出里带上冻结状态，方便一眼区分"App 没跑"和"系统把它冻住了"。
+
+**修复**（`tools\start-mobile.ps1` 的自检）
+
+- **不在游戏时自检必然假失败**：读数是 `-- 0`（游戏不在前台）时，采集侧按设计只写这一拍就不再加新（`fpsd.sh` 的 idle 分支），文件 mtime 永远停在那一秒。自检却仍用 6 秒新鲜度卡它，于是"部署完、还没进游戏"的第一次自检就报"读数已 7 秒没更新"，把正常状态判成失败。现在 `--` 不参与新鲜度判定（探针取不到时间时仍算 Unknown），有数字的读数照旧按 6 秒判；补 1 条 Pester（共 63 条）。
+
+**说明**
+
+- 冻结本身不是 App 的缺陷：`fpsd_guard.sh` 早就有解冻逻辑（读数新鲜且游戏在前台时先发唤醒广播，2 秒后还冻着才退回 `am start`）。这次只是让回归脚本按同样的前提去断言。
+
 ## 1.4.7（2026-12-11）
 
 一次针对 Code Review 的修复版：主要是"状态判断"类的缺陷——进程在不在、读数是新的还是旧的、去重该留哪一个，以及一处 P95 数据正确性问题。**需要同时更新 APK 与设备端脚本**。

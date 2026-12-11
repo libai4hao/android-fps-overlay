@@ -9,7 +9,7 @@
 | awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、脚本语法与换行 |
 | Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测 |
 | Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间列的解析边界、共享目录回退、pos.txt 原子写的成功与三条失败路径 |
-| 真机冒烟 | `tools/start-mobile.ps1` 第 5 步、`tools/verify-device.ps1` | 一台手机 | 部署自检（进程、守护、窗口、读数新鲜度 ≤6 秒）；回归冒烟（心跳前进、`attached`、关闭不复活、恢复） |
+| 真机冒烟 | `tools/start-mobile.ps1` 第 5 步、`tools/verify-device.ps1` | 一台手机 | 部署自检（进程、守护、窗口、读数新鲜度 ≤6 秒；读数是 `--` 时按设计不刷新，不判新鲜度）；回归冒烟（心跳前进、`attached`、关闭不复活、恢复） |
 
 Java 侧只测"纯函数"：`Reading`（帧时间列、目录回退）和 `PosFile`（原子写 pos.txt）不 import 任何 `android.*`，单独用 `javac` 编这三个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
 
@@ -79,7 +79,7 @@ shell 侧（125 条，全部不需要网络）：
 - 子 shell 假象：造一个"父进程 + 它 fork 的子进程"都在匹配列表里（真的父子关系），guard 不得记"发现 2 个"，也不得杀掉父进程
 - `sh -n` 语法检查；七个设备端文件不得含 CRLF
 
-Pester 侧（62 条）：
+Pester 侧（63 条）：
 
 - `adb devices` 输出解析：表头、守护进程日志、`offline` / `unauthorized` 都要正确处理
 - 设备选择：唯一在线、指定序列号、指定了离线设备、无设备、多台在线（后三种必须报错）
@@ -87,7 +87,7 @@ Pester 侧（62 条）：
 - 统计：均值/极值/占比正确，0 值样本被排除（`stall` 行反过来必须计入），空输入不除零，`Top` 生效，低帧列表按帧率升序；v2 的丢帧/卡顿合计与 P95 中位正确，v1 文件这些汇总为 `$null`
 - 路径探测：build-tools 取最高版本、android.jar 优先 34 且能回退、非 SDK 目录与缺 javac 的 JDK 必须报错
 - JDK 版本：`javac 1.8.0_221` / `17.0.21` / `21` 三种写法都要解析成主版本，解析失败返回 0（由探测逻辑判为不达标）
-- 启动自检：进程/窗口/守护/读数四项判空与计数为 0 的失败路径；读数格式（`119 120`、带第三列帧时间的 `119 120 12.3`、第三列为 `-` 都合法，缺 `hz` 或半截写入非法，fps > 180 非法）；新鲜度 6 秒边界（7 秒判过期、6 秒通过）；探针没取到时间时是 Unknown（`FreshOk` 为 `$false`），不再默认通过
+- 启动自检：进程/窗口/守护/读数四项判空与计数为 0 的失败路径；读数格式（`119 120`、带第三列帧时间的 `119 120 12.3`、第三列为 `-` 都合法，缺 `hz` 或半截写入非法，fps > 180 非法）；新鲜度 6 秒边界（7 秒判过期、6 秒通过）；读数是 `--` 时只要求探针取得到时间（采集侧按设计不刷新）；探针没取到时间时是 Unknown（`FreshOk` 为 `$false`），不再默认通过
 - ADB 探测三态：进程数、`adb` 失败、输出不可解析必须区分成 Running / Missing / Unknown，只有 Missing 允许自动拉起
 - 包名校验：常见包名通过；单段、数字开头、空串，以及带 `;`、`&&`、换行、`$()` 的注入尝试全部拒绝
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
@@ -117,12 +117,17 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 
 `start-mobile.ps1` 负责部署与"东西在不在"；`verify-device.ps1` 只做回归、不重新部署，专门断言只有真机才能看出来的状态迁移：
 
-1. 设备在线、App 已安装、`files/overlay.state` 可读
-2. `beat` 在 3 秒内前进（Service 没停、也没被系统冻结）
+1. 设备在线、App 已安装、`files/overlay.state` 可读（顺带打印 `cgroup.freeze` 冻结状态）
+2. 唤醒 App 后 `beat` 在 8 秒内前进（Service 没停、没死）
 3. `attached=1`（为 0 且 `retry>0` 时提示悬浮窗权限）
-4. 发 `--es pos off` 后 10 秒内 `stopping=1`，且心跳停止
+4. 发 `--es pos off` 后 12 秒内 `stopping=1`，且心跳停止
 5. 再等 35 秒（比 guard 的 30 秒失联阈值多 5 秒），心跳仍不变——用户关了就不许自己复活
 6. 发 `--es pos top_left` 后 12 秒内 `stopping` 归零、心跳恢复
+
+两条真机前提（脚本已按它们设计，别当成 App 的 bug）：
+
+- **命令不能发给 Service**：`OverlayService` 是 `exported=false`，adb shell 发 `am start-foreground-service` 会被拒（`Error: Requires permission not exported from uid 2000`）。命令改走 `am start -n <pkg>/.MainActivity --es pos <位置>`，与用户点一下按钮同一条路径；`WakeReceiver` 也接受同一个 extra。
+- **心跳不是连续在跳**：OnePlus/ColorOS 会把后台的浮层进程按 pid 冻进 cgroup freezer（`cgroup.freeze=1`），冻结期间心跳停、`pos.txt` 没人读；`am start` 只解开约 6 秒。所以第 2 条必须先唤醒再采样，且窗口只有几秒。
 
 ```powershell
 pwsh -File tools\verify-device.ps1                  # 全跑（会短暂关掉浮层再拉起）

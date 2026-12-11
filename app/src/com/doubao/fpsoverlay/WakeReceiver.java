@@ -25,6 +25,10 @@ public class WakeReceiver extends BroadcastReceiver {
     public void onReceive(Context ctx, Intent intent) {
         if (intent == null || !ACTION_WAKE.equals(intent.getAction())) return;
         Intent svc = new Intent(ctx, OverlayService.class);
+        // 带上 pos 就是一条命令（off / top_left …），不带就只是唤醒。
+        // 走这个入口不需要界，但进程被 ROM 冻结时广播本身可能收不到，脚本侧要留 am start 的退路。
+        String pos = intent.getStringExtra("pos");
+        if (pos != null) svc.putExtra("pos", pos);
         try {
             if (Build.VERSION.SDK_INT >= 26) {
                 ctx.startForegroundService(svc);

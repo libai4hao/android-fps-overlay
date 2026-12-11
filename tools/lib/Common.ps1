@@ -312,8 +312,12 @@ function Get-SmokeCheckState {
 
     # AgeSec < 0 表示探针没取到时间：这是 Unknown，不是"新鲜"。旧实现默认 true，
     # 时间探测失败时自检照样打印"完成"，而部署文档要求"确认 6 秒内有新读数"。
+    # 例外：读数是 "--"（游戏不在前台）时采集侧只 publish 一拍就停（fpsd.sh 的 idle 分支），
+    # 文件不会再变新，拿 6 秒卡它必然假失败。这种读数只要求探针取得到时间，
+    # "采集还活着"由进程/守护那几项负责；有数字的读数照旧要新鲜。
     $freshKnown = ($AgeSec -ge 0)
-    $freshOk = $freshKnown -and ($AgeSec -le $MaxAgeSec)
+    $idle = ($Reading -match '^\s*--')
+    $freshOk = if ($idle) { $freshKnown } else { $freshKnown -and ($AgeSec -le $MaxAgeSec) }
 
     return [pscustomobject]@{
         ProcOk     = $procOk
@@ -322,6 +326,7 @@ function Get-SmokeCheckState {
         ReadOk     = $readOk
         FreshOk    = $freshOk
         FreshKnown = $freshKnown
+        Idle       = $idle
         AgeSec     = $AgeSec
         Passed     = ($procOk -and $winOk -and $guardOk -and $readOk -and $freshOk)
     }

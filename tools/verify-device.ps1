@@ -8,14 +8,22 @@
       start-mobile  部署（推脚本、起进程、拉起 App），自检"东西在不在 + 读数新不新"；
       verify-device 回归（不重新部署），断言那几个只有真机才能验证的状态迁移：
         1. 设备在线、App 已安装、设备上已有 overlay.state
-        2. beat 在 3 秒内前进（Service 没停、没被冻结）
+        2. 唤醒 App 后 beat 在 8 秒内前进（Service 没停、没死）
         3. attached=1（addView 成功；为 0 且 retry>0 多半是悬浮窗权限）
-        4. 发 pos=off 后 10 秒内 stopping=1，且 beat 停止前进
+        4. 发 pos=off 后 12 秒内 stopping=1，且 beat 停止前进
         5. 再等 35 秒（guard 的失联阈值是 30 秒），beat 仍不变 —— 用户关了就不许自己复活
         6. 发 pos=top_left 后 12 秒内 stopping 回到 0、beat 恢复前进
 
     全部用 overlay.state 与 pid 判断，不解析 dumpsys 文案（ROM 之间不一样）。
     退出码：0 全过，1 有失败（可以直接进 CI 之外的发布前检查清单）。
+
+    真机已知的两件事（脚本已据此设计）：
+      - Service 是 exported=false，adb shell 发 am start-foreground-service 会被拒
+        （Error: Requires permission not exported from uid 2000），命令到不了服务。
+        所以命令改走 MainActivity --es pos / WakeReceiver --es pos。
+      - OnePlus/ColorOS 会把后台的浮层进程按 pid 冻进 cgroup freezer（cgroup.freeze=1），
+        冻结期间心跳必然不动、pos.txt 没人读。am start 只解开约 6 秒，因此"心跳"这类断言
+        一律先唤醒再采样，并在输出里带上冻结状态，避免把 ROM 行为误判成 App 的 bug。
 
 .PARAMETER Serial
     指定设备序列号。多台在线时必填。
@@ -87,6 +95,32 @@ function Wait-Until([scriptblock]$Cond, [int]$TimeoutSec, [int]$IntervalMs = 100
     return $false
 }
 
+# 唤醒：只拉服务、不显示界面（--ez silent）。ColorOS 冻结过的进程被 Activity 启动时会被解冻，
+# 解冻窗口实测约 6 秒，所以"看心跳"必须紧跟在唤醒之后。
+function Wake-App {
+    $out = Invoke-Shell "am start -n $appPkg/.MainActivity --ez silent true"
+    return $out
+}
+
+# 发位置/关闭命令。走 MainActivity 而不是 am start-foreground-service：Service 是 exported=false，
+# adb shell（uid 2000）发不进去；MainActivity 是 launcher 入口，1.4.8 起支持 --es pos，
+# 内部逻辑与用户点按钮一致（先写 pos.txt 再显式送给服务），顺带把冻结的进程唤醒。
+function Invoke-OverlayCommand([string]$Pos) {
+    $out = Invoke-Shell "am start -n $appPkg/.MainActivity --es pos $Pos --ez silent true"
+    return $out
+}
+
+# 系统冻结状态：OnePlus/ColorOS 把进程塞进按 pid 的 cgroup freezer。0/1 是确定答案，
+# 空串表示这台机器上没有这个路径（非 ColorOS 或已被回收）——调用方按"未知"处理。
+function Get-OverlayFreeze {
+    $ls = Invoke-Shell "ls -nd /sdcard/Android/data/$appPkg 2>/dev/null"
+    $uid = if ($ls) { ($ls -split '\s+')[2] } else { '' }
+    $proc = (Invoke-Shell "pidof $appPkg 2>/dev/null").Trim()
+    if (-not $uid -or -not $proc) { return '' }
+    $fz = (Invoke-Shell "cat /sys/fs/cgroup/apps/uid_$uid/pid_$proc/cgroup.freeze 2>/dev/null").Trim()
+    return $fz
+}
+
 Write-Host '1) 设备与应用...'
 try {
     $adb = Resolve-AdbPath -Given $Adb
@@ -104,9 +138,18 @@ Write-Host "   设备: $dev"
 $installed = (Invoke-Shell "pm list packages $appPkg") -match "package:$([regex]::Escape($appPkg))"
 Add-Check 'App 已安装' ([bool]$installed) '没装就先用 start-mobile.ps1 部署'
 
+$freeze = Get-OverlayFreeze
+if ($freeze -eq '1') {
+    Write-Host '   冻结: 当前被系统冻结（cgroup.freeze=1，ColorOS 应用冻结）。心跳类断言会先唤醒再采样。' -ForegroundColor DarkYellow
+} elseif ($freeze -eq '0') {
+    Write-Host '   冻结: 未冻结（cgroup.freeze=0）' -ForegroundColor DarkGray
+} else {
+    Write-Host '   冻结: 这台设备读不到 cgroup.freeze（非 ColorOS，或进程没起来）' -ForegroundColor DarkGray
+}
+
 $st = Read-State
 if ($null -eq $st) {
-    Add-Check 'overlay.state 可读' $false "读不到 $statePath（App 不是 1.4.7+，或 Service 没启动）"
+    Add-Check 'overlay.state 可读' $false "读不到 $statePath（App 不是 1.4.8+，或 Service 没启动）"
     Write-Host ''
     Write-Host '冒烟中止：没有状态文件，后续断言都无从判断。' -ForegroundColor Yellow
     exit 1
@@ -115,11 +158,18 @@ Add-Check 'overlay.state 可读' $true "beat=$($st.Beat) attached=$($st.Attached
 
 Write-Host ''
 Write-Host '2) 心跳与浮层...'
-$beat0 = $st.Beat
-Start-Sleep -Seconds 3
+# 先唤醒再采样：ColorOS 冻结的进程被 Activity 启动后只解开几秒，先读再睡必然读到同一个 beat
+$null = Wake-App
+$script:base = $null
+$null = Wait-Until { $s = Read-State; if ($s) { $script:base = $s; return $true }; return $false } 5 500
+$beat0 = if ($script:base) { $script:base.Beat } else { -1 }
+$t0 = Get-Date
+$advanced = Wait-Until { $s = Read-State; $s -ne $null -and $s.Beat -gt $beat0 } 8 500
 $st = Read-State
 $beat1 = if ($st) { $st.Beat } else { -1 }
-Add-Check '心跳在前进（3 秒）' ($st -ne $null -and $beat1 -gt $beat0) "beat $beat0 -> $beat1（Service 停了或被系统冻结）"
+$cost = [int]((Get-Date) - $t0).TotalMilliseconds
+Add-Check '唤醒后心跳在前进（8 秒内）' ([bool]$advanced) `
+    "beat $beat0 -> $beat1（${cost}ms 内没等到；Service 停了，或进程被系统冻结没解开——见上面的冻结状态）"
 Add-Check '浮层已挂载（attached=1）' ($st -ne $null -and $st.Attached) `
     "attached=0 retry=$($st.Retry)：多半是悬浮窗权限没开，或 addView 还在重试"
 
@@ -135,13 +185,13 @@ if ($SkipLifecycle) {
     Write-Host ''
     Write-Host '3) 关闭后不复活...'
     $beforeOff = $st.Beat
-    $out = Invoke-Shell "am start-foreground-service -n $appPkg/.OverlayService --es pos off"
+    $out = Invoke-OverlayCommand 'off'
     if ($out) { Write-Host "   $out" -ForegroundColor DarkGray }
 
-    $stopped = Wait-Until { $s = Read-State; $s -ne $null -and $s.Stopping } 10
+    $stopped = Wait-Until { $s = Read-State; $s -ne $null -and $s.Stopping } 12 500
     $st = Read-State
     Add-Check '收到 off 后 stopping=1' ([bool]$stopped) `
-        "10 秒内状态文件没写出 stopping=1（当前：$(if ($st) { "stopping=$($st.Stopping) beat=$($st.Beat)" } else { '读不到' })）"
+        "12 秒内状态文件没写出 stopping=1（当前：$(if ($st) { "stopping=$($st.Stopping) beat=$($st.Beat)" } else { '读不到' })；命令没到服务时多半是 MainActivity 版本太旧）"
 
     $frozenBeat = if ($st) { $st.Beat } else { $beforeOff }
     Write-Host "   等 $ClosedWaitSec 秒确认没有心跳恢复..." -ForegroundColor DarkGray
@@ -152,17 +202,17 @@ if ($SkipLifecycle) {
 
     Write-Host ''
     Write-Host '4) 重新拉起...'
-    $out = Invoke-Shell "am start-foreground-service -n $appPkg/.OverlayService --es pos top_left"
+    $out = Invoke-OverlayCommand 'top_left'
     if ($out) { Write-Host "   $out" -ForegroundColor DarkGray }
 
     $back = Wait-Until {
         $s = Read-State
         $s -ne $null -and (-not $s.Stopping) -and $s.Beat -gt $frozenBeat
-    } 12
+    } 12 500
     $st = Read-State
     Add-Check '恢复后停止位归零且心跳继续' ([bool]$back) `
         "当前：$(if ($st) { "stopping=$($st.Stopping) beat=$($st.Beat) attached=$($st.Attached)" } else { '读不到状态' })"
-    if ($st) { Write-Host "   位置：$($st.Pos)（pos.txt 未被本脚本改动）" -ForegroundColor DarkGray }
+    if ($st) { Write-Host "   位置：$($st.Pos)（本脚本把它设成了 top_left）" -ForegroundColor DarkGray }
 }
 
 Write-Host ''
