@@ -269,6 +269,9 @@ CSV_HEADER="time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg"
 # 单文件上限：一天重度 4 小时约 560KB，2MB 只是保险丝。撞上了就换号接着写，
 # 别让单文件无限长大（App 解析和 Excel 打开都受不了）。
 CSV_MAX=2097152
+# 上次做大小检查的时刻（ms）。启动后第一次必查，之后每分钟一次：`wc -c` 是一次 fork，
+# 而 csv_ensure 每秒要为两份 CSV 各走一趟。2MB 是保险丝不是配额，晚一分钟只多写几 KB。
+csv_sz_at=0
 
 # 给一个 CSV 目标做三件事：超 2MB 换号、老表头留档、缺表头补上。
 # 可以写就把实际路径放进 csv_target 并返回 0；不能写（改名失败）返回 1，这一拍跳过它。
@@ -284,19 +287,27 @@ csv_ensure() {
       return 1
     fi
   fi
-  if [ -s "$csv_f" ]; then
+  # 大小检查：启动后第一次 + 之后每分钟一次（见 csv_sz_at 的说明）。
+  # 独立调用（没有主循环的 now）时不缓存，每次都查，免得测试里拿到过期的判断。
+  csv_now=${now:-0}
+  if [ -s "$csv_f" ] && { [ "$csv_sz_at" = "0" ] || [ "$csv_now" = "0" ] ||
+      [ $((csv_now - csv_sz_at)) -ge 60000 ]; }; then
     csv_sz=$(wc -c < "$csv_f" 2>/dev/null)
     case "$csv_sz" in ''|*[!0-9]*) csv_sz=0 ;; esac
     if [ "$csv_sz" -ge "$CSV_MAX" ] && ! csv_rotate; then
       echo "$(date +%T) csv 轮转失败（$csv_f），本拍不写" >> "$SLOG"
       return 1
     fi
+    [ "$csv_now" != "0" ] && csv_sz_at=$csv_now
   fi
   if [ -s "$csv_f" ]; then
     # 升到 1.5 的第一天：文件里还是九列表头。直接在后面追加十列的行，同一个文件就出现
     # 两种宽度，Excel/pandas 会错位。把旧文件改名留档（-v1.csv），新文件从头写十列。
     # 表头读不出来（FUSE 偶发读失败）时不能动：否则会把当天正常的数据当成老格式搬走。
-    csv_h=$(head -n 1 "$csv_f" 2>/dev/null)
+    # 用 shell 内建的 read 读第一行：`head -n 1` 同样是每拍两次 fork，而这条检查必须每拍做
+    # （漏一拍就可能往九列文件里追加十列的行）。
+    csv_h=""
+    IFS= read -r csv_h < "$csv_f" 2>/dev/null || :
     if [ -n "$csv_h" ] && [ "$csv_h" != "$CSV_HEADER" ]; then
       # 同一天可能迁移不止一次（中途跑过老脚本、文件被恢复），留档名被占用时顺延，
       # 不能 mv -f 直接覆盖——那份是当天更早一段唯一的数据。
@@ -674,8 +685,11 @@ while true; do
 
       # 切回来的第一份读数：帧差跨了整个离开时间，帧间隔与卡顿都不可信，两项一律写 "-"，
       # note 记 resume——事后统计卡顿率时按 note 滤掉这一拍（0 是"确实没卡"，不能拿来顶）。
+      # 除了"探到过一次不在前台"，间隔本身超过 3 秒也算：探针每 10 秒才 dump 一次，短切屏
+      # 可能整段落在两次探针之间，那时帧差同样跨了空档。stall 不在此列——那是"确实在前台
+      # 却不出帧"，是真凭据，不能被冒充成一次切屏。
       csv_note=$note
-      if [ "$just_resumed" = "1" ]; then
+      if [ "$just_resumed" = "1" ] || { [ "$t" -gt 3000 ] && [ "$note" != stall ]; }; then
         csv_note=resume; ip95="-"; jpct="-"; jcol=""
       fi
       # 落盘放在 P95 之后：读数是 "<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"。

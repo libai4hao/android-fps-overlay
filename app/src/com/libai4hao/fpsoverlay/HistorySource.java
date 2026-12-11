@@ -73,6 +73,31 @@ final class HistorySource {
         return new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
     }
 
+    /**
+     * 区间内 CSV 的"变更戳"：文件名 + 长度 + 修改时间拼成一串。只 stat 不读内容，
+     * 用来判断"离开这一页再回来时数据有没有变"，没变就不重读——重读会重建列表、
+     * 把用户刚翻到的位置弹回顶部，而他们可能只是去设置页看了一眼。
+     */
+    static String stamp(Context c, String from, String to) {
+        File d = dir(c);
+        File[] files = d.isDirectory() ? d.listFiles() : null;
+        if (files == null) return "";
+        Arrays.sort(files, new Comparator<File>() {
+            @Override public int compare(File a, File b) {
+                return a.getName().compareTo(b.getName());
+            }
+        });
+        StringBuilder sb = new StringBuilder();
+        for (File f : files) {
+            String date = dateOf(f.getName());
+            if (date == null) continue;
+            if (date.compareTo(from) < 0 || date.compareTo(to) > 0) continue;
+            sb.append(f.getName()).append(':').append(f.length())
+                    .append(':').append(f.lastModified()).append(';');
+        }
+        return sb.toString();
+    }
+
     /** 日期加减天数；入参非法时原样返回 */
     static String shift(String date, int days) {
         try {

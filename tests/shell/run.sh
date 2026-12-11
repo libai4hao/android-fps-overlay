@@ -282,7 +282,14 @@ FAKE
     cat > "$s/bin/sleep" <<'FAKE'
 #!/bin/sh
 n=$(cat "$SIMROOT/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$SIMROOT/n"
-printf '%.3f' "$(awk -v c="$(cat "$SIMROOT/clock_s")" -v d="$1" 'BEGIN { print c + d }')" \
+d=$1
+# SLOW_AT：模拟"脚本自己被挂住"——设备整体卡了 4 秒，不是游戏不出帧。
+# 只发生一次：这一拍之后 dump_at 比上一拍晚了 4 秒，帧差跨过了 3 秒以上的空档。
+if [ -n "$SLOW_AT" ] && [ "$SLOW_AT" != "-" ] && [ ! -f "$SIMROOT/slowed" ]; then
+    cms=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
+    if [ "$cms" -ge "$SLOW_AT" ]; then d=4; : > "$SIMROOT/slowed"; fi
+fi
+printf '%.3f' "$(awk -v c="$(cat "$SIMROOT/clock_s")" -v d="$d" 'BEGIN { print c + d }')" \
     > "$SIMROOT/clock_s"
 # 真实的 sleep 被换掉了，靠这个让脚本在第 ${LIMIT:-30} 拍收摊
 [ "$n" -ge "${LIMIT:-30}" ] && kill -TERM "$PPID" 2>/dev/null
@@ -355,13 +362,13 @@ FAKE
 
 # $1 名字，$2 离开游戏的模拟毫秒（"-" 表示一直在游戏里），$3 帧数冻结的模拟毫秒，
 # $4 模拟时钟起点（秒，默认 1000.000），$5 跑多少拍（默认 30），$6 换图层的模拟毫秒，
-# $7 目标包名，$8 切回游戏的模拟毫秒（"-"/空 表示不回来）
+# $7 目标包名，$8 切回游戏的模拟毫秒（"-"/空 表示不回来），$9 脚本被挂住一次的模拟毫秒
 sim_run() {
     printf '%s' "${4:-1000.000}" > "$s/clock_s"
     echo 0 > "$s/frames"
     ( cd "$s" && SIMROOT="$s" LEAVE_AT="$2" FREEZE_AT="$3" LIMIT="${5:-30}" SWITCH_AT="${6:--}" \
-        GAME_PKG="${7:-com.tencent.tmgp.dfm}" RETURN_AT="${8:--}" TEMP_ROOT="$s/thermal" \
-        PATH="$s/bin:$PATH" sh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
+        GAME_PKG="${7:-com.tencent.tmgp.dfm}" RETURN_AT="${8:--}" SLOW_AT="${9:--}" \
+        TEMP_ROOT="$s/thermal" PATH="$s/bin:$PATH" sh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
     sim_csv=$(ls "$s"/sdcard/Download/DFM-FPS/*.csv)
 }
 
@@ -453,6 +460,21 @@ got=$(grep -c ',ok,' "$sim_csv")
 eq '切屏：回到游戏后读数恢复正常' '>=3' "$got"
 got=$(grep -c ',stall,' "$sim_csv")
 eq '切屏：全程不记假 stall' '0' "$got"
+
+# 设备整体卡了 4 秒（脚本自己被挂住，前台一直是游戏）：探针看不到"离开"，但这一拍的帧差
+# 确实跨了 3 秒以上的空档，帧间隔与卡顿都不可信，同样要按 resume 处理——否则 4 秒里攒的
+# 帧数会被算成 27fps 进卡顿率。
+sim_setup gap
+sim_run gap - 99999999999999 1000.000 20 - com.tencent.tmgp.dfm - 1006000
+got=$(grep -c ',leave,' "$sim_csv")
+eq '脚本挂住：探不到离开，不写 leave' '0' "$got"
+got=$(grep -c ',resume,' "$sim_csv")
+eq '脚本挂住 4 秒后的那一拍记 resume' '1' "$got"
+got=$(awk -F, '$5=="resume"{print $7 "|" $8}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '脚本挂住：resume 的卡顿留空、帧间隔写 -' '|- ' "$got"
+got=$(grep -c ',ok,' "$sim_csv")
+[ "$got" -ge 10 ] && got='>=10'
+eq '脚本挂住：其余拍照常出 ok' '>=10' "$got"
 
 # ---------- 温度列：机型差异全在这一列上 ----------
 #

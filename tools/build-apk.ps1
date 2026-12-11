@@ -159,11 +159,20 @@ if ($libJars.Count -gt 0) {
 & $javac @javacArgs @sources
 if ($LASTEXITCODE -ne 0) { throw "javac 失败（退出码 $LASTEXITCODE）" }
 
-# 2. d8 生成 dex（d8 不接受目录，逐个列出 .class；libs 的 jar 一并作为程序输入，
+# 2. d8 生成 dex（d8 不接受目录，只吃 .class / jar；libs 的 jar 一并作为程序输入，
 #    否则用到的 Shizuku 类不会进 dex，装机后 NoClassDefFoundError）
+#    输入清单走 @argfile：72 个 .class 全铺在命令行上约 7.7KB，加上 jar 与选项就超过
+#    Windows cmd 的 8191 上限，build-tools 36 的 d8.bat 会直接报 "The command line is too long."
+#    （34 的 d8.bat 恰好卡在线上）。argfile 里一行一个路径，**不能加引号**——d8 不剥引号，
+#    会把 " 当成路径的一部分（InvalidPathException）。所以要求构建路径里没有空格。
 Write-Step 'd8 生成 classes.dex'
 $classFiles = @(Get-ChildItem -LiteralPath $classesDir -Recurse -Filter *.class | ForEach-Object { $_.FullName })
-& $d8 --release --min-api 26 --lib $androidJar --output $dexDir @classFiles @libJars
+$argLines = @($classFiles) + @($libJars)
+$spaced = @($argLines | Where-Object { $_ -match '\s' })
+if ($spaced.Count -gt 0) { throw "d8 的 @argfile 不支持带空格的路径：$($spaced[0])" }
+$argFile = Join-Path $dexDir 'd8-inputs.txt'
+[System.IO.File]::WriteAllLines($argFile, $argLines, (New-Object System.Text.UTF8Encoding($false)))
+& $d8 --release --min-api 26 --lib $androidJar --output $dexDir "@$argFile"
 if ($LASTEXITCODE -ne 0) { throw "d8 失败（退出码 $LASTEXITCODE）" }
 $dex = Join-Path $dexDir 'classes.dex'
 if (-not (Test-Path -LiteralPath $dex)) { throw 'd8 没有产出 classes.dex' }

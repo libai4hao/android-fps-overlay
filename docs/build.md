@@ -168,7 +168,9 @@ CI 的 `apk` job 就跑在 ubuntu 上，等于每次提交都在验证这条链�
 
 ```
 javac -source 8 -target 8 -bootclasspath android.jar -cp libs\*.jar -d build\classes app\src\**\*.java
-d8 --release --min-api 26 --lib android.jar --output build\dex build\classes libs\*.jar
+d8 --release --min-api 26 --lib android.jar --output build\dex "@build\dex\d8-inputs.txt"
+                                                     ← 输入（72 个 .class + libs/*.jar）走 @argfile；
+                                                       全铺在命令行上会撞 Windows cmd 的 8191 上限
 aapt2 compile --dir app\res -o build\res.zip          ← 只有图标资源；没有 res/ 时这一步跳过
 把 scripts\*.sh、scripts\*.awk 复制到 build\assets\   ← 1.6.0 起：随包脚本，供 Shizuku 免电脑部署
 aapt2 link -o build\unsigned.apk --manifest app\AndroidManifest.xml -I android.jar -A build\assets build\res.zip

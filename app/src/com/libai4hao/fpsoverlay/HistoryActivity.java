@@ -56,6 +56,8 @@ public class HistoryActivity extends Activity {
 
     private List<HistoryStore.Session> all = new ArrayList<HistoryStore.Session>();
     private final List<HistoryStore.Session> shown = new ArrayList<HistoryStore.Session>();
+    /** 上次读到的数据变更戳，onResume 时比对，没变就不重读 */
+    private String loadedStamp = "";
 
     private TextView status;
     private TextView dateBtn;
@@ -89,6 +91,11 @@ public class HistoryActivity extends Activity {
         super.onResume();
         // 从设置页回来可能刚授权/刚关浮层，状态条要跟着变
         if (status != null) status.setText(statusText());
+        // 打完一局再点回这一页，CSV 已经多了一段：按变更戳判断要不要重读。
+        // 没变就不动，重读会把列表重建、顶掉当前位置（去设置页看一眼再回来也会清空）。
+        if (status != null && !HistorySource.stamp(this, from, to).equals(loadedStamp)) {
+            reload();
+        }
     }
 
     @Override
@@ -306,6 +313,7 @@ public class HistoryActivity extends Activity {
     // ---------------------------------------------------------------- 数据
 
     private void reload() {
+        loadedStamp = HistorySource.stamp(this, from, to);
         status.setText("读取中…");
         empty.setVisibility(View.GONE);
         HistorySource.load(this, from, to, new HistorySource.Callback() {
