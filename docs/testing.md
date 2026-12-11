@@ -100,9 +100,10 @@ Pester 侧（73 条）：
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
 - `overlay.state` 解析（`ConvertFrom-OverlayState`）：完整五行；关闭中（`stopping=1`、`attached=0`、`retry=7`）；末尾换行、缺 `pos` 时 `Pos` 为空串；缺 `beat` 或 `beat` 非整数时返回 `$null`（那是"没有状态"，不能当成心跳 0 去比较）
 
-Java 侧（118 条，不需要设备与 `android.jar`）：
+Java 侧（127 条，不需要设备与 `android.jar`）：
 
 - `Reading.frameTime` 的边界：三列正常值四舍五入到一位（`16.06` → `16.1`）、整数 `16` → `16.0`；两列（`-- 0`，游戏不在前台）、第三列 `-` / 空串 / `null` / `0` / 负数一律不显示；`1000` 保留、`1000.4` 拒绝；非数字返回 `null`；多余列被忽略
+- `Reading.displayMode`（1.7.0）：`minimal` / `standard` / `chart` 三个合法值原样返回、大小写与首尾空白都能认、1.6.x 的 `compact` 折成 `standard`；空串 / `null` / 认不出来的值一律退到 `minimal`（默认档不能因为文件写坏变成"什么都不显示"）
 - `Reading.jankPercent`（1.6.0）：一位小数、`0` 与 `0.0` 都是有效值（这一秒没卡）、`100` 保留、`100.4` / 负数 / `-` / 空串 / 非数字 / 只有三列（老脚本）一律 `null`、多余列忽略
 - `Reading.tempC`（1.6.0）：`1`–`120` 保留、`0` 与 `-273`（传感器未接的哨兵值）拒绝、`121` 拒绝、`-` / 缺列 / 非整数（`41.5`）→ `null`、前后空格能 trim
 - `Reading.dirOr`：`getExternalFilesDir()` 有值就用它，返回 `null` 时退回 `/sdcard/Android/data/<包名>/files`（App 与服务必须落到同一个目录）
