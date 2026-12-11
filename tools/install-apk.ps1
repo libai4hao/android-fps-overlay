@@ -85,6 +85,15 @@ $installArgs += $apkFull
 
 Write-Step '尝试原地覆盖安装（数据不动）'
 $r = Invoke-Adb $installArgs
+# 老 platform-tools 不认 --no-incremental（报 unknown option）：去掉重试一次，
+# 并把后续"卸载后重装"也切成老写法，不然那条路径会以同样理由失败。
+if (-not $r.Ok -and $r.Text -match 'unknown option|Unknown option|unrecognized option') {
+    Write-Step '当前 adb 不认 --no-incremental（老版 platform-tools），去掉该参数重试'
+    $installArgs = @('install', '-r')
+    if ($AllowDowngrade) { $installArgs += '-d' }
+    $installArgs += $apkFull
+    $r = Invoke-Adb $installArgs
+}
 if ($r.Ok -and $r.Text -notmatch 'Failure') {
     Write-Host ''
     Write-Host '完成：覆盖安装成功，files/ 下的 pos.txt、overlay.state 原样保留。' -ForegroundColor Green

@@ -116,8 +116,10 @@ function Invoke-OverlayCommand([string]$Pos) {
 # ——与 fpsd_guard.sh 的看法保持一致，两处都试。0/1 是确定答案，空串表示这台机器上都没有
 # （非这类 ROM，或进程已被回收），调用方按"未知"处理。
 function Get-OverlayFreeze {
-    $ls = Invoke-Shell "ls -nd /sdcard/Android/data/$appPkg 2>/dev/null"
-    $uid = if ($ls) { ($ls -split '\s+')[2] } else { '' }
+    # 用 stat 直接要数字 uid：`ls -nd` 第 3 段在部分 ROM / toybox 版本上是别名（u0_a123）
+    # 或干脆少一列，拼出来的 cgroup 路径永远不存在，于是"冻结状态取不到"被误当成"没冻结"。
+    $uid = (Invoke-Shell "stat -c %u /sdcard/Android/data/$appPkg 2>/dev/null").Trim()
+    if ($uid -notmatch '^\d+$') { $uid = '' }
     $proc = (Invoke-Shell "pidof $appPkg 2>/dev/null").Trim()
     if (-not $uid -or -not $proc) { return '' }
     # shell 里用 || 串起来：第一条存在就直接给值，不存在再试平铺布局

@@ -278,4 +278,6 @@ $sha256 = (Get-FileHash -LiteralPath $finalApk -Algorithm SHA256).Hash.ToLower()
 Write-Host ''
 Write-Host "构建完成: $finalApk ($sizeKb KB)" -ForegroundColor Green
 Write-Host "sha256  : $sha256"
-Write-Host "安装: adb install -r `"$finalApk`"" -ForegroundColor Green
+# 装包别直接 adb install：脚本要带 --no-incremental（Android 17 上卸载后增量装会挂），
+# 换签名时还要先备份 files/ 再卸载。统一走 install-apk.ps1 一条命令。
+Write-Host "安装: pwsh -File tools\install-apk.ps1 `"$finalApk`"" -ForegroundColor Green
