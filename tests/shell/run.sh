@@ -319,6 +319,15 @@ SNAP
     esac
     exit 0
 fi
+if [ "$1" = "battery" ]; then
+    # 温度兜底源的模拟值：0.1℃ 口径（279 = 27.9℃）。batt_temp 写 "-" 表示这台机器没有传感器
+    t=$(cat "$SIMROOT/batt_temp" 2>/dev/null || echo 279)
+    [ "$t" = "-" ] && exit 0
+    echo "Current Battery Service state:"
+    echo "  AC powered: false"
+    echo "  temperature: $t"
+    exit 0
+fi
 if [ "$1" = "activity" ]; then
     # 相似包名场景：同机装 com.tencent.tmgp.dfm.beta 并把它切到前台
     if [ -f "$SIMROOT/decoy" ]; then
@@ -381,7 +390,8 @@ eq '帧间隔/上屏延迟 P95 从滑动窗口算出' '>=3' "$got"
 # ---------- 温度列：机型差异全在这一列上 ----------
 #
 # 同一台真机的 100+ 个 zone 里，type=battery 给 27900（毫摄氏度）、socd 给 12（哨兵值）、
-# cpuss-0 给 33500，单位与量级都不一样。脚本按 type 认节点、按量级归一、1–120℃ 之外写 "-"。
+# cpuss-0 给 33500。脚本按 type 认节点、一律按 milli-degree 归一、1–120℃ 之外写 "-"；
+# 白名单与 *batt* 都没命中时再问 dumpsys battery（0.1℃，四舍五入到整度）。
 
 sim_setup temp
 rm -rf "$s/thermal"; mk_zone thermal_zone80 battery 27900; mk_zone thermal_zone57 socd 12
@@ -393,12 +403,27 @@ eq '温度取电池节点，毫摄氏度归一成整数' '27' "$got"
 got=$(awk '{print NF}' "$s/dlt/fps.txt")
 eq '读数仍是五列' '5' "$got"
 
-# 百分之一度的机型（4185 = 41.85℃）
-sim_setup temp100
-rm -rf "$s/thermal"; mk_zone thermal_zone0 battery 4185
-sim_run temp100 - 99999999999999 1000.000 8
+# 低温：8500 = 8.5℃。旧版按量级猜单位（>=1000 就当百分之一度）会算成 85℃，
+# 冬天 / 空调房 / 室外导航整屏假高温——这条用例就是为了钉住"只按 milli-degree 解释"。
+sim_setup templow
+rm -rf "$s/thermal"; mk_zone thermal_zone0 battery 8500
+sim_run templow - 99999999999999 1000.000 8
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
-eq '百分之一度的读数也能归一' '41' "$got"
+eq '低温 8.5℃ 不会被放大成 85℃' '8' "$got"
+
+# 一个 thermal 节点都没有：退到 dumpsys battery（0.1℃）。279 → 27.9℃ → 27（截断）
+sim_setup tempds
+rm -rf "$s/thermal"; echo 279 > "$s/batt_temp"
+sim_run tempds - 99999999999999 1000.000 8
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq '没有 thermal 节点时退到 dumpsys battery' '27' "$got"
+
+# 兜底源也没有传感器（0）：不能显示成 0℃
+sim_setup tempdszero
+rm -rf "$s/thermal"; echo 0 > "$s/batt_temp"
+sim_run tempdszero - 99999999999999 1000.000 8
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq 'dumpsys 给 0 时写 -' '-' "$got"
 
 # 白名单全没命中（其他厂商给电池温度起别的名字）时退到带 batt 的节点
 sim_setup tempfuzzy
@@ -422,7 +447,7 @@ eq '-273℃ 哨兵值写 -' '-' "$got"
 
 # 一个 zone 都没有（部分模拟器 / 精简 ROM）：温度缺席不许连累 FPS
 sim_setup tempmiss
-rm -rf "$s/thermal"
+rm -rf "$s/thermal"; echo '-' > "$s/batt_temp"
 sim_run tempmiss - 99999999999999 1000.000 8
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
 eq '没有 thermal 节点时温度写 -，读数照常' '-' "$got"

@@ -33,10 +33,15 @@ AWK_FPS=/data/local/tmp/fps_delta.awk
 AWK_ACT=/data/local/tmp/top_activity.awk
 AWK_PCT=/data/local/tmp/frame_pct.awk
 # 温度：按 thermal_zone 的 type 匹配，顺序即优先级，只在 1–120℃ 之间认。
-# 真机（PKG110 / Android 17）有 100+ 个 zone，读数里混着 0、-273000（传感器未接）和
-# 4185（vbat 的 mV）：按名字模糊匹配 + 直接除 1000 会打出 0℃ / -273℃ 这种垃圾。
+# 真机（PKG110 / Android 17）有 100+ 个 zone，读数里混着 0 和 -273000（传感器未接）。
 # 名字因厂商而异：高通常见 battery / cpuss-0 / skin-msm-therm，MTK 常见 mtktsbattery /
 # mtktscpu，三星常见 battery。这里只写"电池优先"的几个精确名，其余靠下面的 *batt* 兜底。
+#
+# 单位只按 milli-degree 解释（÷1000），不再按量级猜：
+#   27900 → 27℃   8500 → 8℃   33500 → 33℃
+# 旧版按量级猜（>=1000 就当百分之一度），8.5℃ 会算成 85℃——冬天、空调房、室外导航
+# 整屏假高温。真正的 mV 节点（如 vbat 4185）本来就不在这份白名单里，不需要为它猜单位。
+# 白名单与 *batt* 兜底都没命中时，再问 dumpsys battery（0.1℃ 口径，见 read_temp_dumpsys）。
 TEMP_TYPES="battery mtktsbattery battery_therm socd cpuss-0 skin-msm-therm"
 # thermal 根目录：真机是 /sys/class/thermal，单测用假目录注入（导出即可覆盖）
 TEMP_ROOT=${TEMP_ROOT:-/sys/class/thermal}
@@ -144,6 +149,29 @@ hist_path() {
 TEMP_ZONE=""
 TEMP_SCANNED=0
 TEMP_VAL="-"
+
+# thermal 白名单一个都没命中时的兜底：问 battery service。
+# dumpsys battery 的 temperature 单位是 0.1℃（Android 官方口径，跨机型统一），
+# 279 → 27.9℃ → 截断 27，与 thermal 那条路径同一套取整。正常机型走 thermal，
+# 不付这次 fork。
+read_temp_dumpsys() {
+  raw=$(timeout 2 dumpsys battery 2>/dev/null |
+        awk -F': *' '/^[[:space:]]*temperature:/{ gsub(/[^0-9-]/, "", $2); print $2; exit }')
+  case "$raw" in
+    ''|*[!0-9-]*) return 1 ;;
+  esac
+  # 0.1℃ → 整度℃：与 thermal 那条路径同一套取整（向下取整，不做四舍五入，
+  # 免得同一天里两条路径对同一个温度给出两个数）。10..1200 才是 1–120℃，
+  # 其余（0 = 没这个传感器）当读不到
+  t=$(awk -v v="$raw" 'BEGIN {
+    if (v < 0) v = -v
+    if (v >= 10 && v <= 1200) printf "%d", int(v / 10)
+  }')
+  [ -n "$t" ] || return 1
+  TEMP_VAL=$t
+  return 0
+}
+
 read_temp() {
   # 只在第一次扫一遍目录（100+ 个 zone × cat 一次就够）：白名单一个都没命中的 ROM
   # 不该每 5 拍再扫一遍，那是每秒 20 个 fork 白烧。
@@ -159,8 +187,7 @@ read_temp() {
       if [ -n "$TEMP_ZONE" ]; then break; fi
     done
     # 兜底：别的厂商可能把电池温度叫成 batt_therm / battery_temp / sec-battery 之类。
-    # 只在白名单全空时才退到名字里带 batt 的第一个 zone，单位与范围仍走同一套过滤，
-    # 所以错取到 mV 之类的节点会直接变成 "-"，不会打出 0℃。
+    # 只在白名单全空时才退到名字里带 batt 的第一个 zone，单位与范围仍走同一套过滤。
     if [ -z "$TEMP_ZONE" ]; then
       for f in "$TEMP_ROOT"/thermal_zone*/type; do
         [ -r "$f" ] || continue
@@ -172,22 +199,21 @@ read_temp() {
     fi
   fi
   if [ -z "$TEMP_ZONE" ]; then
-    TEMP_VAL="-"
+    read_temp_dumpsys || TEMP_VAL="-"
     return 0
   fi
   raw=$(cat "$TEMP_ZONE/temp" 2>/dev/null)
   case "$raw" in
     ''|*[!0-9-]*) TEMP_VAL="-"; return 0 ;;
   esac
-  # 单位因 ROM 而异，按量级归一：真机上同一台设备的 battery 节点给 27900（毫摄氏度），
-  # cpu-0-0-0 给 4185（百分之一度），别的 ROM 还有 279（十分之一度）。
-  #   27900 → 27.9℃   4185 → 41.85℃   279 → 27.9℃   28 → 28℃
-  # 归一后只认 1–120℃，其余（含 -273000 这种传感器未接）一律 "-"。
+  # 内核 thermal 的 temp 就是 milli-degree，÷1000 后只认 1–120℃：
+  #   27900 → 27   8500 → 8   33500 → 33   279 → 0（越界，写 "-"）
+  # 不再按量级猜单位——旧版把 8.5℃ 猜成 85℃，比不显示更有害。
+  # -273000（传感器未接）÷1000 后越界，自然落到 "-"。
   c=$(awk -v v="$raw" 'BEGIN {
-    if (v >= 10000) v = v / 1000;
-    else if (v >= 1000) v = v / 100;
-    else if (v >= 100) v = v / 10;
-    if (v >= 1 && v <= 120) printf "%d", v
+    if (v < 0) v = -v
+    x = v / 1000
+    if (x >= 1 && x <= 120) printf "%d", x
   }')
   if [ -n "$c" ]; then TEMP_VAL=$c; else TEMP_VAL="-"; fi
 }
@@ -604,7 +630,13 @@ while true; do
       # 出了 stall 就清标志：下一段 stall 的第一拍重新立刻探
       [ "$note" = "stall" ] || stallprobe=0
     fi
-    if [ "$df" -eq 0 ]; then zeros=$((zeros + 1)); else zeros=0; fi
+    # df 可能是空串或 "-"（这一拍没选出图层、或该图层还没基线）：那不是"零帧"。
+    # [ "" -eq 0 ] 会报 illegal number，而这条路径每秒可能走一次，错误会一直灌进
+    # guard 重定向的 fpsd.out——所以先验数字，再比较。
+    case "$df" in
+      ''|*[!0-9]*) : ;;
+      *) if [ "$df" -eq 0 ]; then zeros=$((zeros + 1)); else zeros=0; fi ;;
+    esac
   fi
 
   # 本拍快照留档给下一拍算帧差；没有匹配到图层就清掉，避免下一拍拿旧基线乱减

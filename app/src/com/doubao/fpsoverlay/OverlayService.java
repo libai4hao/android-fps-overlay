@@ -66,6 +66,8 @@ public class OverlayService extends Service {
     private FrameSparklineView spark;
     /** 当前是否处于图表模式，只在翻转时改一次子 View 的可见性 */
     private boolean chartShown = false;
+    /** 上一次推进折线用的读数文件 mtime：一份文件 = 一拍，同一点不重复推 */
+    private long lastPushStamp = 0;
     private final Handler h = new Handler();
     /** 读线程要把它写进 overlay.state，故跨线程可见 */
     private volatile String curPos = "";
@@ -118,13 +120,14 @@ public class OverlayService extends Service {
         final String mode;      // mode.txt 的内容（chart / compact），null 表示读不到
         final String path;      // 读数来源文件
         final long age;         // 采样时该文件已多久没更新
+        final long stamp;       // 读数文件的 mtime，一份文件 = 一拍；0 表示没有读数
         final String why;       // 隐藏原因
 
         Sample(long at, String pos, int fps, int hz, String ft, String jank, String temp, String mode,
-               String path, long age, String why) {
+               String path, long age, long stamp, String why) {
             this.at = at; this.pos = pos; this.fps = fps; this.hz = hz;
             this.ft = ft; this.jank = jank; this.temp = temp; this.mode = mode;
-            this.path = path; this.age = age; this.why = why;
+            this.path = path; this.age = age; this.stamp = stamp; this.why = why;
         }
 
         boolean sameAs(Sample o) {
@@ -525,19 +528,20 @@ public class OverlayService extends Service {
 
         long newestAge = now - cands[0].lastModified();
         if (newestAge > STALE_MS) {
-            return new Sample(now, pos, -1, 0, null, null, null, mode, null, newestAge,
+            return new Sample(now, pos, -1, 0, null, null, null, mode, null, newestAge, 0,
                     "读数过期（最新 " + cands[0].getPath() + " 已 " + newestAge + "ms 未更新）");
         }
 
         for (File f : cands) {
-            long age = now - f.lastModified();
+            long mod = f.lastModified();
+            long age = now - mod;
             if (age > STALE_MS) break;              // 后面的只会更旧，不用再看
             String line = readFirstLine(f);
             if (line == null) continue;             // 读不到（权限 / 空文件），试下一份
             String[] p = line.trim().split("\\s+");
             // "--" 表示游戏不在前台：这份是新鲜的，按它隐藏，不要拿另一份的旧数字顶上
             if (p.length >= 1 && "--".equals(p[0])) {
-                return new Sample(now, pos, -1, 0, null, null, null, mode, f.getPath(), age,
+                return new Sample(now, pos, -1, 0, null, null, null, mode, f.getPath(), age, 0,
                         "读数为 --（" + f.getPath() + "）");
             }
             int fps;
@@ -547,9 +551,9 @@ public class OverlayService extends Service {
                 try { hz = (int) Float.parseFloat(p[1]); } catch (Throwable ignored) { }
             }
             return new Sample(now, pos, fps, hz, Reading.frameTime(p),
-                    Reading.jankPercent(p), Reading.tempC(p), mode, f.getPath(), age, null);
+                    Reading.jankPercent(p), Reading.tempC(p), mode, f.getPath(), age, mod, null);
         }
-        return new Sample(now, pos, -1, 0, null, null, null, mode, null, 0, "两份读数都不可用");
+        return new Sample(now, pos, -1, 0, null, null, null, mode, null, 0, 0, "两份读数都不可用");
     }
 
     /** 帧间隔列的解析见 {@link Reading#frameTime(String[])}：纯函数，单测在 tests/java */
@@ -559,15 +563,23 @@ public class OverlayService extends Service {
         // 命令之前产出的样本里 pos 是旧值：拿它走 usePos 会把刚设好的位置切回去。
         // 只丢这一份，下一份（命令之后读的）就是新值。
         if (s.at < cmdAt) return;
-        if (s.sameAs(applied)) return;
-        applied = s;
-        // 显示形态先切：图表模式下读数要立刻开始积累折线点
+        // 显示形态先切（幂等、便宜）：图表模式要当拍就开始积累折线点，
+        // 不能等 sameAs 放行——第一次进图表模式时读数往往没变。
         boolean chart = "chart".equals(s.mode);
         if (chart != chartShown && spark != null) {
             chartShown = chart;
             spark.setVisibility(chart ? View.VISIBLE : View.GONE);
             Log.i(TAG, "显示形态切到 " + (chart ? "图表" : "紧凑"));
         }
+        // 折线按"拍"推进，必须放在 sameAs 早退之前：数值稳定时（满帧、jank 恒 0、
+        // 温度 5 拍才变）sameAs 会一直相等，推点若只在数值变化时做，时间轴就是冻的。
+        // 一份 fps.txt = 一拍，用 mtime 去重，500ms 的读线程不会把同一点推两次。
+        if (s.fps >= 0 && chartShown && spark != null && s.stamp != 0 && s.stamp != lastPushStamp) {
+            lastPushStamp = s.stamp;
+            spark.pushSample(s.fps, s.hz);
+        }
+        if (s.sameAs(applied)) return;
+        applied = s;
         // 先处理 pos：读到 off 会 shutdown，后面就不用刷了
         if (s.pos != null && usePos(s.pos)) return;
         if (s.fps >= 0) showReading(s);
@@ -602,7 +614,7 @@ public class OverlayService extends Service {
         } else {
             tvMeta.setVisibility(View.GONE);
         }
-        if (chartShown && spark != null) spark.pushSample(s.fps, s.hz);
+        // 折线的推点统一在 apply() 里按 mtime 做（每拍一次），这里只负责文字
     }
 
     private void showIdle(String why) {

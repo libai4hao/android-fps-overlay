@@ -176,14 +176,17 @@ final class ShizukuBridge {
         sb.append("setsid sh /data/local/tmp/fpsd_guard.sh >/dev/null 2>&1 & ");
         sb.append("exit 0");
 
-        long before = beatAgeMs();
+        long beforeAge = beatAgeMs();
+        long beforeMod = beatModified();
         int code = runShell(sb.toString(), 8000);
         if (code != 0) return "执行失败（退出码 " + code + "）";
-        // 退出码只代表 cp/chmod 成功；守护真的起来要看心跳
-        if (waitBeat(6000)) {
-            return "已启动，脚本就绪（心跳前 " + (before < 0 ? "无" : before + "ms") + "）";
+        // 退出码只代表 cp/chmod 成功；守护真的起来要看心跳"前进"。
+        // 只看 age <= 3s 分不清两件事：旧 guard 还在跑时心跳本来就新鲜，
+        // 会把本次启动失败（setsid 没起来）报成成功。
+        if (waitBeatAdvance(beforeMod, 6000)) {
+            return "已启动，脚本就绪（心跳前 " + (beforeAge < 0 ? "无" : beforeAge + "ms") + "）";
         }
-        return "命令已执行，但 6 秒内没有心跳（检查 Shizuku 是否被系统限制）";
+        return "命令已执行，但 6 秒内心跳没有前进（检查 Shizuku 是否被系统限制）";
     }
 
     /** 采集心跳距今毫秒数；文件不存在返回 -1 */
@@ -193,20 +196,34 @@ final class ShizukuBridge {
         return System.currentTimeMillis() - f.lastModified();
     }
 
-    /** 轮询等心跳变新（守护起来的第一拍就会写），最多等 timeoutMs */
-    static boolean waitBeat(long timeoutMs) {
+    /** 心跳文件的修改时刻；文件不存在返回 0 */
+    static long beatModified() {
+        File f = new File(BEAT);
+        return f.isFile() ? f.lastModified() : 0L;
+    }
+
+    /**
+     * 等心跳"前进"：修改时刻晚于启动前记下的 since。
+     * 启动前没有心跳文件（since = 0）时退化成"出现一份新鲜心跳"——那种情况下
+     * 任何一份心跳都只能是这次启动产生的，不会有"上一代还在跳"的歧义。
+     */
+    static boolean waitBeatAdvance(long since, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
-            long age = beatAgeMs();
-            if (age >= 0 && age <= 3000) return true;
+        while (true) {
+            if (beatAdvanced(since)) return true;
+            if (System.currentTimeMillis() >= deadline) return false;
             try {
                 Thread.sleep(300);
             } catch (InterruptedException e) {
                 return false;
             }
         }
-        long age = beatAgeMs();
-        return age >= 0 && age <= 3000;
+    }
+
+    private static boolean beatAdvanced(long since) {
+        long mod = beatModified();
+        if (mod == 0) return false;
+        return since > 0 ? mod > since : beatAgeMs() <= 3000;
     }
 
     /**
