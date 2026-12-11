@@ -221,6 +221,22 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
 - 自恢复成立：`kill -9` 采集进程后 guard 在 25 秒内换了新 pid 并刷新心跳
 - **授权这一步在这台机器上过不去**：Android 17 把 shell（uid 2000）的 `GRANT_RUNTIME_PERMISSIONS` 收走了。`pm grant … API_V23` 直接 `SecurityException`，Shizuku 自己的授权页也弹「adb 权限受限」。也就是说 13.1.5 装在 Android 17 上授不了自己的权限，与 App 侧代码无关；要么等 Shizuku 适配，要么用 root 起服务。等授权的机器上，默认链路（电脑端 `start-mobile.ps1`）必须继续可用，这一点已在本次验收里跑通
 
+## 7.6 换机型、换游戏（1.6.1）
+
+采集侧只用 shell 与 `/system/bin` 里的工具（`dumpsys`、`pidof`、`setsid`、`awk`、`cat`、`stat`），不依赖 root，也不依赖某一家 ROM 的私有接口。已经踩过的差异与现在的处理方式：
+
+| 差异点 | 处理 |
+| --- | --- |
+| thermal 节点命名、单位 | 白名单 `battery / mtktsbattery / battery_therm / socd / cpuss-0 / skin-msm-therm`，全没命中再取带 `*batt*` 的第一个；原始值按量级归一后只认 1–120℃。`TEMP_ROOT` 可覆盖根目录，单测用它注入假 sysfs |
+| 冻结状态在 cgroup 里的布局 | Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`，更早是 `uid_<uid>/pid_<pid>/`；`fpsd_guard.sh` 与 `tools/verify-device.ps1` 两处都试 |
+| `pidof` / `/proc/<pid>/oom_score_adj` 不可用 | 回退 `dumpsys activity activities`，再用 `top_activity.awk` 兼容 `topResumedActivity=` / `mResumedActivity:` / `ResumedActivity:` 三种写法 |
+| external files 被 FUSE 挡住 App 读取 | 读数再镜像一份到 `/data/local/tmp`（0644），App 按 mtime 取新的那份 |
+| 温度值本身就是垃圾 | 0、`-273000`（传感器未接）、vbat 的 mV 都会被范围与量级两道过滤挡掉，写 `-` 而不是 `0℃` |
+| 换游戏 | 包名只在部署时写一次（`TARGET_PKG=` 那一行，`start-mobile.ps1 -Package` 负责替换）；图层按 `SurfaceView[pkg/Activity]#id` 的包名边界匹配，GL 与 Vulkan 都是这条路。渲染不走 SurfaceView 的应用取不到图层，会退化成 `--` |
+| 一台机器同时玩两个游戏 | 一次只能指定一个目标包（换游戏重跑一次 `start-mobile.ps1 -Package <包名>`）；要多包同时采需要在 `timestats.awk` 里把包名匹配改成集合，CSV 的 `pkg` 列也要跟着记录命中的那个，暂未实现 |
+
+换机型的验证顺序：`start-mobile.ps1 -Serial <序列号>` 部署 → `verify-device.ps1` 过 9 条 → 进游戏看一眼第五列是否有合理温度（40℃ 左右而不是 0 或 `-`）。
+
 ## 8. 采样节拍
 
 1 秒一拍，用**绝对锚点**推进（`tick += 1000`，睡到下一个 tick），不是"每轮补差额（1000 - 本轮耗时）"。补差额会把每轮的 fork/sleep 开销（约 50–60ms）累加进去：实测周期变成 1.06 秒，约 18 秒就越过一个整秒，CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响；某一拍超时就直接跳到下一个整秒，不补拍（补拍会产生重复时间戳）。

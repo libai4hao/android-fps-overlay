@@ -67,6 +67,8 @@ shell 侧（137 条，全部不需要网络）：
 - 历史双写（`files/history/`）：与 Download 同表头、行宽十列、第十列是当前 `TARGET_PKG`；`history` 目录建不出来时 Download 照常出数、采集不停（两路各自判失败）
 - 单文件 2MB 换号：超限文件（保留当前表头）被改名成 `-2.csv`，新文件从十列表头重新开始
 - 相似包名：`com.example.game.beta` / `com.example.game2` 不得命中 `com.example.game`（图层解析与前台判断各一条）；前台被相似包名占住时不采样、浮层读到 `--`
+- 换游戏：部署时把 `TARGET_PKG=` 换成 `com.example.other`（`start-mobile.ps1 -Package` 做的就是这一行替换），采集照常出读数、CSV 第十列跟着换
+- 温度列（第 5 列）：白名单命中 `battery`（27900 → 27）、百分之一度的机型（4185 → 41）、白名单全没命中时退到 `batt_therm`（31500 → 31）、`0` 与 `-273000` 写 `-`、一个 thermal 节点都没有时仍是五列且温度写 `-`。假 sysfs 通过 `TEMP_ROOT` 注入，不依赖跑测试那台机器的 `/sys`
 - TimeStats 清理时机：假 `dumpsys` 记录每次调用，离开游戏的一次运行里 `-clear` 恰好两次（进入一次、退出一次）；全程停在游戏前台的运行里只有一次（开头那次），对局中途为 0
 - 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志
 - 跨午夜（假 `date` 按模拟时钟出日期）：00:00 之后新建的 CSV 第一行必须是表头
@@ -130,14 +132,14 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 1. 设备在线、App 已安装、`files/overlay.state` 可读（顺带打印 `cgroup.freeze` 冻结状态）
 2. 唤醒 App 后 `beat` 在 8 秒内前进（Service 没停、没死）
 3. `attached=1`（为 0 且 `retry>0` 时提示悬浮窗权限）
-4. 发 `--es pos off` 后 12 秒内 `stopping=1`，且心跳停止
+4. 发 `--es pos off` 后 20 秒内 `stopping=1`，且心跳停止；没落盘就唤醒重发一次再等 15 秒（冻结的进程会丢首发的 intent）
 5. 再等 35 秒（比 guard 的 30 秒失联阈值多 5 秒），心跳仍不变——用户关了就不许自己复活
 6. 发 `--es pos top_left` 后 12 秒内 `stopping` 归零、心跳恢复
 
 两条真机前提（脚本已按它们设计，别当成 App 的 bug）：
 
 - **命令不能发给 Service**：`OverlayService` 是 `exported=false`，adb shell 发 `am start-foreground-service` 会被拒（`Error: Requires permission not exported from uid 2000`）。命令改走 `am start -n <pkg>/.MainActivity --es pos <位置>`，与用户点一下按钮同一条路径；`WakeReceiver` 也接受同一个 extra。
-- **心跳不是连续在跳**：OnePlus/ColorOS 会把后台的浮层进程按 pid 冻进 cgroup freezer（`cgroup.freeze=1`），冻结期间心跳停、`pos.txt` 没人读；`am start` 只解开约 6 秒。所以第 2 条必须先唤醒再采样，且窗口只有几秒。
+- **心跳不是连续在跳**：ColorOS / HyperOS 一类 ROM 会把后台的浮层进程按 pid 冻进 cgroup freezer（`cgroup.freeze=1`），冻结期间心跳停、`pos.txt` 没人读；`am start` 只解开约 6 秒。所以心跳类断言必须先唤醒再采样，写状态前也要先确认已经解冻（`apps/uid_<uid>/pid_<pid>` 与 `uid_<uid>/pid_<pid>` 两种布局都试）。
 
 ```powershell
 pwsh -File tools\verify-device.ps1                  # 全跑（会短暂关掉浮层再拉起）

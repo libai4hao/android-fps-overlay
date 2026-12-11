@@ -92,6 +92,12 @@ $docOptional = ($dataFmt -match '<卡顿%>') -and ($dataFmt -match '<电池℃>'
 Check '读数协议列数与文档一致（5 列：卡顿% + 电池℃）' `
     ($colCount -eq 5 -and $docOptional) "printf 列数=[$colCount] 文档可选列=[$docOptional]"
 
+# 温度节点怎么挑（白名单 + *batt* 兜底 + 1–120℃）直接决定换机型后这一列是不是垃圾值，
+# 脚本与 data-format 必须写同一套规则
+$tempDoc = ($dataFmt -match '\*batt\*') -and ($dataFmt -match '1[–-]120')
+$tempCode = ($fpsd -match '(?m)^TEMP_TYPES="') -and ($fpsd -match '\*batt\*') -and ($fpsd -match 'TEMP_ROOT')
+Check '温度节点选择规则在脚本与文档里一致' ($tempDoc -and $tempCode) "文档=$tempDoc 脚本=$tempCode"
+
 # ---------- 4 overlay.state 字段 ----------
 $stateFields = @('beat=', 'attached=', 'retry=', 'stopping=', 'pos=')
 $missing = @()

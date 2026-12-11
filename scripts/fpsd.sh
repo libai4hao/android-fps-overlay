@@ -28,10 +28,14 @@ AWK_SEL=/data/local/tmp/select_layer.awk
 AWK_FPS=/data/local/tmp/fps_delta.awk
 AWK_ACT=/data/local/tmp/top_activity.awk
 AWK_PCT=/data/local/tmp/frame_pct.awk
-# 温度：按 thermal_zone 的 type 精确匹配（顺序即优先级），只在 1–120℃ 之间认。
+# 温度：按 thermal_zone 的 type 匹配，顺序即优先级，只在 1–120℃ 之间认。
 # 真机（PKG110 / Android 17）有 100+ 个 zone，读数里混着 0、-273000（传感器未接）和
 # 4185（vbat 的 mV）：按名字模糊匹配 + 直接除 1000 会打出 0℃ / -273℃ 这种垃圾。
-TEMP_TYPES="battery socd skin-msm-therm cpuss-0"
+# 名字因厂商而异：高通常见 battery / cpuss-0 / skin-msm-therm，MTK 常见 mtktsbattery /
+# mtktscpu，三星常见 battery。这里只写"电池优先"的几个精确名，其余靠下面的 *batt* 兜底。
+TEMP_TYPES="battery mtktsbattery battery_therm socd cpuss-0 skin-msm-therm"
+# thermal 根目录：真机是 /sys/class/thermal，单测用假目录注入（导出即可覆盖）
+TEMP_ROOT=${TEMP_ROOT:-/sys/class/thermal}
 # 每 5 拍读一次：温度是慢变量，1 秒一次只是白开 5 倍的 cat
 TEMP_EVERY=5
 # =====================
@@ -142,7 +146,7 @@ read_temp() {
   if [ "$TEMP_SCANNED" = "0" ]; then
     TEMP_SCANNED=1
     for want in $TEMP_TYPES; do
-      for f in /sys/class/thermal/thermal_zone*/type; do
+      for f in "$TEMP_ROOT"/thermal_zone*/type; do
         [ -r "$f" ] || continue
         [ "$(cat "$f" 2>/dev/null)" = "$want" ] || continue
         TEMP_ZONE=${f%/type}
@@ -150,6 +154,18 @@ read_temp() {
       done
       if [ -n "$TEMP_ZONE" ]; then break; fi
     done
+    # 兜底：别的厂商可能把电池温度叫成 batt_therm / battery_temp / sec-battery 之类。
+    # 只在白名单全空时才退到名字里带 batt 的第一个 zone，单位与范围仍走同一套过滤，
+    # 所以错取到 mV 之类的节点会直接变成 "-"，不会打出 0℃。
+    if [ -z "$TEMP_ZONE" ]; then
+      for f in "$TEMP_ROOT"/thermal_zone*/type; do
+        [ -r "$f" ] || continue
+        t=$(cat "$f" 2>/dev/null)
+        case "$t" in
+          *batt*|*Batt*|*BATT*) TEMP_ZONE=${f%/type}; break ;;
+        esac
+      done
+    fi
   fi
   if [ -z "$TEMP_ZONE" ]; then
     TEMP_VAL="-"

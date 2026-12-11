@@ -10,7 +10,7 @@
         1. 设备在线、App 已安装、设备上已有 overlay.state
         2. 唤醒 App 后 beat 在 8 秒内前进（Service 没停、没死）
         3. attached=1（addView 成功；为 0 且 retry>0 多半是悬浮窗权限）
-        4. 发 pos=off 后 12 秒内 stopping=1，且 beat 停止前进
+        4. 发 pos=off 后 20 秒内 stopping=1，且 beat 停止前进（没落盘就唤醒重发一次，再等 15 秒）
         5. 再等 35 秒（guard 的失联阈值是 30 秒），beat 仍不变 —— 用户关了就不许自己复活
         6. 发 pos=top_left 后 12 秒内 stopping 回到 0、beat 恢复前进
 
@@ -24,6 +24,7 @@
       - OnePlus/ColorOS 会把后台的浮层进程按 pid 冻进 cgroup freezer（cgroup.freeze=1），
         冻结期间心跳必然不动、pos.txt 没人读。am start 只解开约 6 秒，因此"心跳"这类断言
         一律先唤醒再采样，并在输出里带上冻结状态，避免把 ROM 行为误判成 App 的 bug。
+        （2026-12-11 实测：进程冻结时首发 off 的 intent 偶尔整条丢掉，所以要重发一次。）
 
 .PARAMETER Serial
     指定设备序列号。多台在线时必填。
@@ -110,15 +111,29 @@ function Invoke-OverlayCommand([string]$Pos) {
     return $out
 }
 
-# 系统冻结状态：OnePlus/ColorOS 把进程塞进按 pid 的 cgroup freezer。0/1 是确定答案，
-# 空串表示这台机器上没有这个路径（非 ColorOS 或已被回收）——调用方按"未知"处理。
+# 系统冻结状态：ColorOS / MIUI 一类 ROM 把进程塞进按 pid 的 cgroup freezer。
+# 目录布局随 Android 版本变：Android 14+ 是 apps/uid_<uid>/pid_<pid>，更早是 uid_<uid>/pid_<pid>
+# ——与 fpsd_guard.sh 的看法保持一致，两处都试。0/1 是确定答案，空串表示这台机器上都没有
+# （非这类 ROM，或进程已被回收），调用方按"未知"处理。
 function Get-OverlayFreeze {
     $ls = Invoke-Shell "ls -nd /sdcard/Android/data/$appPkg 2>/dev/null"
     $uid = if ($ls) { ($ls -split '\s+')[2] } else { '' }
     $proc = (Invoke-Shell "pidof $appPkg 2>/dev/null").Trim()
     if (-not $uid -or -not $proc) { return '' }
-    $fz = (Invoke-Shell "cat /sys/fs/cgroup/apps/uid_$uid/pid_$proc/cgroup.freeze 2>/dev/null").Trim()
-    return $fz
+    # shell 里用 || 串起来：第一条存在就直接给值，不存在再试平铺布局
+    $cmd = 'c=$(cat /sys/fs/cgroup/apps/uid_' + $uid + '/pid_' + $proc + '/cgroup.freeze 2>/dev/null || ' +
+           'cat /sys/fs/cgroup/uid_' + $uid + '/pid_' + $proc + '/cgroup.freeze 2>/dev/null); printf "%s" "$c"'
+    return (Invoke-Shell $cmd).Trim()
+}
+
+# 解冻：ColorOS 系 ROM 把后台进程冻进 cgroup freezer，冻结期间进程不执行任何代码，
+# am start 只能解开约 6 秒。发"写状态"的命令前先确认 freeze 已不是 1，否则 intent
+# 可能整条丢掉（2026-12-11 实测：首发 off 没落盘，重发才成功）。
+# 读不到 freeze（非 ColorOS 的机型）直接返回 $true，行为与旧版一致。
+function Wait-Unfrozen([int]$TimeoutSec = 8) {
+    if ((Get-OverlayFreeze) -ne '1') { return $true }
+    $null = Wake-App
+    return [bool](Wait-Until { (Get-OverlayFreeze) -ne '1' } $TimeoutSec 400)
 }
 
 Write-Host '1) 设备与应用...'
@@ -186,13 +201,22 @@ if ($SkipLifecycle) {
     Write-Host ''
     Write-Host '3) 关闭后不复活...'
     $beforeOff = $st.Beat
+    $null = Wait-Unfrozen
     $out = Invoke-OverlayCommand 'off'
     if ($out) { Write-Host "   $out" -ForegroundColor DarkGray }
 
-    $stopped = Wait-Until { $s = Read-State; $s -ne $null -and $s.Stopping } 12 500
+    $stopped = Wait-Until { $s = Read-State; $s -ne $null -and $s.Stopping } 20 500
+    if (-not $stopped) {
+        # 首发 intent 丢掉（进程刚解冻、Activity 冷启动）时补一次再等；命令本身没问题，
+        # 只是投递没到，宁可多花 15 秒也不要报假红。
+        Write-Host '   20 秒内没落盘，唤醒后重发一次 off...' -ForegroundColor DarkYellow
+        $null = Wait-Unfrozen
+        $null = Invoke-OverlayCommand 'off'
+        $stopped = Wait-Until { $s = Read-State; $s -ne $null -and $s.Stopping } 15 500
+    }
     $st = Read-State
     Add-Check '收到 off 后 stopping=1' ([bool]$stopped) `
-        "12 秒内状态文件没写出 stopping=1（当前：$(if ($st) { "stopping=$($st.Stopping) beat=$($st.Beat)" } else { '读不到' })；命令没到服务时多半是 MainActivity 版本太旧）"
+        "20+15 秒内状态文件没写出 stopping=1（当前：$(if ($st) { "stopping=$($st.Stopping) beat=$($st.Beat)" } else { '读不到' })；命令没到服务时多半是 MainActivity 版本太旧，或 App 被系统冻结/节能限制挡住，手动打开一次 App 再跑一次）"
 
     $frozenBeat = if ($st) { $st.Beat } else { $beforeOff }
     Write-Host "   等 $ClosedWaitSec 秒确认没有心跳恢复..." -ForegroundColor DarkGray
@@ -203,6 +227,7 @@ if ($SkipLifecycle) {
 
     Write-Host ''
     Write-Host '4) 重新拉起...'
+    $null = Wait-Unfrozen
     $out = Invoke-OverlayCommand 'top_left'
     if ($out) { Write-Host "   $out" -ForegroundColor DarkGray }
 

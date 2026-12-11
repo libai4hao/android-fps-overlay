@@ -246,9 +246,19 @@ eq '前台解析：焦点字段不抢 resumed 的优先级' '1' "$got"
 # 图层的累计计数，帧差冻结为 0，和真的零帧在数值上完全一样；旧实现按帧差记 stall，退到
 # 桌面后的几秒会变成假的 0/stall 行，进而污染导出汇总。
 
+# 造一个假 thermal zone：$1=zone 名 $2=type $3=temp 原始值（单位随 ROM 变，脚本按量级归一）
+mk_zone() {
+    mkdir -p "$s/thermal/$1"
+    printf '%s' "$2" > "$s/thermal/$1/type"
+    printf '%s' "$3" > "$s/thermal/$1/temp"
+}
+
 sim_setup() {
     s=$tmp/sim_$1
     rm -rf "$s"; mkdir -p "$s/bin" "$s/dlt" "$s/sdcard/Download"
+    # 温度的假 /sys/class/thermal：默认给一个 battery 节点（27900 = 27.9℃）。
+    # 真机上这个目录有 100+ 个 zone、单位各不相同，单测里必须自己造，否则读数随 CI 机器变。
+    mk_zone thermal_zone0 battery 27900
     cp "$root"/scripts/timestats.awk "$root"/scripts/select_layer.awk \
        "$root"/scripts/fps_delta.awk "$root"/scripts/top_activity.awk \
        "$root"/scripts/frame_pct.awk "$s/dlt/"
@@ -287,7 +297,7 @@ if [ "$1" = "SurfaceFlinger" ]; then
             fi
             cat <<SNAP
 displayRefreshRate = 120 fps
-layerName = bb12000 SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#$lid
+layerName = bb12000 SurfaceView[${GAME_PKG:-com.tencent.tmgp.dfm}/com.epicgames.ue4.GameActivity](BLAST)#$lid
 totalFrames = $f
 droppedFrames = 0
 averageFPS = 120.000
@@ -307,7 +317,7 @@ if [ "$1" = "activity" ]; then
         exit 0
     fi
     if [ "$LEAVE_AT" = "-" ] || [ "$now" -lt "$LEAVE_AT" ]; then
-        echo "      topResumedActivity=ActivityRecord{2e1b7c3 u0 com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity t123}"
+        echo "      topResumedActivity=ActivityRecord{2e1b7c3 u0 ${GAME_PKG:-com.tencent.tmgp.dfm}/com.epicgames.ue4.GameActivity t123}"
     else
         echo "      topResumedActivity=ActivityRecord{92aa11 u0 com.miui.home/.launcher.Launcher t5}"
     fi
@@ -323,6 +333,7 @@ sim_run() {
     printf '%s' "${4:-1000.000}" > "$s/clock_s"
     echo 0 > "$s/frames"
     ( cd "$s" && SIMROOT="$s" LEAVE_AT="$2" FREEZE_AT="$3" LIMIT="${5:-30}" SWITCH_AT="${6:--}" \
+        GAME_PKG="${7:-com.tencent.tmgp.dfm}" TEMP_ROOT="$s/thermal" \
         PATH="$s/bin:$PATH" sh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
     sim_csv=$(ls "$s"/sdcard/Download/DFM-FPS/*.csv)
 }
@@ -357,6 +368,71 @@ eq '数据行宽度与表头一致（十列）' '10 ' "$got"
 got=$(grep -c ',16,20,com.tencent.tmgp.dfm$' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '帧间隔/上屏延迟 P95 从滑动窗口算出' '>=3' "$got"
+
+# ---------- 温度列：机型差异全在这一列上 ----------
+#
+# 同一台真机的 100+ 个 zone 里，type=battery 给 27900（毫摄氏度）、socd 给 12（哨兵值）、
+# cpuss-0 给 33500，单位与量级都不一样。脚本按 type 认节点、按量级归一、1–120℃ 之外写 "-"。
+
+sim_setup temp
+rm -rf "$s/thermal"; mk_zone thermal_zone80 battery 27900; mk_zone thermal_zone57 socd 12
+sim_run temp - 99999999999999 1000.000 12
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq '温度取电池节点，毫摄氏度归一成整数' '27' "$got"
+
+# 列数不能变：App 靠列数取数，多一列少一列都会错位
+got=$(awk '{print NF}' "$s/dlt/fps.txt")
+eq '读数仍是五列' '5' "$got"
+
+# 百分之一度的机型（4185 = 41.85℃）
+sim_setup temp100
+rm -rf "$s/thermal"; mk_zone thermal_zone0 battery 4185
+sim_run temp100 - 99999999999999 1000.000 8
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq '百分之一度的读数也能归一' '41' "$got"
+
+# 白名单全没命中（其他厂商给电池温度起别的名字）时退到带 batt 的节点
+sim_setup tempfuzzy
+rm -rf "$s/thermal"; mk_zone thermal_zone3 batt_therm 31500
+sim_run tempfuzzy - 99999999999999 1000.000 8
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq '白名单没命中时退回 *batt* 节点' '31' "$got"
+
+# 传感器没接：0 与 -273000 都不能显示成 0℃ / -273℃（比不显示更误导）
+sim_setup tempzero
+rm -rf "$s/thermal"; mk_zone thermal_zone0 battery 0
+sim_run tempzero - 99999999999999 1000.000 8
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq '0℃ 当无效读数写 -' '-' "$got"
+
+sim_setup tempsentinel
+rm -rf "$s/thermal"; mk_zone thermal_zone0 battery -273000
+sim_run tempsentinel - 99999999999999 1000.000 8
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq '-273℃ 哨兵值写 -' '-' "$got"
+
+# 一个 zone 都没有（部分模拟器 / 精简 ROM）：温度缺席不许连累 FPS
+sim_setup tempmiss
+rm -rf "$s/thermal"
+sim_run tempmiss - 99999999999999 1000.000 8
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq '没有 thermal 节点时温度写 -，读数照常' '-' "$got"
+got=$(awk '{print NF}' "$s/dlt/fps.txt")
+eq '没有温度时仍是五列' '5' "$got"
+
+# ---------- 换游戏：脚本里除部署时写入的包名，没有第二处认某款游戏 ----------
+#
+# start-mobile.ps1 -Package 只替换 `TARGET_PKG=` 这一行；图层靠
+# `SurfaceView[pkg/Activity]#id` 的包名边界匹配，前台靠 oom_score_adj / topResumedActivity。
+
+sim_setup othergame
+sed -i 's|^TARGET_PKG=.*$|TARGET_PKG=com.example.other|' "$s/fpsd.sh"
+sim_run othergame - 99999999999999 1000.000 12 - com.example.other
+got=$(awk -F, 'NR>1{print $10}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '换游戏：CSV 的 pkg 列跟着换' 'com.example.other ' "$got"
+got=$(awk '{print $1}' "$s/dlt/fps.txt")
+case "$got" in ''|*[!0-9]*) got='非法' ;; *) [ "$got" -gt 0 ] && got='有读数' || got='零' ;; esac
+eq '换游戏：浮层照常出读数' '有读数' "$got"
 
 # 窗口文件不能无限增长：连续跑 30 拍，只留最近 10 拍（退游戏时会被 reset_baseline 清掉，
 # 所以这条要单独跑一局不离开游戏的）
