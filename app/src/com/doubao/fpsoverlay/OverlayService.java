@@ -68,6 +68,14 @@ public class OverlayService extends Service {
     private String appliedMode = null;
     /** 上一次推进折线用的读数文件 mtime：一份文件 = 一拍，同一点不重复推 */
     private long lastPushStamp = 0;
+    /** 上一拍推点的时刻（样本产出时间）：用来判"中间空了一大段"，见 CHART_GAP_MS */
+    private long lastPushAt = 0;
+    /**
+     * 相邻两个折线点隔了多久就算"断了"：正常 1 秒一拍，退出游戏后脚本写 "--" 不再推点，
+     * 回来时如果还接着画，上一局最后几拍会和这一局的头几拍连成一条线，看着像"这局一直在跑"。
+     * 3 拍足够容忍偶发的一次丢拍，又不会把真正的换局糊过去。
+     */
+    private static final long CHART_GAP_MS = 3000;
     private final Handler h = new Handler();
     /** 读线程要把它写进 overlay.state，故跨线程可见 */
     private volatile String curPos = "";
@@ -575,9 +583,17 @@ public class OverlayService extends Service {
         // 一份 fps.txt = 一拍，用 mtime 去重，500ms 的读线程不会把同一点推两次。
         if (s.fps >= 0 && Reading.MODE_CHART.equals(appliedMode) && spark != null
                 && s.stamp != 0 && s.stamp != lastPushStamp) {
+            // 中间空过 3 拍以上（退出游戏、切去别的前台）就当成新的一段：上一局的尾巴
+            // 不能和这一局的头连成一条线。只清点，不清 targetHz（下一拍自己会填）。
+            if (lastPushAt > 0 && s.at - lastPushAt > CHART_GAP_MS) spark.reset();
             lastPushStamp = s.stamp;
+            lastPushAt = s.at;
             spark.pushSample(s.fps, s.hz);
         }
+        // 注意：下面的 sameAs 早退是"内容没变就不刷 UI"，而 mode 在 Sample.sameAs 里参与比较。
+        // 这条隐式契约是切档能立刻生效的原因——applyModeUi 只负责"藏"（极简档把第二行
+        // GONE），"露"靠 showReading；若哪天把 mode 从 sameAs 里去掉，满帧 + 卡顿恒 0 时
+        // 从极简切到标准，第二行会一直不出现。改 sameAs 前先看这条注释。
         if (s.sameAs(applied)) return;
         applied = s;
         // 先处理 pos：读到 off 会 shutdown，后面就不用刷了

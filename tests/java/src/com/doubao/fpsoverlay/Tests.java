@@ -84,7 +84,10 @@ public final class Tests {
         eq("temp/sentinel_rejected", null, Reading.tempC(new String[]{"111", "120", "8.0", "-", "-273"}));
         eq("temp/dash", null, Reading.tempC(new String[]{"111", "120", "8.0", "-", "-"}));
         eq("temp/four_columns", null, Reading.tempC(new String[]{"111", "120", "8.0", "1.0"}));
-        eq("temp/not_integer", null, Reading.tempC(new String[]{"111", "120", "8.0", "-", "41.5"}));
+        // 小数按向下取整收下：脚本给整数，但改过的采集端可能写 41.5，不该因此整行没有温度
+        eq("temp/decimal_floored", "41", Reading.tempC(new String[]{"111", "120", "8.0", "-", "41.5"}));
+        eq("temp/decimal_below_one_rejected", null, Reading.tempC(new String[]{"111", "120", "8.0", "-", "0.9"}));
+        eq("temp/nan_rejected", null, Reading.tempC(new String[]{"111", "120", "8.0", "-", "NaN"}));
         eq("temp/trim", "42", Reading.tempC(new String[]{"111", "120", "8.0", "-", " 42 "}));
         eq("temp/extra_columns_ignored", "43",
                 Reading.tempC(new String[]{"111", "120", "8.0", "-", "43", "junk"}));

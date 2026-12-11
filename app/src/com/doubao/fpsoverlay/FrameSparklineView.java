@@ -29,6 +29,8 @@ public class FrameSparklineView extends View {
     private static final int CAPACITY = 40;
 
     private final float[] fps = new float[CAPACITY];
+    /** 每个点入库时的目标刷新率，只用于给这个点着色（见 pushSample 的注释） */
+    private final float[] hzOf = new float[CAPACITY];
     private int count = 0;
     /** 本帧的目标刷新率，只用它画参考线与算"满帧比例" */
     private float targetHz = 60f;
@@ -52,15 +54,37 @@ public class FrameSparklineView extends View {
         return v * getResources().getDisplayMetrics().density;
     }
 
-    /** 每来一份新读数推一个点；hz 只用来定纵轴上限与参考线 */
+    /**
+     * 每来一份新读数推一个点。
+     *
+     * 每个点连自己的目标刷新率一起存下来（hzOf），着色用它而不是用"当前" targetHz：
+     * 对局中系统会把屏幕从 120Hz 切到 60Hz（OplusVrrScenePolicy，持续 2–6 秒），
+     * 按当期的 120 算，那几拍只有 0.5 的比例、整段会被涂成红色；反过来切回来之后
+     * 旧点又会被按新的基准重算一遍、颜色集体跳变。存一份就不受后来的 hz 影响。
+     * targetHz 只剩一个用处：画顶部那条参考虚线。
+     */
     public void pushSample(float sampleFps, float hz) {
         if (hz > 0) targetHz = hz;
+        int idx;
         if (count < CAPACITY) {
-            fps[count++] = sampleFps;
+            idx = count++;
         } else {
             System.arraycopy(fps, 1, fps, 0, CAPACITY - 1);
-            fps[CAPACITY - 1] = sampleFps;
+            System.arraycopy(hzOf, 1, hzOf, 0, CAPACITY - 1);
+            idx = CAPACITY - 1;
         }
+        fps[idx] = sampleFps;
+        // 本拍没读到 hz（老脚本、刚换层）时用它之前的基准，别把整段按 0 算成红色
+        hzOf[idx] = hz > 0 ? hz : targetHz;
+        invalidate();
+    }
+
+    /**
+     * 清空历史：换一局、或中间空了一大段（退出游戏再进来）时由调用方触发。
+     * 只清点，不动 targetHz——下一拍会按新读数自己填。
+     */
+    public void reset() {
+        count = 0;
         invalidate();
     }
 
@@ -84,7 +108,10 @@ public class FrameSparklineView extends View {
         for (int i = 1; i < count; i++) {
             float prev = fps[i - 1];
             float cur = fps[i];
-            float ratio = targetHz > 0 ? cur / targetHz : 1f;
+            // 按"这一点自己那拍"的目标刷新率算比例：对局中切 60Hz 的那几拍不会被误涂成红色，
+            // 切回来之后旧点的颜色也不会跟着跳（pushSample 里存了 hzOf）
+            float base = hzOf[i] > 0 ? hzOf[i] : Math.max(targetHz, 60f);
+            float ratio = cur / base;
             line.setColor(ratio >= 0.90f ? C_GOOD : (ratio >= 0.70f ? C_WARN : C_BAD));
             float x1 = (i - 1) * step;
             float x2 = i * step;

@@ -85,7 +85,12 @@ final class Reading {
         String s = p[4];
         if (s == null || s.length() == 0 || "-".equals(s)) return null;
         try {
-            int v = Integer.parseInt(s.trim());
+            // 脚本侧 printf "%d" 给的是整数，但别的采集端（改过的 fpsd.sh、手工写入的
+            // /data/local/tmp/fps.txt）可能写成 "27.5"。这里按浮点收下再向下取整，
+            // 与脚本的截断口径一致，不因为一个小数点就把整行温度显示成没有。
+            float f = Float.parseFloat(s.trim());
+            if (Float.isNaN(f) || Float.isInfinite(f)) return null;
+            int v = (int) Math.floor(f);
             if (v < 1 || v > 120) return null;
             return String.valueOf(v);
         } catch (Throwable t) {
