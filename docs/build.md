@@ -91,7 +91,7 @@ pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overla
 
 ### 一直用同一把，别换
 
-能一直用，而且应当一直用。Android 只认「签名证书相同」这一条来判断是不是同一个应用的更新，所以同一把 keystore 贯穿所有版本时，`adb install -r` 永远是原地替换：数据在、权限在、设置也在。这把 keystore 是按 `-validity 10000`（约 27 年）生成的，对个人项目远超使用周期。
+能一直用，而且应当一直用。Android 只认「签名证书相同」这一条来判断是不是同一个应用的更新，所以同一把 keystore 贯穿所有版本时，`adb install -r` 永远是原地替换：数据在、权限在、设置也在。上面那条生成命令给的是 `-validity 10000`（约 27 年），对个人项目远超使用周期；实际有效期以 `keytool -list -v -keystore <路径>` 的输出为准（本机若没有 `.pass` sidecar，要手输口令才能查）。
 
 反过来，换一次签名的代价是实打实的：系统报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，只能卸载重装，于是 `pos.txt`、`overlay.state`、悬浮窗权限、后台白名单一起清零，用户还得手动重开一次悬浮窗。所以：
 
