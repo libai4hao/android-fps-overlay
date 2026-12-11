@@ -154,24 +154,26 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 14 条：
+只查机械可判、人工容易漏的地方，共 16 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
 3. README 与 `docs/` 里出现 `<fps> <hz>` 时，后面必须跟第三列（只写两列说明文档没跟上）
 4. README 与 `docs/data-format.md` 都必须写全 `<fps> <hz> <帧间隔P95>`
 5. `fpsd.sh` 里那条 `printf` 的列数必须与文档一致：1.6.0 起是 5 列，且 `data-format.md` 写了 `<卡顿%>` 与 `<电池℃>`（一边加列、另一边忘改，浮层就会把温度读成卡顿）
-6. `overlay.state` 的字段说明必须与 `OverlayService` 实际写的一致（`beat` / `attached` / `retry` / `stopping` / `pos`）
-7. README 里链接的 `docs/*.md` 必须存在
-8. 守护脚本的阈值必须与 `docs/architecture.md` 的数字一致（服务失联 30s、恢复退避 120s、状态心跳 2s、读数过期 6s）
-9. `docs/testing.md` 必须写明 shell、Pester 与 Java 三组的条数；Java 那一条会与 `Tests.java` 里的用例数静态比对（脚本里是逐条字面量，数得准）
-10. `fpsd.sh` 的 `CSV_HEADER` 必须是十列、以 `,pkg` 结尾，且 `docs/data-format.md` 里逐字出现过这一行
-11. App 侧 `HistoryStore.HEADER` 必须与脚本的 `CSV_HEADER` 逐字相同——两边各存一份字符串是刻意的（App 不读 shell 变量），但也最容易一边加列、另一边忘掉，列名差一个字符 App 就按错的列取 `fps`
-12. `HistoryStore` 的 `LOW_FPS` / `GAP_SEC` / `SEG_MIN_SEC` 必须与 `data-format.md` 写的 45 / 30 秒 / 3 秒对得上（UI、汇总表、`-low` 导出共用这套口径，改一处忘一处就会各算各的）
-13. 汇总表头必须是 12 列、以 `max_interval_p95` 结尾，且文档提到该列名（`max_` 前缀就是为了不让人误读成重算的全局分位数）
-14. Shizuku 的清单四件套（provider / `V3_SUPPORT` meta-data / `API_V23` 权限 / `<queries>` 包名）与 `libs/` 里那两个必需的 jar 必须都在——没有 Gradle 的清单合并，少任何一条都能编过，但装机后 `pingBinder` 永远 false，现象只是"Shizuku 未运行"
+6. 温度节点的挑法必须两边一致：脚本优先白名单节点、越界或没有白名单时退 `dumpsys battery`，文档必须写清这两条路径与单位换算
+7. `overlay.state` 的字段说明必须与 `OverlayService` 实际写的一致（`beat` / `attached` / `retry` / `stopping` / `pos`）
+8. README 里链接的 `docs/*.md` 必须存在
+9. README 与 `docs/` 里引用的 `docs/images/*.png` 必须都存在，且该目录不许有没人引用的图（截图改名、文档忘改，或者塞了一张没用上的图，都在这里红）
+10. 守护脚本的阈值必须与 `docs/architecture.md` 的数字一致（服务失联 30s、恢复退避 120s、状态心跳 2s、读数过期 6s）
+11. `docs/testing.md` 必须写明 shell、Pester 与 Java 三组的条数；Java 那一条会与 `Tests.java` 里的用例数静态比对（脚本里是逐条字面量，数得准）
+12. `fpsd.sh` 的 `CSV_HEADER` 必须是十列、以 `,pkg` 结尾，且 `docs/data-format.md` 里逐字出现过这一行
+13. App 侧 `HistoryStore.HEADER` 必须与脚本的 `CSV_HEADER` 逐字相同——两边各存一份字符串是刻意的（App 不读 shell 变量），但也最容易一边加列、另一边忘掉，列名差一个字符 App 就按错的列取 `fps`
+14. `HistoryStore` 的 `LOW_FPS` / `GAP_SEC` / `SEG_MIN_SEC` 必须与 `data-format.md` 写的 45 / 30 秒 / 3 秒对得上（UI、汇总表、`-low` 导出共用这套口径，改一处忘一处就会各算各的）
+15. 汇总表头必须是 12 列、以 `max_interval_p95` 结尾，且文档提到该列名（`max_` 前缀就是为了不让人误读成重算的全局分位数）
+16. Shizuku 的清单四件套（provider / `V3_SUPPORT` meta-data / `API_V23` 权限 / `<queries>` 包名）与 `libs/` 里那两个必需的 jar 必须都在——没有 Gradle 的清单合并，少任何一条都能编过，但装机后 `pingBinder` 永远 false，现象只是"Shizuku 未运行"
 
-（第 3–6、8 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
+（第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 
 ## CI
 

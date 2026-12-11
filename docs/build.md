@@ -89,6 +89,18 @@ pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\fps-overlay.jks -K
 pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overlay\fps-overlay.jks
 ```
 
+### 一直用同一把，别换
+
+能一直用，而且应当一直用。Android 只认「签名证书相同」这一条来判断是不是同一个应用的更新，所以同一把 keystore 贯穿所有版本时，`adb install -r` 永远是原地替换：数据在、权限在、设置也在。这把 keystore 是按 `-validity 10000`（约 27 年）生成的，对个人项目远超使用周期。
+
+反过来，换一次签名的代价是实打实的：系统报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，只能卸载重装，于是 `pos.txt`、`overlay.state`、悬浮窗权限、后台白名单一起清零，用户还得手动重开一次悬浮窗。所以：
+
+- **本地与 CI 用同一把**：CI 从 secrets 取，本机靠 `<keystore>.pass` sidecar，两边打出来的包签名一致，可以互相覆盖安装；
+- **别为了省事把调试签名包装到日常机上**：那等于自己制造一次换签名，之后所有发布包都得走卸载路径；
+- **keystore 与口令各存两份**：本机 `D:\keys` 一份，离线介质或密码管理器一份。签名校验没有找回机制，keystore 丢了或口令忘了，就只能换新签名重新开始（对所有用户而言就是一次卸载重装）。
+
+到有效期之后系统会拒绝接受该签名的更新。真到那天，重新生成一把（等于换签名，按上面的代价处理），不必提前折腾。
+
 ## 更新流程（一条命令，不重装、不重授权、不重配置）
 
 ```powershell
