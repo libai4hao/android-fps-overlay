@@ -18,6 +18,8 @@
 
 .PARAMETER Package
     要统计的目标应用包名，默认 com.tencent.tmgp.dfm。
+    空格分隔可以写多个（1.6.2 起）：同一时刻只采当前在前台的那个，
+    CSV 的 pkg 列写这一拍命中的包。例如 -Package "com.a.game com.b.game"。
 
 .PARAMETER Adb
     adb 可执行文件路径。默认在 PATH 与常见 SDK 位置中自动探测。
@@ -42,9 +44,15 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 # 包名会原样写进设备端脚本的 TARGET_PKG= 行，必须先校验：
 # 带空格、分号、换行、$() 的"包名"能直接在设备上拼出额外命令。
-if (-not (Test-AndroidPackageName -Name $Package)) {
-    throw "非法 Android 包名：$Package（应形如 com.example.game）"
+# 允许空格分隔多个包名（同一时刻只采前台那个）：逐个校验，任一个不合法就整体拒掉。
+$pkgList = @($Package -split '\s+' | Where-Object { $_ })
+if ($pkgList.Count -eq 0) { throw '没有给目标包名' }
+foreach ($p in $pkgList) {
+    if (-not (Test-AndroidPackageName -Name $p)) {
+        throw "非法 Android 包名：$p（应形如 com.example.game；多个包名用空格分隔）"
+    }
 }
+$pkgSpec = $pkgList -join ' '
 
 $appPkg = 'com.doubao.fpsoverlay'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -83,7 +91,8 @@ try {
         $src = Join-Path $repoRoot "scripts\$name"
         $text = Get-Content -LiteralPath $src -Raw -Encoding UTF8
         if ($name -eq 'fpsd.sh') {
-            $text = $text -replace '(?m)^TARGET_PKG=.*$', "TARGET_PKG=$Package"
+            # 多个包名必须带引号写进脚本：TARGET_PKG=a b 会被 sh 拆成赋值 + 执行 b
+            $text = $text -replace '(?m)^TARGET_PKG=.*$', "TARGET_PKG=`"$pkgSpec`""
         }
         # 设备端按 LF 解析，Windows 的 CRLF 会让 #!/system/bin/sh 带 \r
         $dst = Join-Path $tmpDir $name

@@ -25,13 +25,23 @@
 # 包名按边界匹配：图层名是 SurfaceView[pkg/Activity]#id，pkg 后面必须紧跟 / 或 ]，
 # 前面不能是标识符字符。子串匹配会让 com.example.game 命中 com.example.game.beta，
 # 同机装了相似包名的应用时就会采到别人家的 SurfaceView。
+# pkg 可以是空格分隔的多个包名（一台机器上想同时看两个游戏），逐个拼进同一个正则：
+# 同一时刻只有一个在前台，剩下的靠帧差（select_layer.awk）筛掉不出帧的旧图层。
 BEGIN {
     if (pkg == "") {
         pkg_re = "^$"
     } else {
-        p = pkg
-        gsub(/\./, "\\.", p)
-        pkg_re = "(^|[^A-Za-z0-9_.])" p "(/|\\]|$)"
+        n = split(pkg, arr, " ")
+        pat = ""
+        for (i = 1; i <= n; i++) {
+            if (arr[i] == "") continue
+            p = arr[i]
+            gsub(/\./, "\\.", p)
+            if (pat != "") pat = pat "|"
+            pat = pat p
+        }
+        if (pat == "") pkg_re = "^$"
+        else pkg_re = "(^|[^A-Za-z0-9_.])(" pat ")(/|\\]|$)"
     }
 }
 

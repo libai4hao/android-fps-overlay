@@ -233,7 +233,7 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
 | external files 被 FUSE 挡住 App 读取 | 读数再镜像一份到 `/data/local/tmp`（0644），App 按 mtime 取新的那份 |
 | 温度值本身就是垃圾 | 0、`-273000`（传感器未接）、vbat 的 mV 都会被范围与量级两道过滤挡掉，写 `-` 而不是 `0℃` |
 | 换游戏 | 包名只在部署时写一次（`TARGET_PKG=` 那一行，`start-mobile.ps1 -Package` 负责替换）；图层按 `SurfaceView[pkg/Activity]#id` 的包名边界匹配，GL 与 Vulkan 都是这条路。渲染不走 SurfaceView 的应用取不到图层，会退化成 `--` |
-| 一台机器同时玩两个游戏 | 一次只能指定一个目标包（换游戏重跑一次 `start-mobile.ps1 -Package <包名>`）；要多包同时采需要在 `timestats.awk` 里把包名匹配改成集合，CSV 的 `pkg` 列也要跟着记录命中的那个，暂未实现 |
+| 一台机器同时玩两个游戏 | `TARGET_PKG` 可以是空格分隔的多个包（`start-mobile.ps1 -Package "com.a.game com.b.game"`）：前台判定逐个试 `oom_score_adj` / `topResumedActivity`，`timestats.awk` 把多个包名拼成一条边界正则，同一时刻只有前台那个在出帧，剩下的被帧差筛掉；CSV 的 `pkg` 列写这一拍命中的包 |
 
 换机型的验证顺序：`start-mobile.ps1 -Serial <序列号>` 部署 → `verify-device.ps1` 过 9 条 → 进游戏看一眼第五列是否有合理温度（40℃ 左右而不是 0 或 `-`）。
 

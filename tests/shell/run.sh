@@ -90,6 +90,15 @@ eq 'CRLF 输入也能解析' '1636' "$got"
 got=$(awk -v pkg='com.tencent.tmgp.notexist' -f "$parse" "$fixtures/timestats_a.txt")
 eq '包名不匹配时无输出' '' "$got"
 
+# 多包名：空格分隔的第二个包名也要能命中（同一时刻只有一个在前台，靠帧差筛）
+got=$(awk -v pkg='com.tencent.tmgp.dfm com.example.other' -f "$parse" "$fixtures/timestats_a.txt" | cut -d' ' -f2)
+eq '多包名：列表里的包名照样命中' '1636' "$got"
+
+# 多包名仍然按边界匹配：com.tencent.tmgp.dfm.beta 不能命中 com.tencent.tmgp.dfm
+got=$(printf 'layerName = bb1 SurfaceView[com.tencent.tmgp.dfm.beta/com.x.Y]#7\ntotalFrames = 100\n' |
+      awk -v pkg='com.tencent.tmgp.dfm com.example.other' -f "$parse")
+eq '多包名：相似包名仍然不算' '' "$got"
+
 got=$(printf '' | awk -v pkg='com.tencent.tmgp.dfm' -f "$parse")
 eq '空输入无输出' '' "$got"
 
@@ -433,6 +442,23 @@ eq '换游戏：CSV 的 pkg 列跟着换' 'com.example.other ' "$got"
 got=$(awk '{print $1}' "$s/dlt/fps.txt")
 case "$got" in ''|*[!0-9]*) got='非法' ;; *) [ "$got" -gt 0 ] && got='有读数' || got='零' ;; esac
 eq '换游戏：浮层照常出读数' '有读数' "$got"
+
+# 多包名：一台机器上想同时看两个游戏，前台是哪个就采哪个，CSV 的 pkg 列写命中的那个
+sim_setup multipkg
+sed -i 's|^TARGET_PKG=.*$|TARGET_PKG="com.example.other com.tencent.tmgp.dfm"|' "$s/fpsd.sh"
+sim_run multipkg - 99999999999999 1000.000 12 - com.tencent.tmgp.dfm
+got=$(awk -F, 'NR>1{print $10}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '多包名：前台是列表里的第二个包，pkg 列写它' 'com.tencent.tmgp.dfm ' "$got"
+got=$(awk '{print $1}' "$s/dlt/fps.txt")
+case "$got" in ''|*[!0-9]*) got='非法' ;; *) [ "$got" -gt 0 ] && got='有读数' || got='零' ;; esac
+eq '多包名：照常出读数' '有读数' "$got"
+
+# 多包名也不许因为"列表里有它"就把不在前台的包采进来：前台换成列表外的应用
+sim_setup multipkg2
+sed -i 's|^TARGET_PKG=.*$|TARGET_PKG="com.example.other com.tencent.tmgp.dfm"|' "$s/fpsd.sh"
+sim_run multipkg2 1008001 99999999999999 999.000 10 - com.miui.home
+got=$(grep -c ',ok,' "$sim_csv" 2>/dev/null | tr -d ' ')
+eq '多包名：前台是列表外的应用时不采样' '0' "$got"
 
 # 窗口文件不能无限增长：连续跑 30 拍，只留最近 10 拍（退游戏时会被 reset_baseline 清掉，
 # 所以这条要单独跑一局不离开游戏的）

@@ -18,8 +18,12 @@
 #       time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95
 
 # ======== 配置 ========
-# 要统计的目标应用包名（默认是某款射击手游，换成你自己的即可）
+# 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
+# 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
+# 多包名时"这一拍采的是哪个"由前台判定给出（fg_pkg）。还没命中过、或者单包场景，
+# 一律用第一个包——这样老版本的 CSV（pkg 列 == TARGET_PKG）语义保持不变。
+PKG_DEFAULT=${TARGET_PKG%% *}
 # 浮层 App 包名，同时决定共享文件目录
 APP_PKG=com.doubao.fpsoverlay
 # 五个解析器（与脚本一起推到 /data/local/tmp）
@@ -293,10 +297,13 @@ csv_append() {
 
 # 前台判断按包名边界匹配。子串匹配会让 com.example.game 命中 com.example.game.beta：
 # 同机装了相似包名的应用时，可能误采别的 SurfaceView，也可能把别的应用当前台。
+# 多包名时逐个试，命中的那个记进 fg_pkg（CSV 的 pkg 列、日志都用它）。
 is_target_fg() {
-  case "$1" in
-    "$TARGET_PKG"/*|*[!A-Za-z0-9_.]"$TARGET_PKG"/*) return 0 ;;
-  esac
+  for p in $TARGET_PKG; do
+    case "$1" in
+      "$p"/*|*[!A-Za-z0-9_.]"$p"/*) fg_pkg=$p; return 0 ;;
+    esac
+  done
   return 1
 }
 
@@ -305,27 +312,35 @@ is_target_fg() {
 # 对局中游戏进程 = 0，后台的 com.tencent.mm = 455，TOP 应用恒为 0。
 # 读不到（游戏没跑、ROM 限制 /proc、pidof 不可用）时回退 dumpsys activity，与旧版行为一致。
 probe_fg() {
-  pids=$(pidof "$TARGET_PKG" 2>/dev/null)
-  if [ -n "$pids" ]; then
+  any=""
+  top=""
+  for p in $TARGET_PKG; do
+    pids=$(pidof "$p" 2>/dev/null)
+    [ -n "$pids" ] || continue
     # shellcheck disable=SC2086  # pidof 可能给出多个 pid，只要第一个
     set -- $pids
     adj=$(tr -d ' \r\n' < "/proc/$1/oom_score_adj" 2>/dev/null)
     case "$adj" in
-      ''|*[!0-9-]*) adj="" ;;
+      ''|*[!0-9-]*) continue ;;
     esac
-    if [ -n "$adj" ]; then
-      # 0 = 前台 TOP。负值是系统进程/持久化白名单，同样算在前台
-      if [ "$adj" -le 0 ]; then fg=1; else fg=0; fi
-      fg_checked_at=$now
-      return 0
-    fi
+    any=1
+    # 0 = 前台 TOP。负值是系统进程/持久化白名单，同样算在前台
+    if [ "$adj" -le 0 ]; then top=$p; break; fi
+  done
+  if [ -n "$any" ]; then
+    if [ -n "$top" ]; then fg=1; fg_pkg=$top; else fg=0; fg_pkg=""; fi
+    fg_checked_at=$now
+    return 0
   fi
   act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
   [ -n "$act" ] || return 1
-  if is_target_fg "$act"; then fg=1; else fg=0; fi
+  if is_target_fg "$act"; then fg=1; else fg=0; fg_pkg=""; fi
   fg_checked_at=$now
   return 0
 }
+
+# 这一拍写进 CSV / 日志的目标包名直接用 ${fg_pkg:-$PKG_DEFAULT}（免 fork）：
+# 多包名时命中谁就是谁，还没命中过就是第一个。
 
 prevt=0
 tick=0
@@ -424,7 +439,7 @@ while true; do
         idle_published=0
         timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
         timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
-        echo "$(date +%T) 进入 $TARGET_PKG，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
+        echo "$(date +%T) 进入 ${fg_pkg:-$PKG_DEFAULT}，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
       fi
     else
       # 探不到（dumpsys 被限流 / 超时，或 pid/adj 读不到）：不能当成"退到后台"——那会让浮层
@@ -449,7 +464,7 @@ while true; do
       exit_cleared=1
       timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
       timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
-      echo "$(date +%T) 已退出 $TARGET_PKG，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
+      echo "$(date +%T) 已退出 ${fg_pkg:-$PKG_DEFAULT}，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
     fi
     if [ $((now - lastidle)) -ge 60000 ]; then
       next_stamp
@@ -585,7 +600,7 @@ while true; do
       publish
 
       next_stamp
-      csv_append "$stamp_now,$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95,$TARGET_PKG"
+      csv_append "$stamp_now,$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95,${fg_pkg:-$PKG_DEFAULT}"
       # 出了 stall 就清标志：下一段 stall 的第一拍重新立刻探
       [ "$note" = "stall" ] || stallprobe=0
     fi
@@ -603,7 +618,7 @@ while true; do
     # 以前这里完全静默，浮层只是"不显示"，看不出卡在哪。30 拍记一条并顺手再开一次。
     nolayer=$((nolayer + 1))
     if [ $((nolayer % 30)) -eq 0 ]; then
-      echo "$(date +%T) 前台是 $TARGET_PKG 但 timestats 里没有它的 SurfaceView（已连续 ${nolayer} 拍），重新 -enable" >> "$SLOG"
+      echo "$(date +%T) 前台是 ${fg_pkg:-$PKG_DEFAULT} 但 timestats 里没有它的 SurfaceView（已连续 ${nolayer} 拍），重新 -enable" >> "$SLOG"
       timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
     fi
   fi
