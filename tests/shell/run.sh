@@ -387,6 +387,31 @@ got=$(grep -c ',16,20,com.tencent.tmgp.dfm$' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '帧间隔/上屏延迟 P95 从滑动窗口算出' '>=3' "$got"
 
+# 目录被系统清掉（换签名重装后 App 只重建 files/，history/ 没人建）时，
+# csv_ensure 必须自己把目录补出来，否则每拍都写不出 CSV、日志刷屏
+csv_fn=$(sed -n '/^csv_ensure()/,/^}/p' "$root/scripts/fpsd.sh")
+got=$(sh -c '
+'"$csv_fn"'
+CSV_HEADER="time,fps,hz"; CSV_MAX=2097152; SLOG=/dev/null
+t=$(mktemp -d)
+csv_ensure "$t/history/fps-20261211.csv" && head -1 "$t/history/fps-20261211.csv"
+rm -rf "$t"')
+eq 'CSV 目录被删掉后自动重建并写表头' 'time,fps,hz' "$got"
+
+# external 那份写不进去（Android 11+ 上 shell 进不去别的 App 的 Android/data 是常见形态）时，
+# /data/local/tmp 的镜像必须照样供数——否则浮层完全没有读数，日志里只看得到 CSV 报错
+pub_fn=$(sed -n '/^publish()/,/^}/p' "$root/scripts/fpsd.sh")
+got=$(sh -c '
+'"$pub_fn"'
+SLOG=/dev/null; now=1; pubfail_at=0
+t=$(mktemp -d)
+OUT2="$t/fps.txt"; TMP2="$t/fps.txt.tmp"
+OUT="$t/no_such_dir/fps.txt"; TMP="$t/no_such_dir/fps.txt.tmp"
+publish "120 120 8.0 0.0 33"
+cat "$OUT2"
+rm -rf "$t"')
+eq 'external 写不进去时镜像仍然供数' '120 120 8.0 0.0 33' "$got"
+
 # ---------- 温度列：机型差异全在这一列上 ----------
 #
 # 同一台真机的 100+ 个 zone 里，type=battery 给 27900（毫摄氏度）、socd 给 12（哨兵值）、

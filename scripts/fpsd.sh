@@ -79,6 +79,10 @@ SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
 # 落盘：两份文件都从本拍的 $TMP 发布，各自独立判失败。
 # 不能像旧版那样拿已经发布的 $OUT 复制出备用文件：$OUT 替换失败时那份还是上一轮的内容，
 # 复制过去顺手刷新了 mtime，App 按新鲜度挑文件，就会把旧读数当成这一秒的读数一直显示。
+#
+# $1（可选）= 这一行的内容。external 那份写不进去时（Android 11+ 上 shell 进不去别的 App 的
+# Android/data 是常见形态；files/ 被系统重建后也可能只读），用它直接把同一行写进镜像——
+# 以前只有"cp $TMP"一条路，$TMP 写不出来就两份一起断，浮层彻底没有读数，日志里还只看到 CSV 报错。
 publish() {
   pub_fail=0
 
@@ -87,12 +91,18 @@ publish() {
      chmod 644 "$TMP2" 2>/dev/null &&
      mv -f "$TMP2" "$OUT2" 2>/dev/null; then
     :
+  elif [ -n "${1:-}" ] &&
+       printf '%s\n' "$1" > "$TMP2" 2>/dev/null &&
+       chmod 644 "$TMP2" 2>/dev/null &&
+       mv -f "$TMP2" "$OUT2" 2>/dev/null; then
+    # $TMP 没写出来（external 只读 / 目录被清），镜像仍然供数
+    :
   else
     pub_fail=1
     rm -f "$TMP2" 2>/dev/null
   fi
 
-  # external files（历史路径）
+  # external files（历史路径）：写不进去只影响这一份
   mv -f "$TMP" "$OUT" 2>/dev/null || pub_fail=1
 
   # 发布失败时就到此为止：不复制、不刷新任何旧文件的时间戳，让 App 按 6 秒新鲜度自己隐藏，
@@ -253,6 +263,15 @@ CSV_MAX=2097152
 # 变量都带 csv_ 前缀：POSIX sh 没有 local，别把调用方的 f/h/n 冲掉。
 csv_ensure() {
   csv_f=$1
+  # 目录可能在某次系统清理 / 换签名重装之后不见了（files/ 由 App 重建，history/ 没人建）：
+  # 写不进去就先补一层目录。补不出来照旧返回 1，由调用方跳过这一份，采集本身不受影响。
+  csv_dir=${csv_f%/*}
+  if [ ! -d "$csv_dir" ]; then
+    if ! mkdir -p "$csv_dir" 2>/dev/null; then
+      echo "$(date +%T) csv 目录不可建（$csv_dir），本拍不写" >> "$SLOG"
+      return 1
+    fi
+  fi
   if [ -s "$csv_f" ]; then
     csv_sz=$(wc -c < "$csv_f" 2>/dev/null)
     case "$csv_sz" in ''|*[!0-9]*) csv_sz=0 ;; esac
@@ -479,7 +498,7 @@ while true; do
   if [ "$fg" = "0" ]; then
     if [ "$idle_published" = "0" ]; then
       idle_published=1
-      printf -- "-- 0\n" > "$TMP"; publish
+      printf -- "-- 0\n" > "$TMP"; publish "-- 0"
     fi
     reset_baseline
     # 退出游戏时把 TimeStats 的累计记录清一次。真机 dump 是 1MB / 223 条记录（单次 90ms、
@@ -623,7 +642,7 @@ while true; do
       # 老版本 App 只读前三列，多出来的列会被忽略。
       # 不能用 1000/fps 代替 P95：那是"平均帧时间"，卡顿会被平均值抹平。
       printf -- "%s %s %s %s %s\n" "$fpsv" "$hzv" "$ip95" "$jpct" "$TEMP_VAL" > "$TMP"
-      publish
+      publish "$fpsv $hzv $ip95 $jpct $TEMP_VAL"
 
       next_stamp
       csv_append "$stamp_now,$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95,${fg_pkg:-$PKG_DEFAULT}"
