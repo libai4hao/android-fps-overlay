@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.doubao.fpsoverlay"
-    android:versionCode="15"
-    android:versionName="1.4.9">
+    android:versionCode="16"
+    android:versionName="1.5.0">
 
     <!-- target 34：Android 14 起前台服务必须声明类型，否则启动即崩
          （MissingForegroundServiceTypeException）。这个服务是常驻悬浮窗读数，
@@ -27,16 +27,35 @@
         android:allowBackup="false"
         android:supportsRtl="false">
 
+        <!-- 入口分发：命令/静默模式处理完立刻 finish，普通打开转 HistoryActivity。
+             不再 excludeFromRecents：1.5.0 起它会 finish 掉自己，任务根变成历史页，
+             排除掉的话用户从最近任务里切不回来。命令模式下 finish 之后不留空任务。 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 1.5.0 起图标不再是"选位置"小卡片：MainActivity 只做入口分发（命令 / 静默 / 转历史页），
+             真正的界面是下面三个 activity。都不导出，只能由本应用或 launcher 入口拉起。 -->
+        <activity
+            android:name=".HistoryActivity"
+            android:exported="false"
+            android:label="帧率浮层" />
+
+        <activity
+            android:name=".SessionActivity"
+            android:exported="false"
+            android:label="对局详情" />
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="设置" />
 
         <service
             android:name=".OverlayService"

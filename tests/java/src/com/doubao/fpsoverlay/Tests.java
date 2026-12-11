@@ -5,6 +5,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Java 纯函数的单测：不依赖 android.jar、不连设备，javac + java 直接跑
@@ -24,6 +27,10 @@ public final class Tests {
             frameTime();
             dirOr();
             posFile();
+            historyParse();
+            historySessions();
+            historyLow();
+            historyExport();
         } finally {
             deleteTree(root);
         }
@@ -87,6 +94,192 @@ public final class Tests {
         ok("posFile/mkdir_tmp_blocker", new File(d3, "pos.txt.tmp").mkdirs());
         eq("posFile/write_failed", PosFile.Result.WRITE_FAILED, PosFile.save(d3, "off"));
         ok("posFile/write_failed_no_dst", !new File(d3, "pos.txt").exists());
+    }
+
+    /** CSV 解析：十列/九列/五列/无表头、坏行跳过、排序去重、跨午夜累加 */
+    private static void historyParse() {
+        List<String> v3 = Arrays.asList(
+                HistoryStore.HEADER,
+                "21:03:44,118,120,122.8,ok,0,0,17,23,com.tencent.tmgp.dfm",
+                "21:03:45,119,120,122.5,ok,0,0,17,23,com.tencent.tmgp.dfm",
+                "21:03:46,,,,exit_game,,,,,",
+                "not-a-row",
+                "21:03:47,abc,120,0,ok,0,0,17,23,com.tencent.tmgp.dfm");
+        List<HistoryStore.Row> rows = HistoryStore.parse(v3);
+        eq("history/rows", 3, rows.size());
+        eq("history/fps", 118, rows.get(0).fps);
+        eq("history/pkg", "com.tencent.tmgp.dfm", rows.get(0).pkg);
+        eq("history/dropped", 0, rows.get(0).dropped);
+        eq("history/exit_not_sample", Boolean.FALSE, Boolean.valueOf(rows.get(2).sample()));
+        eq("history/exit_note", "exit_game", rows.get(2).note);
+
+        // v2 九列（1.4 时期的文件）与 v1 五列（1.3 及更早）：列按表头取，缺的给 -1/空
+        List<HistoryStore.Row> v2 = HistoryStore.parse(Arrays.asList(
+                "time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95",
+                "21:00:00,60,60,60.0,ok,1,2,17,20"));
+        eq("history/v2_rows", 1, v2.size());
+        eq("history/v2_pkg_empty", "", v2.get(0).pkg);
+        eq("history/v2_jank", 2, v2.get(0).jank);
+
+        List<HistoryStore.Row> v1 = HistoryStore.parse(Arrays.asList(
+                "time,fps,hz,sf_avg,note", "21:00:00,60,60,60.0,ok"));
+        eq("history/v1_rows", 1, v1.size());
+        eq("history/v1_dropped_missing", -1, v1.get(0).dropped);
+        eq("history/v1_interval_missing", -1, v1.get(0).intervalP95);
+
+        // 没有表头的老文件按 v1 五列解析
+        eq("history/no_header_rows", 1, HistoryStore.parse(
+                Collections.singletonList("21:00:00,60,60,60.0,ok")).size());
+
+        // 合并 -2.csv 后乱序：按当天时间排序；完全重复的行去重
+        List<HistoryStore.Row> mixed = HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "23:59:58,60,60,60.0,ok,0,0,16,20,p",
+                "00:00:01,60,60,60.0,ok,0,0,16,20,p",
+                "23:59:58,60,60,60.0,ok,0,0,16,20,p"));
+        eq("history/dedupe", 2, mixed.size());
+        eq("history/sorted_first", 1, mixed.get(0).sec);
+        eq("history/sorted_second", 86398, mixed.get(1).sec);
+
+        eq("history/sec_of_day", 75827, HistoryStore.secOfDay("21:03:47"));
+        eq("history/sec_of_day_bad", -1, HistoryStore.secOfDay("24:00:00"));
+        eq("history/int_of_dash", -1, HistoryStore.intOf("-", -1));
+    }
+
+    /** 切局：exit_game 收尾、30 秒断档切开、只有 exit_game 的片段不生成局 */
+    private static void historySessions() {
+        List<HistoryStore.Session> ss = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:00,120,120,120.0,ok,0,0,16,20,g",
+                "10:00:01,120,120,120.0,ok,0,0,16,20,g",
+                "10:00:05,120,120,120.0,ok,0,0,16,20,g",
+                "10:00:06,120,120,120.0,ok,0,0,16,20,g",
+                "10:00:40,120,120,120.0,ok,0,0,16,20,g")));
+        eq("history/gap_splits", 2, ss.size());
+        eq("history/gap_first_frames", 4, ss.get(0).frames);
+        eq("history/gap_first_end", "10:00:06", ss.get(0).endText);
+        eq("history/gap_second_start", "10:00:40", ss.get(1).startText);
+
+        // 正好 30 秒不算断档（边界），31 秒才切
+        ss = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "11:00:00,120,120,120.0,ok,0,0,16,20,g",
+                "11:00:30,120,120,120.0,ok,0,0,16,20,g",
+                "11:01:01,120,120,120.0,ok,0,0,16,20,g")));
+        eq("history/gap_boundary_splits", 2, ss.size());
+        eq("history/gap_boundary_first", 2, ss.get(0).frames);
+
+        ss = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "12:00:00,120,120,120.0,ok,0,0,16,20,g",
+                "12:00:01,,,,exit_game,,,,,",
+                "12:00:02,120,120,120.0,ok,0,0,16,20,g")));
+        eq("history/exit_splits", 2, ss.size());
+
+        ss = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER, "12:00:00,,,,exit_game,,,,,")));
+        eq("history/exit_only_no_session", 0, ss.size());
+
+        // 平均/最低/合计与包名
+        HistoryStore.Session one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "13:00:00,100,120,120.0,ok,0,1,16,20,com.a.b",
+                "13:00:01,50,120,120.0,ok,2,1,33,40,com.a.b"))).get(0);
+        eq("history/avg_fps", "75.0", HistoryStore.fmt1(one.avgFps));
+        eq("history/min_fps", 50, one.minFps);
+        eq("history/jank_sum", 2, one.jank);
+        eq("history/dropped_sum", 2, one.dropped);
+        eq("history/max_interval_p95", 33, one.maxIntervalP95);
+        eq("history/session_pkg", "com.a.b", one.pkg);
+    }
+
+    /** 低帧：连续 3 秒成段、1–2 秒只进摘要、断档打断、没跑满不切段 */
+    private static void historyLow() {
+        HistoryStore.Session one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "11:00:00,30,120,120.0,ok,0,1,33,50,g",
+                "11:00:01,28,120,120.0,ok,0,2,33,50,g",
+                "11:00:02,44,120,120.0,ok,1,0,33,50,g",
+                "11:00:03,120,120,120.0,ok,0,0,16,20,g"))).get(0);
+        eq("history/low_segments", 1, one.segments.size());
+        eq("history/low_seconds", 3, one.segments.get(0).seconds());
+        eq("history/low_min_fps", 28, one.segments.get(0).minFps);
+        eq("history/low_jank", 3, one.segments.get(0).jank);
+        eq("history/low_start", "11:00:00", one.segments.get(0).startText);
+        eq("history/low_end", "11:00:02", one.segments.get(0).endText);
+
+        // 只有 2 秒：不算段，只记短时抖动
+        one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "12:00:00,30,120,120.0,ok,0,0,33,50,g",
+                "12:00:01,30,120,120.0,ok,0,0,33,50,g",
+                "12:00:02,120,120,120.0,ok,0,0,16,20,g"))).get(0);
+        eq("history/short_low_no_segment", 0, one.segments.size());
+        eq("history/short_low_count", 1, one.shortLowCount);
+        eq("history/short_low_seconds", 2, one.shortLowSeconds);
+
+        // 低帧中间断档 4 秒：不能连成一段（两小节都不到 3 秒）
+        one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "13:00:00,30,120,120.0,ok,0,0,33,50,g",
+                "13:00:01,30,120,120.0,ok,0,0,33,50,g",
+                "13:00:05,30,120,120.0,ok,0,0,33,50,g"))).get(0);
+        eq("history/low_gap_breaks", 0, one.segments.size());
+        eq("history/low_gap_short_count", 2, one.shortLowCount);
+
+        // 没跑满：75fps@120Hz 只标不改段；45 是边界，不算真低
+        List<HistoryStore.Row> rows = HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "14:00:00,75,120,120.0,ok,0,0,16,20,g",
+                "14:00:01,45,120,120.0,ok,0,0,16,20,g",
+                "14:00:02,44,120,120.0,ok,0,0,16,20,g",
+                "14:00:03,60,60,60.0,ok,0,0,16,20,g"));
+        eq("history/sub_target", Boolean.TRUE, Boolean.valueOf(HistoryStore.isSubTarget(rows.get(0))));
+        eq("history/low_boundary_45", Boolean.FALSE, Boolean.valueOf(HistoryStore.isLow(rows.get(1))));
+        eq("history/low_44", Boolean.TRUE, Boolean.valueOf(HistoryStore.isLow(rows.get(2))));
+        eq("history/sub_target_60hz", Boolean.FALSE, Boolean.valueOf(HistoryStore.isSubTarget(rows.get(3))));
+    }
+
+    /** 导出：明细保留原行、lowOnly 只留段内秒、汇总一局一行、文件名 */
+    private static void historyExport() {
+        List<HistoryStore.Session> ss = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "15:00:00,30,120,120.0,ok,0,1,33,50,com.tencent.tmgp.dfm",
+                "15:00:01,28,120,120.0,ok,0,2,33,50,com.tencent.tmgp.dfm",
+                "15:00:02,44,120,120.0,ok,1,0,33,50,com.tencent.tmgp.dfm",
+                "15:00:03,120,120,120.0,ok,0,0,16,20,com.tencent.tmgp.dfm",
+                "15:00:04,,,,exit_game,,,,,")));
+
+        String all = HistoryStore.detailCsv(ss, false);
+        String[] allLines = all.split("\n");
+        eq("history/detail_header", HistoryStore.HEADER, allLines[0]);
+        eq("history/detail_rows", 5, allLines.length);        // 表头 + 4 秒样本
+        ok("history/detail_no_exit", !all.contains("exit_game"));
+
+        String low = HistoryStore.detailCsv(ss, true);
+        String[] lowLines = low.split("\n");
+        eq("history/detail_low_only_rows", 4, lowLines.length);  // 表头 + 3 秒
+        ok("history/detail_low_only_first", lowLines[1].startsWith("15:00:00,30,"));
+        ok("history/detail_low_only_no_exit", !low.contains("exit_game"));
+
+        String[] sum = HistoryStore.summaryCsv(ss).split("\n");
+        eq("history/summary_header", HistoryStore.SUMMARY_HEADER, sum[0]);
+        eq("history/summary_one_line", 2, sum.length);
+        eq("history/summary_line",
+                "20261211,15:00:00,15:00:03,com.tencent.tmgp.dfm,4,55.5,28,3,1,1,3,33", sum[1]);
+
+        eq("history/short_pkg", "dfm", HistoryStore.shortPkg("com.tencent.tmgp.dfm"));
+        eq("history/short_pkg_empty", "unknown", HistoryStore.shortPkg(""));
+        eq("history/detail_name_low", "fps-dfm-20261211-low.csv",
+                HistoryStore.detailName("20261211", "com.tencent.tmgp.dfm", true));
+        eq("history/detail_name", "fps-dfm-20261211.csv",
+                HistoryStore.detailName("20261211", "com.tencent.tmgp.dfm", false));
+        eq("history/summary_name_same_day", "fps-summary-20261211.csv",
+                HistoryStore.summaryName("20261211", "20261211"));
+        eq("history/summary_name_range", "fps-summary-20261207-20261211.csv",
+                HistoryStore.summaryName("20261207", "20261211"));
+        eq("history/session_name", "fps-dfm-20261211-1500.csv",
+                HistoryStore.sessionName("20261211", "com.tencent.tmgp.dfm", "15:00:00"));
     }
 
     private static void eq(String name, Object want, Object got) {

@@ -266,3 +266,20 @@ app/res/values/colors.xml       ic_launcher_background = #10151B
 前景用 WebP 而不是 PNG：这张图细节多（半透明玻璃面板 + 细密线条），PNG 在 432px 一档就要 180KB、五档合计 340KB，整包从 29KB 涨到 481KB；q95 的 WebP 每档 3–19KB，肉眼分不出差别，包体落到 165KB。legacy 那五张是纯色块为主的小图（合计 86KB），继续用 PNG。
 
 构建侧因此多了一步 `aapt2 compile --dir app\res -o build\res.zip`，link 时把 `res.zip` 与清单一起传进去（没有 `res/` 时退化为只打清单，与 1.4.8 及更早一致）。图标都是位图，不需要 `aapt2` 生成 `R` 类，Java 侧也没有引用资源 id 的地方。
+
+## 12. 历史页与导出
+
+界面只有三页，都不申请额外权限：
+
+```
+MainActivity      透明入口，只做分发：--es pos / --ez silent 处理完立刻 finish，
+                  普通打开转 HistoryActivity（历史页是主界面）
+HistoryActivity   历史列表：时间（今天/昨天/近 7 天/任选）、游戏（≥2 个包名才出现）、
+                  低帧三档筛选；底部两个导出按钮（明细 / 汇总）
+SessionActivity   单局详情：摘要 + 低帧段列表，可只导出这一局
+SettingsActivity  位置六档、关闭浮层、状态自检（悬浮窗/通知权限、采集是否在跑、历史体积）
+```
+
+数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，91 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
+
+导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。

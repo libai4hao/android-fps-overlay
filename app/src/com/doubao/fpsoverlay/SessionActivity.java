@@ -1,0 +1,226 @@
+package com.doubao.fpsoverlay;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
+
+/**
+ * 单局详情：一局的摘要 + 低帧段列表 + 导出这一局。
+ *
+ * 只拿到 date / startSec / pkg 三个值，进页面后重新读当天文件再定位——
+ * 不序列化整局（几百行 Row 塞进 Intent 会撞 Binder 1MB 限制）。
+ */
+public class SessionActivity extends Activity {
+
+    private static final int C_BG = 0xFF101215;
+    private static final int C_CARD = 0xFF1C1C1E;
+    private static final int C_TEXT = 0xFFFFFFFF;
+    private static final int C_DIM = 0xFF9A9A9A;
+    private static final int C_ACCENT = 0xFF7BD88F;
+    private static final int C_WARN = 0xFFFFB86B;
+
+    private String date;
+    private int startSec;
+    private String pkg;
+
+    private LinearLayout body;
+    private TextView status;
+    private HistoryStore.Session session;
+
+    private int dp(float v) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
+                getResources().getDisplayMetrics());
+    }
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        date = getIntent().getStringExtra("date");
+        startSec = getIntent().getIntExtra("startSec", -1);
+        pkg = getIntent().getStringExtra("pkg");
+        if (pkg == null) pkg = "";
+        setContentView(build());
+        load();
+    }
+
+    @Override
+    protected void onActivityResult(int req, int result, Intent data) {
+        super.onActivityResult(req, result, data);
+        if (req == CsvExport.REQ) {
+            boolean ok = CsvExport.finish(this, req, result, data);
+            Toast.makeText(this, ok ? "已导出" : "取消导出", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private View build() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(C_BG);
+        root.setPadding(dp(16), dp(14), dp(16), dp(12));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = chip("返回", new View.OnClickListener() {
+            @Override public void onClick(View v) { finish(); }
+        });
+        bar.addView(back);
+        TextView title = tv("对局详情", 17, C_TEXT, true);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        tp.leftMargin = dp(4);
+        bar.addView(title, tp);
+        bar.addView(chip("导出本局", new View.OnClickListener() {
+            @Override public void onClick(View v) { export(); }
+        }));
+        root.addView(bar);
+
+        status = tv("读取中…", 12, C_DIM, false);
+        status.setPadding(0, dp(8), 0, dp(10));
+        root.addView(status);
+
+        ScrollView sv = new ScrollView(this);
+        body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(body);
+        root.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        return root;
+    }
+
+    private TextView tv(String text, int size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setIncludeFontPadding(false);
+        if (bold) t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private TextView chip(String text, View.OnClickListener click) {
+        TextView t = tv(text, 13, C_TEXT, false);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(10), dp(7), dp(10), dp(7));
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(0x22FFFFFF);
+        g.setCornerRadius(dp(9));
+        t.setBackground(g);
+        t.setOnClickListener(click);
+        return t;
+    }
+
+    private LinearLayout card() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(13), dp(12), dp(13), dp(12));
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(C_CARD);
+        g.setCornerRadius(dp(12));
+        box.setBackground(g);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.bottomMargin = dp(10);
+        box.setLayoutParams(p);
+        return box;
+    }
+
+    private void kv(LinearLayout box, String k, String v, int color) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(4), 0, dp(4));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        row.addView(tv(k, 13, C_DIM, false), lp);
+        row.addView(tv(v, 13, color, true));
+        box.addView(row);
+    }
+
+    private void load() {
+        HistorySource.load(this, date, date, new HistorySource.Callback() {
+            @Override public void onLoaded(HistorySource.Result r) {
+                for (HistoryStore.Session s : r.sessions) {
+                    if (s.startSec == startSec && s.pkg.equals(pkg)) { session = s; break; }
+                }
+                render(r);
+            }
+        });
+    }
+
+    private void render(HistorySource.Result r) {
+        body.removeAllViews();
+        if (session == null) {
+            status.setText("没找到这一局（可能已被 30 天清理）");
+            return;
+        }
+        HistoryStore.Session s = session;
+        status.setText(s.date + " · " + HistoryStore.shortPkg(s.pkg)
+                + (r.collecting ? " · 采集运行中" : ""));
+
+        LinearLayout head = card();
+        head.addView(tv(s.startText + "–" + s.endText, 19, C_TEXT, true));
+        TextView dur = tv("时长 " + s.frames + " 秒有效样本", 12, C_DIM, false);
+        dur.setPadding(0, dp(4), 0, dp(8));
+        head.addView(dur);
+        kv(head, "平均帧率", Math.round(s.avgFps) + " fps", C_TEXT);
+        kv(head, "最低帧率", s.minFps + " fps", s.minFps < HistoryStore.LOW_FPS ? C_WARN : C_TEXT);
+        kv(head, "卡顿 / 掉帧", s.jank + " / " + s.dropped, C_TEXT);
+        kv(head, "帧间隔 P95", s.maxIntervalP95 < 0 ? "--" : s.maxIntervalP95 + " ms", C_TEXT);
+        kv(head, "低帧段", s.segments.size() + " 段 · " + s.lowSeconds() + " 秒",
+                s.hasLow() ? C_WARN : C_ACCENT);
+        if (s.shortLowCount > 0) {
+            kv(head, "短时抖动", s.shortLowCount + " 次 · " + s.shortLowSeconds + " 秒", C_DIM);
+        }
+        body.addView(head);
+
+        LinearLayout list = card();
+        list.addView(tv("低帧段（连续 ≥3 秒 < " + HistoryStore.LOW_FPS + " fps）", 12, C_DIM, false));
+        if (s.segments.isEmpty()) {
+            TextView ok = tv("这一局没有低帧段", 13, C_ACCENT, false);
+            ok.setPadding(0, dp(8), 0, 0);
+            list.addView(ok);
+        } else {
+            for (HistoryStore.Segment seg : s.segments) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(0, dp(7), 0, 0);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+                row.addView(tv(seg.startText + "–" + seg.endText, 14, C_TEXT, false), lp);
+                row.addView(tv(seg.seconds() + "s", 13, C_WARN, false));
+                LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                lp2.leftMargin = dp(12);
+                TextView low = tv("最低 " + seg.minFps, 12, C_DIM, false);
+                row.addView(low, lp2);
+                list.addView(row);
+            }
+        }
+        body.addView(list);
+
+        TextView hint = tv("点右上角「导出本局」可以只导出这一局的逐秒明细。", 12, C_DIM, false);
+        hint.setPadding(dp(2), 0, 0, dp(8));
+        body.addView(hint);
+    }
+
+    private void export() {
+        if (session == null) {
+            Toast.makeText(this, "还没读到这一局", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        java.util.List<HistoryStore.Session> one = new java.util.ArrayList<HistoryStore.Session>();
+        one.add(session);
+        String name = HistoryStore.sessionName(session.date, session.pkg, session.startText);
+        CsvExport.start(this, name, HistoryStore.detailCsv(one, false));
+    }
+}

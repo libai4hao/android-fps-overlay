@@ -1,10 +1,10 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Java 纯函数单测：javac 编译 Reading / PosFile 与用例，然后在普通 JVM 上跑。
+    Java 纯函数单测：javac 编译 Reading / PosFile / HistoryStore 与用例，然后在普通 JVM 上跑。
 
 .DESCRIPTION
-    只编译这三个文件（不是整个 app/src），被测的两个类都不 import android.*，
+    只编译这四个文件（不是整个 app/src），被测的三个类都不 import android.*，
     所以既不需要 android.jar，也不需要设备。JDK 依次探测：JAVA_HOME、
     PATH 里的 javac、本机常见安装目录（与 tools/build-apk.ps1 同思路）。
     退出码：0 全过，非零有失败（run-tests.ps1 与 CI 据此判红）。
@@ -53,6 +53,7 @@ if (-not $javac -or -not $java) {
 $sources = @(
     'app/src/com/doubao/fpsoverlay/Reading.java',
     'app/src/com/doubao/fpsoverlay/PosFile.java',
+    'app/src/com/doubao/fpsoverlay/HistoryStore.java',
     'tests/java/src/com/doubao/fpsoverlay/Tests.java'
 ) | ForEach-Object { Join-Path $repoRoot $_ }
 

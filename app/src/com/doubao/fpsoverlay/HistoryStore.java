@@ -1,0 +1,411 @@
+package com.doubao.fpsoverlay;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * CSV 历史的纯函数层：解析、切局、低帧段、导出文本。
+ *
+ * 不 import 任何 android.*，可以直接在普通 JVM 上跑单测（tests/java），
+ * 切局与低帧段的边界都在那里钉住，不依赖模拟器。
+ *
+ * 口径写死在 docs/data-format.md 的「切局」「低帧口径」「汇总口径」三节：
+ * 真低 = fps &lt; 45（stall 天然落在里面，不重复计段），没跑满只做标注不切段，
+ * 连续 ≥3 秒的真低才成段，1–2 秒的算短时抖动只进摘要。
+ */
+final class HistoryStore {
+
+    private HistoryStore() { }
+
+    /** 判定线：低于它就是"真低" */
+    static final int LOW_FPS = 45;
+    /** 相邻两条有效样本差超过它就断档切局 */
+    static final int GAP_SEC = 30;
+    /** 连续这么多秒的真低才算一个低帧段 */
+    static final int SEG_MIN_SEC = 3;
+
+    static final String HEADER =
+            "time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg";
+    static final String SUMMARY_HEADER =
+            "date,start,end,pkg,frames,avg_fps,min_fps,jank,dropped,low_segments,low_seconds,max_interval_p95";
+
+    /** 一行样本；`exit_game` 这类没有帧率的行 sample() 为 false */
+    static final class Row {
+        final String raw;
+        final String time;
+        final int tod;              // 当天内的秒（0..86399）
+        final int fps;              // -1 = 这一行没有帧率
+        final int hz;
+        final String note;
+        final int dropped;          // -1 = 没有数据（老 ROM 空列）
+        final int jank;
+        final int intervalP95;      // -1 = 没有数据
+        final String pkg;           // 空串 = 老文件没有 pkg 列
+
+        /** 合并多文件、跨午夜后的连续秒（同一天内单调不减） */
+        int sec;
+
+        Row(String raw, String time, int tod, int fps, int hz, String note,
+            int dropped, int jank, int intervalP95, String pkg) {
+            this.raw = raw;
+            this.time = time;
+            this.tod = tod;
+            this.fps = fps;
+            this.hz = hz;
+            this.note = note;
+            this.dropped = dropped;
+            this.jank = jank;
+            this.intervalP95 = intervalP95;
+            this.pkg = pkg;
+            this.sec = tod;
+        }
+
+        boolean sample() { return fps >= 0; }
+    }
+
+    /** 低帧段：连续 ≥3 秒的真低 */
+    static final class Segment {
+        final int startSec;
+        final int endSec;
+        final String startText;
+        final String endText;
+        final int minFps;
+        final int jank;
+
+        Segment(int startSec, int endSec, String startText, String endText, int minFps, int jank) {
+            this.startSec = startSec;
+            this.endSec = endSec;
+            this.startText = startText;
+            this.endText = endText;
+            this.minFps = minFps;
+            this.jank = jank;
+        }
+
+        int seconds() { return endSec - startSec + 1; }
+    }
+
+    /** 一局（session）：一次连续的游戏前台时段 */
+    static final class Session {
+        final String date;          // yyyyMMdd
+        final String pkg;           // 空串 = 未知（老文件没有 pkg 列）
+        final int startSec;
+        final int endSec;
+        final String startText;
+        final String endText;
+        final int frames;           // 有效样本行数
+        final double avgFps;
+        final int minFps;
+        final int jank;             // 段/秒增量合计；没有数据的行不参与
+        final int dropped;
+        final int maxIntervalP95;   // -1 = 整局没有 P95 数据
+        final List<Segment> segments;
+        final int shortLowCount;    // 1–2 秒的真低：次数
+        final int shortLowSeconds;  // 它们加起来多少秒
+        final List<Row> rows;
+
+        Session(String date, String pkg, int startSec, int endSec, String startText, String endText,
+                int frames, double avgFps, int minFps, int jank, int dropped, int maxIntervalP95,
+                List<Segment> segments, int shortLowCount, int shortLowSeconds, List<Row> rows) {
+            this.date = date;
+            this.pkg = pkg;
+            this.startSec = startSec;
+            this.endSec = endSec;
+            this.startText = startText;
+            this.endText = endText;
+            this.frames = frames;
+            this.avgFps = avgFps;
+            this.minFps = minFps;
+            this.jank = jank;
+            this.dropped = dropped;
+            this.maxIntervalP95 = maxIntervalP95;
+            this.segments = segments;
+            this.shortLowCount = shortLowCount;
+            this.shortLowSeconds = shortLowSeconds;
+            this.rows = rows;
+        }
+
+        boolean hasLow() { return !segments.isEmpty(); }
+
+        int lowSeconds() {
+            int n = 0;
+            for (Segment s : segments) n += s.seconds();
+            return n;
+        }
+
+        boolean inSegment(int sec) {
+            for (Segment s : segments) {
+                if (sec >= s.startSec && sec <= s.endSec) return true;
+            }
+            return false;
+        }
+    }
+
+    /** 表头 → 列下标；没有表头的老文件按 v1 五列 */
+    private static final class Cols {
+        int time = 0, fps = 1, hz = 2, note = 4, dropped = -1, jank = -1, ip95 = -1, pkg = -1;
+
+        static Cols of(String header) {
+            Cols c = new Cols();
+            String[] p = header.split(",", -1);
+            for (int i = 0; i < p.length; i++) {
+                String k = p[i].trim();
+                if ("time".equals(k)) c.time = i;
+                else if ("fps".equals(k)) c.fps = i;
+                else if ("hz".equals(k)) c.hz = i;
+                else if ("note".equals(k)) c.note = i;
+                else if ("dropped".equals(k)) c.dropped = i;
+                else if ("jank".equals(k)) c.jank = i;
+                else if ("interval_p95".equals(k)) c.ip95 = i;
+                else if ("pkg".equals(k)) c.pkg = i;
+            }
+            return c;
+        }
+    }
+
+    /**
+     * 解析若干行（可以来自同一天多个文件），按当天时间排序、去重、跨午夜累加连续秒。
+     * 坏行（列不够、时间不合法、既没有帧率又不是 exit_game）直接跳过，不抛异常——
+     * 采集侧正在写的最后一行可能是半截的。
+     */
+    static List<Row> parse(List<String> lines) {
+        List<Row> rows = new ArrayList<Row>();
+        Cols cols = new Cols();
+        for (String line : lines) {
+            if (line == null) continue;
+            String s = line.trim();
+            if (s.length() == 0) continue;
+            if (s.startsWith("time,")) { cols = Cols.of(s); continue; }
+            Row r = row(s, cols);
+            if (r != null) rows.add(r);
+        }
+        // 合并 -2.csv / -v1.csv 后可能乱序：按当天秒稳定排序，同秒内保留原始先后
+        Collections.sort(rows, new Comparator<Row>() {
+            @Override public int compare(Row a, Row b) { return a.tod - b.tod; }
+        });
+        dedupe(rows);
+        normalize(rows);
+        return rows;
+    }
+
+    private static Row row(String s, Cols c) {
+        String[] p = s.split(",", -1);
+        int need = Math.max(c.time, Math.max(c.fps, Math.max(c.hz, c.note)));
+        if (p.length <= need) return null;
+        String time = field(p, c.time);
+        int tod = secOfDay(time);
+        if (tod < 0) return null;
+        int fps = intOf(field(p, c.fps), -1);
+        int hz = Math.max(0, intOf(field(p, c.hz), 0));
+        String note = field(p, c.note);
+        if (fps < 0 && !"exit_game".equals(note)) return null;
+        return new Row(s, time, tod, fps, hz, note,
+                intOf(field(p, c.dropped), -1), intOf(field(p, c.jank), -1),
+                intOf(field(p, c.ip95), -1), field(p, c.pkg));
+    }
+
+    private static void dedupe(List<Row> rows) {
+        int w = 0;
+        for (int i = 0; i < rows.size(); i++) {
+            if (w > 0 && rows.get(i).raw.equals(rows.get(w - 1).raw)) continue;
+            rows.set(w++, rows.get(i));
+        }
+        while (rows.size() > w) rows.remove(rows.size() - 1);
+    }
+
+    /**
+     * 合并 -2.csv / -v1.csv 后按当天秒排序；同秒多行（校时回拨）不制造断档。
+     * 一局不跨日：文件按天命名、按日期分组解析，午夜那一局在文件边界处切开，
+     * 不做"加 24 小时接起来"的折算——跨文件续写（2MB 换号、老表头留档）仍在同一天内，
+     * 真正跨天的数据本来就在另一个文件里。
+     */
+    private static void normalize(List<Row> rows) {
+        int prev = -1;
+        for (Row r : rows) {
+            int abs = r.tod;
+            if (prev >= 0 && abs < prev) abs = prev;
+            r.sec = abs;
+            prev = abs;
+        }
+    }
+
+    /**
+     * 切局：`exit_game` 收尾；相邻有效样本差 &gt; 30 秒断开。
+     * 只有 exit_game、没有任何有效帧的片段不生成局。
+     */
+    static List<Session> sessions(String date, List<Row> rows) {
+        List<Session> out = new ArrayList<Session>();
+        List<Row> cur = new ArrayList<Row>();
+        int prevSec = -1;
+        for (Row r : rows) {
+            if (!r.sample()) {
+                if ("exit_game".equals(r.note) && !cur.isEmpty()) {
+                    out.add(build(date, cur));
+                    cur = new ArrayList<Row>();
+                    prevSec = -1;
+                }
+                continue;
+            }
+            if (!cur.isEmpty() && prevSec >= 0 && r.sec - prevSec > GAP_SEC) {
+                out.add(build(date, cur));
+                cur = new ArrayList<Row>();
+                prevSec = -1;
+            }
+            cur.add(r);
+            prevSec = r.sec;
+        }
+        if (!cur.isEmpty()) out.add(build(date, cur));
+        return out;
+    }
+
+    private static Session build(String date, List<Row> rows) {
+        int sum = 0, min = Integer.MAX_VALUE, jank = 0, dropped = 0, maxIp = -1;
+        String pkg = "";
+        for (Row r : rows) {
+            sum += r.fps;
+            if (r.fps < min) min = r.fps;
+            if (r.jank >= 0) jank += r.jank;
+            if (r.dropped >= 0) dropped += r.dropped;
+            if (r.intervalP95 > maxIp) maxIp = r.intervalP95;
+            if (pkg.length() == 0 && r.pkg != null && r.pkg.length() > 0) pkg = r.pkg;
+        }
+        List<Segment> segs = new ArrayList<Segment>();
+        int shortCount = 0, shortSecs = 0;
+        int i = 0;
+        while (i < rows.size()) {
+            if (!isLow(rows.get(i))) { i++; continue; }
+            int j = i;
+            while (j + 1 < rows.size() && isLow(rows.get(j + 1))
+                    && rows.get(j + 1).sec - rows.get(j).sec <= 1) {
+                j++;
+            }
+            Row a = rows.get(i);
+            Row z = rows.get(j);
+            int seconds = z.sec - a.sec + 1;
+            int minFps = Integer.MAX_VALUE, segJank = 0;
+            for (int k = i; k <= j; k++) {
+                Row r = rows.get(k);
+                if (r.fps < minFps) minFps = r.fps;
+                if (r.jank >= 0) segJank += r.jank;
+            }
+            if (seconds >= SEG_MIN_SEC) {
+                segs.add(new Segment(a.sec, z.sec, a.time, z.time, minFps, segJank));
+            } else {
+                shortCount++;
+                shortSecs += seconds;
+            }
+            i = j + 1;
+        }
+        Row first = rows.get(0);
+        Row last = rows.get(rows.size() - 1);
+        return new Session(date, pkg, first.sec, last.sec, first.time, last.time, rows.size(),
+                (double) sum / rows.size(), min, jank, dropped, maxIp, segs, shortCount, shortSecs,
+                rows);
+    }
+
+    /** 真低：< 45（`stall` 的 0–4 帧天然在这里，不再单独立项） */
+    static boolean isLow(Row r) {
+        return r.sample() && r.fps < LOW_FPS;
+    }
+
+    /** 没跑满：< 0.75×hz 但不算真低；只做标注，不切段 */
+    static boolean isSubTarget(Row r) {
+        return r.sample() && r.hz > 0 && r.fps >= LOW_FPS && r.fps * 4 < r.hz * 3;
+    }
+
+    /**
+     * 明细导出：只输出有效帧样本（`exit_game` 没有帧率，保留它只会让 Excel 多一行空数据）。
+     * lowOnly 时再收窄到低帧段内的秒。
+     */
+    static String detailCsv(List<Session> sessions, boolean lowOnly) {
+        StringBuilder sb = new StringBuilder(HEADER).append('\n');
+        for (Session s : sessions) {
+            for (Row r : s.rows) {
+                if (!r.sample()) continue;
+                if (lowOnly && !s.inSegment(r.sec)) continue;
+                sb.append(r.raw).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 汇总导出：一局一行；max_interval_p95 是局内各秒的最大值，不是重算的分位数 */
+    static String summaryCsv(List<Session> sessions) {
+        StringBuilder sb = new StringBuilder(SUMMARY_HEADER).append('\n');
+        for (Session s : sessions) {
+            sb.append(s.date).append(',')
+                    .append(s.startText).append(',')
+                    .append(s.endText).append(',')
+                    .append(s.pkg).append(',')
+                    .append(s.frames).append(',')
+                    .append(fmt1(s.avgFps)).append(',')
+                    .append(s.minFps).append(',')
+                    .append(s.jank).append(',')
+                    .append(s.dropped).append(',')
+                    .append(s.segments.size()).append(',')
+                    .append(s.lowSeconds()).append(',')
+                    .append(s.maxIntervalP95 < 0 ? "" : String.valueOf(s.maxIntervalP95))
+                    .append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** 包名短名：com.tencent.tmgp.dfm → dfm（只留字母数字，最多 16 位） */
+    static String shortPkg(String pkg) {
+        if (pkg == null || pkg.length() == 0) return "unknown";
+        int i = pkg.lastIndexOf('.');
+        String tail = i >= 0 ? pkg.substring(i + 1) : pkg;
+        StringBuilder b = new StringBuilder();
+        for (int k = 0; k < tail.length() && b.length() < 16; k++) {
+            char c = tail.charAt(k);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) b.append(c);
+        }
+        return b.length() == 0 ? "unknown" : b.toString();
+    }
+
+    static String detailName(String date, String pkg, boolean lowOnly) {
+        return "fps-" + shortPkg(pkg) + "-" + date + (lowOnly ? "-low" : "") + ".csv";
+    }
+
+    static String summaryName(String from, String to) {
+        return from.equals(to) ? "fps-summary-" + from + ".csv"
+                : "fps-summary-" + from + "-" + to + ".csv";
+    }
+
+    static String sessionName(String date, String pkg, String startText) {
+        String t = startText == null ? "" : startText.replace(":", "");
+        if (t.length() > 4) t = t.substring(0, 4);
+        return "fps-" + shortPkg(pkg) + "-" + date + (t.length() > 0 ? "-" + t : "") + ".csv";
+    }
+
+    static String fmt1(double v) {
+        return String.format(Locale.US, "%.1f", v);
+    }
+
+    static int secOfDay(String time) {
+        if (time == null) return -1;
+        String[] p = time.split(":");
+        if (p.length != 3) return -1;
+        int h = intOf(p[0], -1), m = intOf(p[1], -1), s = intOf(p[2], -1);
+        if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) return -1;
+        return h * 3600 + m * 60 + s;
+    }
+
+    static int intOf(String s, int def) {
+        if (s == null) return def;
+        String t = s.trim();
+        if (t.length() == 0 || "-".equals(t)) return def;
+        try {
+            return Integer.parseInt(t);
+        } catch (Throwable e) {
+            return def;
+        }
+    }
+
+    private static String field(String[] p, int idx) {
+        if (idx < 0 || idx >= p.length) return "";
+        return p[idx].trim();
+    }
+}
