@@ -17,6 +17,7 @@
      10. App 解析用的 HistoryStore.HEADER 必须与脚本写出的 CSV_HEADER 逐字相同
      11. 低帧与切局常量（45 / 30 / 3）必须与 data-format.md 写的一致
      12. 汇总表头必须是 12 列、以 max_interval_p95 结尾，且 data-format.md 提到该列名
+     13. README 与 docs 里引用的 docs/images/*.png 必须存在，该目录也不许有没人引用的图
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -121,6 +122,31 @@ foreach ($l in $links) {
     if (-not (Test-Path -LiteralPath (Join-Path $repoRoot "docs/$l"))) { $lost += $l }
 }
 Check 'README 引用的 docs 文件都存在' ($lost.Count -eq 0) ("缺：" + ($lost -join '、'))
+
+# ---------- 5b 文档里引用的截图 ----------
+# 图片引用写成 Markdown 的 `](docs/images/x.png)` 或 HTML 的 `<img src="docs/images/x.png">` 都算。
+# 两个方向都查：引用了但文件不在（README 上挂一张破图），文件在但没人引用（仓库里堆用不上的图）。
+$docsText = @{}
+foreach ($md in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'docs') -Filter '*.md') {
+    $docsText["docs/$($md.Name)"] = [System.IO.File]::ReadAllText($md.FullName, [System.Text.Encoding]::UTF8)
+}
+$docsText['README.md'] = $readme
+$imgRefs = @()
+foreach ($kv in $docsText.GetEnumerator()) {
+    foreach ($m in [regex]::Matches($kv.Value, 'images/([A-Za-z0-9_\-]+\.png)')) { $imgRefs += $m.Groups[1].Value }
+}
+$imgRefs = @($imgRefs | Sort-Object -Unique)
+$imgBad = @()
+foreach ($i in $imgRefs) {
+    if (-not (Test-Path -LiteralPath (Join-Path $repoRoot "docs/images/$i"))) { $imgBad += "缺图 $i" }
+}
+$imgDir = Join-Path $repoRoot 'docs/images'
+if (Test-Path -LiteralPath $imgDir) {
+    foreach ($f in Get-ChildItem -LiteralPath $imgDir -Filter '*.png') {
+        if ($imgRefs -notcontains $f.Name) { $imgBad += "没人引用 $($f.Name)" }
+    }
+}
+Check '文档引用的截图都存在，且没有孤儿图' ($imgBad.Count -eq 0) ($imgBad -join '；')
 
 # ---------- 6 阈值与文档一致 ----------
 $pairs = @(
