@@ -373,13 +373,17 @@ probe_fg() {
     if [ "$adj" -le 0 ]; then top=$p; break; fi
   done
   if [ -n "$any" ]; then
-    if [ -n "$top" ]; then fg=1; fg_pkg=$top; else fg=0; fg_pkg=""; fi
+    if [ -n "$top" ]; then fg=1; fg_pkg=$top
+    else [ -n "$fg_pkg" ] && last_pkg=$fg_pkg; fg=0; fg_pkg=""
+    fi
     fg_checked_at=$now
     return 0
   fi
   act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
   [ -n "$act" ] || return 1
-  if is_target_fg "$act"; then fg=1; else fg=0; fg_pkg=""; fi
+  if is_target_fg "$act"; then fg=1
+  else [ -n "$fg_pkg" ] && last_pkg=$fg_pkg; fg=0; fg_pkg=""
+  fi
   fg_checked_at=$now
   return 0
 }
@@ -406,6 +410,12 @@ previd=""
 hist_id=""
 # 这一段 stall 是否已经补探过前台（见下面的零帧判断）
 stallprobe=0
+# 最近一次在游戏里采到过读数（只当"这一局有没有出过数"的标志，值本身不用）。
+# last_pkg 单独留一份：fg_pkg 在判到"不在前台"时会被清空，leave 那一行还要写包名。
+last_fps=""; last_pkg=""
+# 刚从别的应用/后台切回游戏：下一拍标 resume。那一拍的帧差跨了整个离开时间，
+# 算出来必然是假的低帧率和大卡顿，帧间隔与卡顿两项一律写 "-"（不知道 ≠ 没卡）。
+just_resumed=0
 # 上一次记 publish failed 的时刻（毫秒），用来限流日志
 pubfail_at=0
 
@@ -478,6 +488,8 @@ while true; do
     was=$fg
     if probe_fg; then
       if [ "$fg" = "1" ] && [ "$was" != "1" ]; then
+        # was=0 是从别的应用/后台切回来（was=-1 是刚启动）：只有前者要标 resume
+        [ "$was" = "0" ] && just_resumed=1
         # 进入游戏（或进程刚起来就已在游戏里）：先清一次累计记录，把对局期间要解析的记录集
         # 压到"这一局自己碰过的图层"。进入时基线本来就要重建（prevt=0），清不丢读数。
         exit_cleared=0
@@ -499,6 +511,12 @@ while true; do
     if [ "$idle_published" = "0" ]; then
       idle_published=1
       printf -- "-- 0\n" > "$TMP"; publish "-- 0"
+      # 离开游戏（退出或切到别的应用）那一刻补一条 leave：只标记时刻与包名，不带读数——
+      # 带上一拍的 fps 会让历史统计把同一拍算两遍；"走的时候多少帧"看它上面那一行就行。
+      if [ -n "$last_fps" ]; then
+        next_stamp
+        csv_append "$stamp_now,,,,leave,,,,,${last_pkg:-$PKG_DEFAULT}"
+      fi
     fi
     reset_baseline
     # 退出游戏时把 TimeStats 的累计记录清一次。真机 dump 是 1MB / 223 条记录（单次 90ms、
@@ -637,6 +655,12 @@ while true; do
         esac
       fi
 
+      # 切回来的第一份读数：帧差跨了整个离开时间，帧间隔与卡顿都不可信，两项一律写 "-"，
+      # note 记 resume——事后统计卡顿率时按 note 滤掉这一拍（0 是"确实没卡"，不能拿来顶）。
+      csv_note=$note
+      if [ "$just_resumed" = "1" ]; then
+        csv_note=resume; ip95="-"; jpct="-"; jcol=""
+      fi
       # 落盘放在 P95 之后：读数是 "<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"。
       # 第 3–5 列算不出来时写 "-"，App 只把那一项收起来，照常显示 FPS；
       # 老版本 App 只读前三列，多出来的列会被忽略。
@@ -645,9 +669,12 @@ while true; do
       publish "$fpsv $hzv $ip95 $jpct $TEMP_VAL"
 
       next_stamp
-      csv_append "$stamp_now,$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95,${fg_pkg:-$PKG_DEFAULT}"
+      csv_append "$stamp_now,$fpsv,$hzv,$avg,$csv_note,$dcol,$jcol,$ip95,$lp95,${fg_pkg:-$PKG_DEFAULT}"
+      # 记住这一局出过数（leave 只在出过数之后才写）
+      last_fps=$fpsv
       # 出了 stall 就清标志：下一段 stall 的第一拍重新立刻探
       [ "$note" = "stall" ] || stallprobe=0
+      just_resumed=0
     fi
     # df 可能是空串或 "-"（这一拍没选出图层、或该图层还没基线）：那不是"零帧"。
     # [ "" -eq 0 ] 会报 illegal number，而这条路径每秒可能走一次，错误会一直灌进

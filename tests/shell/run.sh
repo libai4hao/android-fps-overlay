@@ -22,7 +22,7 @@ pass=0
 fail=0
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap '[ -n "${KEEP:-}" ] || rm -rf "$tmp"' EXIT
 
 eq() {
     name=$1
@@ -296,7 +296,13 @@ if [ "$1" = "SurfaceFlinger" ]; then
     case "$*" in
         *-dump*)
             f=$(cat "$SIMROOT/frames")
-            if [ "$now" -lt "$FREEZE_AT" ]; then
+            # 帧是否还在涨：FREEZE_AT 之前涨，之后冻结；RETURN_AT 之后（切回游戏）恢复
+            alive=0
+            [ "$now" -lt "$FREEZE_AT" ] && alive=1
+            if [ -n "$RETURN_AT" ] && [ "$RETURN_AT" != "-" ] && [ "$now" -ge "$RETURN_AT" ]; then
+                alive=1
+            fi
+            if [ "$alive" = "1" ]; then
                 f=$((f + 110)); echo "$f" > "$SIMROOT/frames"
             fi
             # 换图层：Activity 重建后旧图层不再出现在 dump 里，新图层另行计数
@@ -336,6 +342,8 @@ if [ "$1" = "activity" ]; then
     fi
     if [ "$LEAVE_AT" = "-" ] || [ "$now" -lt "$LEAVE_AT" ]; then
         echo "      topResumedActivity=ActivityRecord{2e1b7c3 u0 ${GAME_PKG:-com.tencent.tmgp.dfm}/com.epicgames.ue4.GameActivity t123}"
+    elif [ -n "$RETURN_AT" ] && [ "$RETURN_AT" != "-" ] && [ "$now" -ge "$RETURN_AT" ]; then
+        echo "      topResumedActivity=ActivityRecord{2e1b7c3 u0 ${GAME_PKG:-com.tencent.tmgp.dfm}/com.epicgames.ue4.GameActivity t123}"
     else
         echo "      topResumedActivity=ActivityRecord{92aa11 u0 com.miui.home/.launcher.Launcher t5}"
     fi
@@ -346,12 +354,13 @@ FAKE
 }
 
 # $1 名字，$2 离开游戏的模拟毫秒（"-" 表示一直在游戏里），$3 帧数冻结的模拟毫秒，
-# $4 模拟时钟起点（秒，默认 1000.000），$5 跑多少拍（默认 30），$6 换图层的模拟毫秒
+# $4 模拟时钟起点（秒，默认 1000.000），$5 跑多少拍（默认 30），$6 换图层的模拟毫秒，
+# $7 目标包名，$8 切回游戏的模拟毫秒（"-"/空 表示不回来）
 sim_run() {
     printf '%s' "${4:-1000.000}" > "$s/clock_s"
     echo 0 > "$s/frames"
     ( cd "$s" && SIMROOT="$s" LEAVE_AT="$2" FREEZE_AT="$3" LIMIT="${5:-30}" SWITCH_AT="${6:--}" \
-        GAME_PKG="${7:-com.tencent.tmgp.dfm}" TEMP_ROOT="$s/thermal" \
+        GAME_PKG="${7:-com.tencent.tmgp.dfm}" RETURN_AT="${8:--}" TEMP_ROOT="$s/thermal" \
         PATH="$s/bin:$PATH" sh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
     sim_csv=$(ls "$s"/sdcard/Download/DFM-FPS/*.csv)
 }
@@ -370,6 +379,9 @@ got=$(grep -c ',stall,' "$sim_csv")
 eq '退出游戏后不记假 stall' '0' "$got"
 got=$(head -1 "$s/dlt/fps.txt")
 eq '退出游戏后浮层读到 --' '-- 0' "$got"
+
+got=$(grep -c ',leave,' "$sim_csv")
+eq '离开游戏那一刻补一条 leave' '1' "$got"
 
 # 退出游戏时清理 TimeStats 累计记录（真机 dump 1MB/223 条，主要是历次启动留下的旧图层；
 # 每拍 dump+解析 0.32s）。一局只清两次：进入时一次、退出时一次 —— 都是基线本来就要重建的时刻
@@ -411,6 +423,24 @@ publish "120 120 8.0 0.0 33"
 cat "$OUT2"
 rm -rf "$t"')
 eq 'external 写不进去时镜像仍然供数' '120 120 8.0 0.0 33' "$got"
+
+# 对局中切到别的应用再切回来（回个消息）：离开记一条 leave，回来第一拍记 resume。
+# 那一拍的帧差跨了整个离开时间，算出来必然是假的低帧率与大卡顿，所以帧间隔与卡顿
+# 必须写 "-"，事后按 note 过滤掉，不进卡顿率统计。
+sim_setup resume
+sim_run resume 1008000 1008000 1000.000 40 - com.tencent.tmgp.dfm 1015000
+got=$(grep -c ',leave,' "$sim_csv")
+eq '切屏：离开时记且只记一条 leave' '1' "$got"
+got=$(grep -c ',resume,' "$sim_csv")
+[ "$got" -ge 1 ] && got='>=1'
+eq '切屏：切回后的第一拍记 resume' '>=1' "$got"
+got=$(awk -F, '$5=="resume"{print $7 "|" $8}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '切屏：resume 的卡顿留空、帧间隔写 -' '|- ' "$got"
+got=$(grep -c ',ok,' "$sim_csv")
+[ "$got" -ge 3 ] && got='>=3'
+eq '切屏：回到游戏后读数恢复正常' '>=3' "$got"
+got=$(grep -c ',stall,' "$sim_csv")
+eq '切屏：全程不记假 stall' '0' "$got"
 
 # ---------- 温度列：机型差异全在这一列上 ----------
 #
