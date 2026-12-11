@@ -60,12 +60,12 @@ public class OverlayService extends Service {
     private View root;
     private WindowManager.LayoutParams lp;
     private TextView tvFps;
-    /** 第二行：帧间隔 P95 / 卡顿占比 / 电池温度，算得出哪项显示哪项，都没有就整行收起 */
+    /** 第二行：帧间隔 P95 / 卡顿占比 / 电池温度，只在标准与图表档显示 */
     private TextView tvMeta;
-    /** 图表模式（mode.txt = chart）：在读数下面挂一条最近 40 拍的折线，仍然不接收触摸 */
+    /** 图表档（mode.txt = chart）：在读数下面挂一条最近 40 拍的折线，仍然不接收触摸 */
     private FrameSparklineView spark;
-    /** 当前是否处于图表模式，只在翻转时改一次子 View 的可见性 */
-    private boolean chartShown = false;
+    /** 已应用的显示形态（Reading.MODE_*），只在翻转时改一次子 View 的可见性 */
+    private String appliedMode = null;
     /** 上一次推进折线用的读数文件 mtime：一份文件 = 一拍，同一点不重复推 */
     private long lastPushStamp = 0;
     private final Handler h = new Handler();
@@ -513,9 +513,10 @@ public class OverlayService extends Service {
     private Sample makeSample() {
         long now = System.currentTimeMillis();
         String pos = readFirstLine(new File(dir(), "pos.txt"));
-        // 显示形态也走文件：设置页写 chart / compact，读线程与 pos.txt 同一条通路取，
-        // 不新增 binder 与广播。读不到时按紧凑模式（老版本没有这个文件）。
-        String mode = readFirstLine(new File(dir(), "mode.txt"));
+        // 显示形态也走文件：设置页写 minimal / standard / chart，读线程与 pos.txt
+        // 同一条通路取，不新增 binder 与广播。读不到（老版本没有这个文件）按极简，
+        // 这是默认档——用户要的是"角落一个帧率数字"，详细信息得自己去开。
+        String mode = Reading.displayMode(readFirstLine(new File(dir(), "mode.txt")));
         File[] cands = fpsCandidates();
         // 按更新时间从新到旧试。镜像写 /data/local/tmp 失败时，那份会停在旧内容上，
         // 只判"存在且可读"会一直读到过期读数、把浮层藏掉，而更新鲜的那份就在旁边。
@@ -563,18 +564,17 @@ public class OverlayService extends Service {
         // 命令之前产出的样本里 pos 是旧值：拿它走 usePos 会把刚设好的位置切回去。
         // 只丢这一份，下一份（命令之后读的）就是新值。
         if (s.at < cmdAt) return;
-        // 显示形态先切（幂等、便宜）：图表模式要当拍就开始积累折线点，
-        // 不能等 sameAs 放行——第一次进图表模式时读数往往没变。
-        boolean chart = "chart".equals(s.mode);
-        if (chart != chartShown && spark != null) {
-            chartShown = chart;
-            spark.setVisibility(chart ? View.VISIBLE : View.GONE);
-            Log.i(TAG, "显示形态切到 " + (chart ? "图表" : "紧凑"));
+        // 显示形态先切（幂等、便宜）：图表档要当拍就开始积累折线点，
+        // 不能等 sameAs 放行——第一次切到图表档时读数往往没变。
+        if (!s.mode.equals(appliedMode)) {
+            appliedMode = s.mode;
+            applyModeUi(s.mode);
         }
         // 折线按"拍"推进，必须放在 sameAs 早退之前：数值稳定时（满帧、jank 恒 0、
         // 温度 5 拍才变）sameAs 会一直相等，推点若只在数值变化时做，时间轴就是冻的。
         // 一份 fps.txt = 一拍，用 mtime 去重，500ms 的读线程不会把同一点推两次。
-        if (s.fps >= 0 && chartShown && spark != null && s.stamp != 0 && s.stamp != lastPushStamp) {
+        if (s.fps >= 0 && Reading.MODE_CHART.equals(appliedMode) && spark != null
+                && s.stamp != 0 && s.stamp != lastPushStamp) {
             lastPushStamp = s.stamp;
             spark.pushSample(s.fps, s.hz);
         }
@@ -584,6 +584,15 @@ public class OverlayService extends Service {
         if (s.pos != null && usePos(s.pos)) return;
         if (s.fps >= 0) showReading(s);
         else showIdle(s.why);
+    }
+
+    /** 三档只差两处可见性：第二行只在中两档、折线只在图表档 */
+    private void applyModeUi(String mode) {
+        boolean chart = Reading.MODE_CHART.equals(mode);
+        boolean meta = chart || Reading.MODE_STANDARD.equals(mode);
+        if (spark != null) spark.setVisibility(chart ? View.VISIBLE : View.GONE);
+        if (!meta && tvMeta != null) tvMeta.setVisibility(View.GONE);
+        Log.i(TAG, "显示形态切到 " + mode);
     }
 
     private void showReading(Sample s) {
@@ -596,13 +605,19 @@ public class OverlayService extends Service {
         root.setVisibility(View.VISIBLE);
         tvFps.setText(String.valueOf(s.fps));
         tvFps.setTextColor(Color.parseColor(s.fps >= 110 ? "#8CFFA8" : (s.fps >= 80 ? "#FFD166" : "#FF8A80")));
-        // 第二行按"能算出哪项显示哪项"拼：P95 是分布、卡顿占比是这一秒的实时口径、
-        // 温度 5 拍一刷。三项都没有就整行收起，不留半截数字。
+        // 极简档只留一个数字：第二行整行收起，连"取不到"都不显示
+        if (Reading.MODE_MINIMAL.equals(appliedMode)) {
+            if (tvMeta != null) tvMeta.setVisibility(View.GONE);
+            return;
+        }
+        // 第二行按"能算出哪项显示哪项"拼。三项都加前缀，因为浮层离游戏 HUD 很近：
+        // 单写 "16.7ms" 会被当成游戏里的网络延时（两者量级接近、都在两位数），
+        // 前缀是"帧"——帧间隔 P95，和网络无关。卡顿同理，标"卡"。
         StringBuilder meta = new StringBuilder();
-        if (s.ft != null) meta.append(s.ft).append("ms");
+        if (s.ft != null) meta.append('帧').append(s.ft).append("ms");
         if (s.jank != null) {
             if (meta.length() > 0) meta.append(" · ");
-            meta.append(s.jank).append('%');
+            meta.append('卡').append(s.jank).append('%');
         }
         if (s.temp != null) {
             if (meta.length() > 0) meta.append(" · ");

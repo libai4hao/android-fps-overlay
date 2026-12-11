@@ -11,6 +11,26 @@ final class Reading {
 
     private Reading() { }
 
+    /** 显示形态：只给帧率数字 */
+    static final String MODE_MINIMAL = "minimal";
+    /** 显示形态：帧率 + 第二行（帧间隔 / 卡顿 / 温度） */
+    static final String MODE_STANDARD = "standard";
+    /** 显示形态：标准 + 最近 40 拍折线 */
+    static final String MODE_CHART = "chart";
+
+    /**
+     * mode.txt 的规范化。认不出来的值（空文件、手写错、老版本遗留）一律按极简：
+     * 1.6.x 的 `compact` 与现在的 `standard` 是同一档，必须映射到同一个值，
+     * 否则 Sample.sameAs 会因为写法不同反复判"变了"，每拍重切一次可见性。
+     */
+    static String displayMode(String raw) {
+        if (raw == null) return MODE_MINIMAL;
+        String m = raw.trim().toLowerCase(Locale.US);
+        if (MODE_CHART.equals(m)) return MODE_CHART;
+        if (MODE_STANDARD.equals(m) || "compact".equals(m)) return MODE_STANDARD;
+        return MODE_MINIMAL;
+    }
+
     /**
      * 共享文件目录：external files 拿不到时退回同路径的绝对路径。
      * 个别 ROM 上 getExternalFilesDir() 会返回 null，App 与服务必须落到同一个目录，

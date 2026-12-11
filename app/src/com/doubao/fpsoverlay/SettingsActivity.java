@@ -151,10 +151,14 @@ public class SettingsActivity extends Activity {
         grid.setOrientation(LinearLayout.VERTICAL);
         body.addView(grid);
 
-        // ---- 显示形态：紧凑（两行数字）/ 图表（多一条 40 拍折线）
+        // ---- 显示形态：极简（只有帧率）/ 标准（加第二行）/ 图表（再加 40 拍折线）
         // 不挂在浮层上的手势里：窗口带 FLAG_NOT_TOUCHABLE，改成可点就会吃掉游戏触摸，
         // 而"不拦截触摸"是这套浮层的硬约束（见 docs/architecture.md §6）。
         body.addView(section("浮层显示"));
+        TextView mdesc = tv("极简只有一个帧率数字（默认）；标准多一行帧间隔 / 卡顿 / 温度；"
+                + "图表再加最近 40 拍的折线。", 12, C_DIM, false);
+        mdesc.setPadding(0, 0, 0, dp(8));
+        body.addView(mdesc);
         modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
         body.addView(modeRow);
@@ -260,7 +264,10 @@ public class SettingsActivity extends Activity {
         // 显示形态：与位置同一套"点一下即生效"的做法，只是写到 mode.txt
         curMode = readMode();
         modeRow.removeAllViews();
-        String[][] modes = new String[][]{{"紧凑", "compact"}, {"图表", "chart"}};
+        String[][] modes = new String[][]{
+                {"极简", Reading.MODE_MINIMAL},
+                {"标准", Reading.MODE_STANDARD},
+                {"图表", Reading.MODE_CHART}};
         for (int i = 0; i < modes.length; i++) {
             final String label = modes[i][0], mode = modes[i][1];
             boolean on = mode.equals(curMode);
@@ -372,17 +379,15 @@ public class SettingsActivity extends Activity {
                 : "还没有数据", newest > 0 ? C_TEXT : C_WARN, null);
     }
 
-    /** mode.txt：compact（默认，读不到时也按它）/ chart */
+    /** mode.txt：minimal（默认，读不到时也按它）/ standard / chart；老值 compact 折成 standard */
     private String readMode() {
         File f = new File(OverlayService.dataDir(this), "mode.txt");
         BufferedReader r = null;
         try {
             r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-            String line = r.readLine();
-            String v = line == null ? "" : line.trim();
-            return v.length() == 0 ? "compact" : v;
+            return Reading.displayMode(r.readLine());
         } catch (Throwable t) {
-            return "compact";
+            return Reading.MODE_MINIMAL;
         } finally {
             if (r != null) {
                 try { r.close(); } catch (Throwable ignored) { }

@@ -27,6 +27,7 @@ public final class Tests {
             frameTime();
             jankPercent();
             tempCelsius();
+            displayMode();
             dirOr();
             posFile();
             historyParse();
@@ -87,6 +88,22 @@ public final class Tests {
         eq("temp/trim", "42", Reading.tempC(new String[]{"111", "120", "8.0", "-", " 42 "}));
         eq("temp/extra_columns_ignored", "43",
                 Reading.tempC(new String[]{"111", "120", "8.0", "-", "43", "junk"}));
+    }
+
+    /**
+     * mode.txt 的规范化：三种合法值、大小写与空白、1.6.x 的 compact 折成 standard、
+     * 其余（空文件、垃圾值、null）都退到极简——默认档不能因为文件写坏而变成"什么都不显示"
+     */
+    private static void displayMode() {
+        eq("mode/minimal", Reading.MODE_MINIMAL, Reading.displayMode("minimal"));
+        eq("mode/standard", Reading.MODE_STANDARD, Reading.displayMode("standard"));
+        eq("mode/chart", Reading.MODE_CHART, Reading.displayMode("chart"));
+        eq("mode/upper_case", Reading.MODE_CHART, Reading.displayMode("CHART"));
+        eq("mode/trim", Reading.MODE_STANDARD, Reading.displayMode("  standard \n"));
+        eq("mode/legacy_compact", Reading.MODE_STANDARD, Reading.displayMode("compact"));
+        eq("mode/empty", Reading.MODE_MINIMAL, Reading.displayMode(""));
+        eq("mode/null", Reading.MODE_MINIMAL, Reading.displayMode(null));
+        eq("mode/garbage", Reading.MODE_MINIMAL, Reading.displayMode("fullscreen"));
     }
 
     /** 目录回退：external files 拿不到（null）时必须落到同一个绝对路径，不能各写各的 */
