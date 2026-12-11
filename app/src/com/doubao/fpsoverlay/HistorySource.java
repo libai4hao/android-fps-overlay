@@ -84,10 +84,47 @@ final class HistorySource {
         }
     }
 
-    /** 采集是否在跑：看 fps.txt 的更新时间（游戏不在前台时它仍然每 2 秒覆盖写一次） */
+    /**
+     * 采集是否在跑。三档判断，从最可信的往下退：
+     *
+     * 1. `/data/local/tmp/fpsd.beat`（脚本每拍写一次的采集心跳，闲置时也在跳；目录对其他用户
+     *    只有 --x，路径能穿过、文件 0666 可读，读不到就往下退）；
+     * 2. 今天的历史文件刚被写过——不在游戏里时脚本约每分钟补一条 `exit_game`，所以给它 150 秒；
+     * 3. `fps.txt` 的更新时间——只有游戏在前台时它才每 2 秒覆盖写，所以只给 15 秒。
+     *
+     * 只用第 3 条会把"在桌面待着"误报成"采集没跑"（1.4.8 里踩过一次）。
+     */
     static boolean collecting(Context c) {
+        long now = System.currentTimeMillis();
+        long beat = readLong("/data/local/tmp/fpsd.beat");
+        if (beat > 0) {
+            long ms = beat > 1000000000000L ? beat : beat * 1000L;
+            long diff = now - ms;
+            if (diff > -5000 && diff < 20000) return true;
+        }
+        File h = new File(dir(c), "fps-" + today() + ".csv");
+        if (h.isFile() && now - h.lastModified() < 150000) return true;
         File f = new File(OverlayService.dataDir(c), "fps.txt");
-        return System.currentTimeMillis() - f.lastModified() < COLLECTING_MS;
+        return now - f.lastModified() < 15000;
+    }
+
+    /** 读一个小文件里的整数（心跳是纯数字 + 换行）；读不到返回 -1 */
+    static long readLong(String path) {
+        java.io.FileInputStream in = null;
+        try {
+            in = new java.io.FileInputStream(path);
+            byte[] b = new byte[32];
+            int n = in.read(b);
+            if (n <= 0) return -1;
+            String s = new String(b, 0, n, "UTF-8").trim();
+            return Long.parseLong(s);
+        } catch (Throwable t) {
+            return -1;
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Throwable ignored) { }
+            }
+        }
     }
 
     static void load(final Context ctx, final String from, final String to, final Callback cb) {

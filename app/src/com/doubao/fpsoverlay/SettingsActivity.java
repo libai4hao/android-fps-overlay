@@ -217,15 +217,26 @@ public class SettingsActivity extends Activity {
                         }
                     }
                 });
-        addStatus("采集", collecting ? "运行中" : "未运行", collecting ? C_ACCENT : C_WARN,
-                collecting ? null : new View.OnClickListener() {
+        // 浮层服务与采集脚本是两条独立的链路：服务在跑不代表 shell 采集还活着，反之亦然。
+        // 以前合成一行"采集"，点了还会去起服务，说的和做的不是一件事。
+        long beat = overlayBeat();
+        boolean svc = beat > 0 && (System.currentTimeMillis() / 1000 - beat) <= 30;
+        addStatus("浮层服务", svc ? "运行中" : "未运行", svc ? C_ACCENT : C_WARN,
+                new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         startForegroundService(new Intent(SettingsActivity.this, OverlayService.class));
-                        Toast.makeText(SettingsActivity.this, "已尝试拉起采集", Toast.LENGTH_SHORT).show();
-                        new android.os.Handler(android.os.Looper.getMainLooper())
-                                .postDelayed(new Runnable() {
-                                    @Override public void run() { refresh(); }
-                                }, 2500);
+                        Toast.makeText(SettingsActivity.this, "已尝试拉起浮层", Toast.LENGTH_SHORT).show();
+                        refreshLater();
+                    }
+                });
+        addStatus("采集脚本", collecting ? "运行中" : "未运行", collecting ? C_ACCENT : C_WARN,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        // 采集是 adb shell 里的进程，App 无权拉起：只能提示去电脑端重跑
+                        Toast.makeText(SettingsActivity.this,
+                                collecting ? "采集在跑，数据每秒写一行"
+                                        : "采集由电脑端 start-mobile 启动，重跑那一步即可",
+                                Toast.LENGTH_LONG).show();
                     }
                 });
 
@@ -247,6 +258,33 @@ public class SettingsActivity extends Activity {
             }
         }
         addStatus("历史文件", files + " 个 · " + (bytes / 1024) + " KB", C_TEXT, null);
+    }
+
+    private void refreshLater() {
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override public void run() { refresh(); }
+        }, 2500);
+    }
+
+    /** overlay.state 里的 beat（秒）；文件没有或读不出时返回 -1 */
+    private long overlayBeat() {
+        File f = new File(OverlayService.dataDir(this), "overlay.state");
+        BufferedReader r = null;
+        try {
+            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (line.startsWith("beat=")) {
+                    return Long.parseLong(line.substring(5).trim());
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (r != null) {
+                try { r.close(); } catch (Throwable ignored) { }
+            }
+        }
+        return -1;
     }
 
     private void addStatus(String k, String v, int color, View.OnClickListener click) {
