@@ -1,4 +1,4 @@
-﻿# 安卓实时帧率浮层（免 root）
+# 安卓实时帧率浮层（免 root）
 
 [![CI](https://github.com/libai4hao/android-fps-overlay/actions/workflows/ci.yml/badge.svg)](https://github.com/libai4hao/android-fps-overlay/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/libai4hao/android-fps-overlay)](https://github.com/libai4hao/android-fps-overlay/releases)
@@ -123,7 +123,7 @@ CSV 共十列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,p
 ```
 app/            Android 悬浮窗工程（除 libs/ 的 Shizuku 外无第三方依赖，纯 framework API）
   AndroidManifest.xml
-  src/com/doubao/fpsoverlay/
+  src/com/libai4hao/fpsoverlay/
   res/            只有图标：mipmap-* 五档 legacy PNG + mipmap-anydpi-v26 自适应图
 libs/           第三方纯字节码依赖：Shizuku 的四个 classes.jar（来源与 sha256 见 libs/README.md）
 scripts/        推到手机 /data/local/tmp 后常驻

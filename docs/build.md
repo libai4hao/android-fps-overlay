@@ -1,4 +1,4 @@
-﻿# 构建 APK
+# 构建 APK
 
 项目不用 Gradle，也不用 Android Studio 工程——一组 Java 文件 + 一个清单 + 一份脚本，直接用 SDK 里的命令行工具链打包装包。
 
@@ -129,7 +129,7 @@ pwsh -File tools\update.ps1 -Force   # 同版本也强装（改完脚本要重�
 
 ## 装包：更新不该清数据
 
-`adb install -r` 只在**同签名**时保留数据。调试签名与发布签名不同，混装会被 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 拒掉，只能卸载重装——而卸载会清掉 `/sdcard/Android/data/com.doubao.fpsoverlay/files`（`pos.txt` 里的浮层位置就在这）。
+`adb install -r` 只在**同签名**时保留数据。调试签名与发布签名不同，混装会被 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 拒掉，只能卸载重装——而卸载会清掉 `/sdcard/Android/data/com.libai4hao.fpsoverlay/files`（`pos.txt` 里的浮层位置就在这）。
 
 所以装包一律走 `tools\install-apk.ps1`（或 `install-apk.cmd`）：
 
@@ -140,7 +140,7 @@ pwsh -File tools\install-apk.ps1 app.apk -AllowDowngrade # versionCode 更低又
 
 它先试 `adb install -r`；只有输出里出现签名不一致时才走「读出 `pos.txt` 的位置 → 卸载 → 安装 → 用 `am start --es pos <位置>` 让 App 自己把位置写回去」。位置必须由 App 写：`adb push` 过去的 `pos.txt` 属主是 shell、权限 666，App 之后改名覆盖会被 FUSE 的属主检查拦掉（真机实测能读不能改）。`overlay.state` 与 `fps.txt` 是过程文件，不恢复——Service 和采集脚本起来就会重写。结束时它会提示哪些东西没法用 adb 恢复（Android 17 上 `appops` / `pm grant` 都会以缺权限被拒，悬浮窗权限必须在手机上手动重开）。备份留在 `%TEMP%\fps-apk-backup-<时间戳>`，要回滚可以直接拿。
 
-**一次性注意**：v1.2 及更早的发布包是 CI 当场生成的调试签名，与新的固定签名不匹配，从那些版本升级到固定签名的首个版本，需要卸载一次再装（`adb uninstall com.doubao.fpsoverlay`）。之后的版本都能直接覆盖安装。
+**一次性注意**：v1.2 及更早的发布包是 CI 当场生成的调试签名，与新的固定签名不匹配，从那些版本升级到固定签名的首个版本，需要卸载一次再装（`adb uninstall com.libai4hao.fpsoverlay`）。之后的版本都能直接覆盖安装。
 
 CI 发布（`release.yml`）从仓库 secret 里取同一把 keystore，需要配置四项：
 
@@ -153,7 +153,7 @@ CI 发布（`release.yml`）从仓库 secret 里取同一把 keystore，需要�
 
 缺 `ANDROID_KEYSTORE_BASE64` 或 `ANDROID_KEYSTORE_PASS` 时发布任务会直接失败并提示，不会产出一个调试签名的包。
 
-**一次性注意**：v1.2 及更早的发布包是 CI 当场生成的调试签名，与新的固定签名不匹配，从那些版本升级到固定签名的首个版本，需要卸载一次再装（`adb uninstall com.doubao.fpsoverlay`）。之后的版本都能直接覆盖安装。
+**一次性注意**：v1.2 及更早的发布包是 CI 当场生成的调试签名，与新的固定签名不匹配，从那些版本升级到固定签名的首个版本，需要卸载一次再装（`adb uninstall com.libai4hao.fpsoverlay`）。之后的版本都能直接覆盖安装。
 
 ## 跨平台
 
@@ -209,7 +209,7 @@ assets 从 `scripts/` 复制，仓库里只有一份真值。**刻意平铺在 a
 - `scripts/fpsd_guard.sh` 顶部 `APP_PKG`
 - `OverlayService.java` 中 `getExternalFilesDir(null)` 为 null 时的兜底路径
 
-用 `com.doubao.fpsoverlay` 是为了和已装机版本保持一致，属于可替换的示例值。
+用 `com.libai4hao.fpsoverlay` 是为了和已装机版本保持一致，属于可替换的示例值。
 
 ## 不构建，直接用现成 APK
 

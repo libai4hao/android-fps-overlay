@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.doubao.fpsoverlay"
-    android:versionCode="28"
-    android:versionName="1.7.4">
+    package="com.libai4hao.fpsoverlay"
+    android:versionCode="29"
+    android:versionName="1.7.5">
 
     <!-- target 34：Android 14 起前台服务必须声明类型，否则启动即崩
          （MissingForegroundServiceTypeException）。这个服务是常驻悬浮窗读数，
@@ -47,7 +47,7 @@
              没有 Gradle 就必须手写：缺了它，provider 不会走 v3 协议，pingBinder 一直 false。 -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="com.doubao.fpsoverlay.shizuku"
+            android:authorities="com.libai4hao.fpsoverlay.shizuku"
             android:multiprocess="false"
             android:enabled="true"
             android:exported="true"
@@ -114,7 +114,7 @@
             android:exported="true"
             android:permission="android.permission.DUMP">
             <intent-filter>
-                <action android:name="com.doubao.fpsoverlay.WAKE" />
+                <action android:name="com.libai4hao.fpsoverlay.WAKE" />
             </intent-filter>
         </receiver>
     </application>

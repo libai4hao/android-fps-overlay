@@ -1,4 +1,4 @@
-package com.doubao.fpsoverlay;
+package com.libai4hao.fpsoverlay;
 
 import java.io.File;
 import java.util.Locale;

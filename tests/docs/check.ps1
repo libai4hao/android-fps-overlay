@@ -63,7 +63,7 @@ $arch = Read-Text 'docs/architecture.md'
 $dataFmt = Read-Text 'docs/data-format.md'
 $testing = Read-Text 'docs/testing.md'
 $guard = Read-Text 'scripts/fpsd_guard.sh'
-$svc = Read-Text 'app/src/com/doubao/fpsoverlay/OverlayService.java'
+$svc = Read-Text 'app/src/com/libai4hao/fpsoverlay/OverlayService.java'
 
 # ---------- 1/2 版本号 ----------
 $mVer = if ($manifest -match 'android:versionName="([^"]+)"') { $Matches[1] } else { '' }
@@ -184,7 +184,7 @@ $hasShellN = $testing -match 'shell 侧（\d+ 条'
 $hasPesterN = $testing -match 'Pester 侧（\d+ 条'
 # Java 用例是逐条字面量（一条 eq/ok 一行），条数可以静态数出来，就直接与文档比对；
 # shell / Pester 的条数要跑起来才知道，只能查"写了没有"。
-$javaSrc = Read-Text 'tests/java/src/com/doubao/fpsoverlay/Tests.java'
+$javaSrc = Read-Text 'tests/java/src/com/libai4hao/fpsoverlay/Tests.java'
 $javaCount = ([regex]::Matches($javaSrc, '(?m)^\s*(?:eq|ok)\("')).Count
 $docJava = if ($testing -match 'Java 侧（(\d+) 条') { [int]$Matches[1] } else { -1 }
 Check 'testing.md 写明三组条数（Java 与用例数一致）' `
@@ -204,7 +204,7 @@ Check 'CSV 表头十列且与文档示例一致' `
 # ---------- 9 App 解析表头 == 脚本写出表头 ----------
 # 两边各写一份"十列的字符串"是刻意的（App 不能读 shell 脚本的变量），但也正是最容易
 # 一边加列、另一边忘掉的地方。列名漂一个字符，App 就按错的列取 fps，页面上全是 0。
-$store = Read-Text 'app/src/com/doubao/fpsoverlay/HistoryStore.java'
+$store = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryStore.java'
 $appHeader = if ($store -match '(?s)String HEADER\s*=\s*"([^"]+)"') { $Matches[1] } else { '' }
 Check 'App 解析表头与脚本写出表头一致' `
     ($appHeader -ne '' -and $appHeader -eq $csvHeader) `

@@ -1,4 +1,4 @@
-﻿# 排错
+# 排错
 
 先看三个现场：
 
@@ -6,7 +6,7 @@
 adb shell cat /data/local/tmp/fpsd.log          # 采集/看护自己的日志
 adb shell cat /data/local/tmp/fpsd.out          # 采集脚本的 stdout（异常堆栈在这里）
 adb shell cat /data/local/tmp/fps.txt           # 浮层会读到的那份（0644）
-adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt   # 镜像的那份
+adb shell cat /sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt   # 镜像的那份
 ```
 
 ## 浮层不出现 / 一闪就没了
@@ -19,7 +19,7 @@ adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt   # 镜�
 | 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（7 个文件都要在：2 个 .sh + 5 个 .awk） |
 | 游戏是不是前台 | `adb shell "dumpsys activity activities" \| awk -f scripts/top_activity.awk`（脚本内部就是这么判的；手边没有仓库时可以退回 `grep -m1 topResumedActivity`，部分 ROM 只有 `mResumedActivity`） | 不是前台时脚本故意写 `-- 0`，浮层也就隐藏 |
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
-| 是否自己关掉了 | `adb shell "cat /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"` | 是 `off` 就一直不显示，点浮层 App 里的角标重新选位置即可 |
+| 是否自己关掉了 | `adb shell "cat /sdcard/Android/data/com.libai4hao.fpsoverlay/files/pos.txt"` | 是 `off` 就一直不显示，点浮层 App 里的角标重新选位置即可 |
 | 进程是不是被冻住了 | 见下面「切过后台就不显示了」 | `cgroup.freeze=1` 就是被 ROM 冻住 |
 
 ## 每次更新都要重新授权、重新配置、重新扫描？
@@ -50,14 +50,14 @@ pwsh -File tools\update.ps1
 原因是进程被 ROM 的 freezer 冻住了：浮层隐藏时 App 没有可见窗口，前台服务身份不足以豁免，ROM 就把它冻了。冻住的进程不再回调 `tick`，视图停在隐藏状态，只有解冻才会恢复。
 
 ```powershell
-adb shell 'pid=$(pidof com.doubao.fpsoverlay); uid=$(awk "/^Uid:/{print \$2; exit}" /proc/$pid/status); cat /sys/fs/cgroup/apps/uid_$uid/pid_$pid/cgroup.freeze'
+adb shell 'pid=$(pidof com.libai4hao.fpsoverlay); uid=$(awk "/^Uid:/{print \$2; exit}" /proc/$pid/status); cat /sys/fs/cgroup/apps/uid_$uid/pid_$pid/cgroup.freeze'
 ```
 
 `1` 就是冻住了，手动解冻（1.4.5 起守卫用的就是前一条，不抢焦点；老版本 App 没有 `WakeReceiver` 时才用后一条）：
 
 ```powershell
-adb shell "am broadcast -n com.doubao.fpsoverlay/.WakeReceiver -a com.doubao.fpsoverlay.WAKE"
-adb shell "am start -n com.doubao.fpsoverlay/.MainActivity --ez silent true"
+adb shell "am broadcast -n com.libai4hao.fpsoverlay/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE"
+adb shell "am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true"
 ```
 
 1.4.2 起 `fpsd_guard.sh` 会自己发现（每 20 秒一次，且只在读数新鲜、游戏确实在前台时动手）。日志里先记 `浮层进程被冻结，先发唤醒广播`，2 秒后还冻着才会多一行 `广播没解开冻结，退回 am start`——两行都有说明这台 ROM 只能靠 `am start` 解冻，可以据此判断要不要升级 APK。老版本只能手动解冻，或者重跑 `start-mobile.cmd` 把 guard 刷新。
@@ -73,7 +73,7 @@ adb shell "date -r /data/local/tmp/fpsd.beat +%s; date +%s"    # 心跳不走了
 
 - **心跳在走、`publish failed` 反复出现**：`/sdcard/Android/data/<pkg>/files/` 或 `/data/local/tmp` 写不进去（空间满、FUSE/SELinux 拒绝、目录被别的进程占住）。两份文件现在各自从本拍内容发布，一份失败不影响另一份，`publish failed` 行会写出这两个路径。
 - **心跳也停了**：采集循环卡死（`dumpsys` 长时间不返回等）。`fpsd_guard.sh` 会在 120 秒后重启它；也可以手动 `pkill -f '^sh /data/local/tmp/fpsd\.sh$'`，guard 立刻拉起。
-- **心跳正常、CSV 有新行，浮层仍不更新**：`adb shell "ls -l /data/local/tmp/fps.txt /sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"` 看哪份在更新。App 按 mtime 读较新的那份，写入失败的那份会停在旧内容上。
+- **心跳正常、CSV 有新行，浮层仍不更新**：`adb shell "ls -l /data/local/tmp/fps.txt /sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt"` 看哪份在更新。App 按 mtime 读较新的那份，写入失败的那份会停在旧内容上。
 
 ## 帧率有数字、下面那行帧时间不显示
 
@@ -87,13 +87,13 @@ adb shell "date -r /data/local/tmp/fpsd.beat +%s; date +%s"    # 心跳不走了
 `pidof` 有值不代表服务在跑：`addView` 重试到上限（约两分钟，通常是还没给悬浮窗权限）后 `OverlayService` 会 `stopSelf()`。看状态文件：
 
 ```powershell
-adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/overlay.state
+adb shell cat /sdcard/Android/data/com.libai4hao.fpsoverlay/files/overlay.state
 # beat=1766000000 attached=0 retry=40 stopping=0 pos=top_left
 ```
 
 - `beat` 是服务心跳（epoch 秒），超过 30 秒没更新就是服务没在跑；`attached=0` 且 `retry` 接近 40 说明窗口一直加不上 → 去开悬浮窗权限
 - `stopping=1` 是用户点过「关闭浮层」，guard 不会拉起；把 `pos.txt` 改回位置即可
-- guard 的恢复动作有退避：权限被拒（`appops get com.doubao.fpsoverlay SYSTEM_ALERT_WINDOW` 为 `deny`）或游戏不在前台时不拉起，两次尝试至少隔 120 秒
+- guard 的恢复动作有退避：权限被拒（`appops get com.libai4hao.fpsoverlay SYSTEM_ALERT_WINDOW` 为 `deny`）或游戏不在前台时不拉起，两次尝试至少隔 120 秒
 
 ## 数字一直是 0 / 12
 
@@ -165,8 +165,8 @@ adb logcat -v time -s RefreshRate:V OplusVrrScenePolicy:V DisplayModeDirector:V 
 浮层 App 由 `fpsd_guard.sh` 每 20 秒巡检拉起。1.3 起见 `pos.txt` 写成 `off` 就不再拉起：
 
 ```bash
-adb shell cat /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt   # 期望 off
-adb shell 'echo top_left > /sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt'  # 想恢复就改回来
+adb shell cat /sdcard/Android/data/com.libai4hao.fpsoverlay/files/pos.txt   # 期望 off
+adb shell 'echo top_left > /sdcard/Android/data/com.libai4hao.fpsoverlay/files/pos.txt'  # 想恢复就改回来
 ```
 
 再跑一次 `tools/start-mobile.cmd` 也会把位置恢复成左上角。

@@ -54,7 +54,7 @@ foreach ($p in $pkgList) {
 }
 $pkgSpec = $pkgList -join ' '
 
-$appPkg = 'com.doubao.fpsoverlay'
+$appPkg = 'com.libai4hao.fpsoverlay'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $fpsTxt = "/sdcard/Android/data/$appPkg/files/fps.txt"
 $fpsTxtAlt = '/data/local/tmp/fps.txt'

@@ -1,4 +1,4 @@
-package com.doubao.fpsoverlay;
+package com.libai4hao.fpsoverlay;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -19,7 +19,7 @@ import android.os.Build;
 public class WakeReceiver extends BroadcastReceiver {
 
     /** 与 scripts/fpsd_guard.sh 里的 ACTION 必须一致 */
-    public static final String ACTION_WAKE = "com.doubao.fpsoverlay.WAKE";
+    public static final String ACTION_WAKE = "com.libai4hao.fpsoverlay.WAKE";
 
     @Override
     public void onReceive(Context ctx, Intent intent) {

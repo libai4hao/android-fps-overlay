@@ -56,7 +56,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 . (Join-Path $PSScriptRoot 'lib\Common.ps1')
 
-$appPkg = 'com.doubao.fpsoverlay'
+$appPkg = 'com.libai4hao.fpsoverlay'
 $statePath = "/sdcard/Android/data/$appPkg/files/overlay.state"
 $posPath = "/sdcard/Android/data/$appPkg/files/pos.txt"
 $results = @()

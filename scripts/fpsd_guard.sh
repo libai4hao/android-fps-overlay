@@ -6,11 +6,11 @@
 #   - 浮层 App 进程不在 -> 以静默模式启动（不弹界面）
 
 # ======== 配置（与 fpsd.sh 保持一致）========
-APP_PKG=com.doubao.fpsoverlay
+APP_PKG=com.libai4hao.fpsoverlay
 # 唤醒用的显式广播：App 侧 WakeReceiver 挂着 android:permission="android.permission.DUMP"，
 # 只有 shell/root 发得进来。用它替代 am start MainActivity —— 后者会把选择器界面推到前台、
 # 抢走游戏焦点（对局中每 20 秒一次，肉眼可见）。
-WAKE_ACTION=com.doubao.fpsoverlay.WAKE
+WAKE_ACTION=com.libai4hao.fpsoverlay.WAKE
 DAEMON=/data/local/tmp/fpsd.sh
 # 采集进程的命令行精确匹配。
 # 宽匹配（只写 "sh $DAEMON"）会命中任何命令行里带这个路径的进程：部署脚本的

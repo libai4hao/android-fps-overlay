@@ -25,7 +25,7 @@ TARGET_PKG=com.tencent.tmgp.dfm
 # 一律用第一个包——这样老版本的 CSV（pkg 列 == TARGET_PKG）语义保持不变。
 PKG_DEFAULT=${TARGET_PKG%% *}
 # 浮层 App 包名，同时决定共享文件目录
-APP_PKG=com.doubao.fpsoverlay
+APP_PKG=com.libai4hao.fpsoverlay
 # 五个解析器（与脚本一起推到 /data/local/tmp）
 AWK_PARSE=/data/local/tmp/timestats.awk
 AWK_SEL=/data/local/tmp/select_layer.awk

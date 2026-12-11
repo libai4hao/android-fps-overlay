@@ -56,7 +56,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 . (Join-Path $PSScriptRoot 'lib\Common.ps1')
 
-$appPkg = 'com.doubao.fpsoverlay'
+$appPkg = 'com.libai4hao.fpsoverlay'
 $dataDir = "/sdcard/Android/data/$appPkg/files"
 
 function Write-Step([string]$Msg) { Write-Host "[install] $Msg" -ForegroundColor Cyan }

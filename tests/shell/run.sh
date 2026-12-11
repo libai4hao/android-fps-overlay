@@ -615,7 +615,7 @@ eq '迁移失败写进 fpsd.log' '>=1' "$got"
 # App 侧历史（1.5.0）：同一行双写到 files/history，App 不申请任何存储权限就能读
 sim_setup hist
 sim_run hist - 99999999999999
-hfile=$(ls "$s"/sdcard/Android/data/com.doubao.fpsoverlay/files/history/*.csv 2>/dev/null | head -n 1)
+hfile=$(ls "$s"/sdcard/Android/data/com.libai4hao.fpsoverlay/files/history/*.csv 2>/dev/null | head -n 1)
 got=$([ -n "$hfile" ] && echo yes || echo no)
 eq '历史目录里生成了当天的 CSV' 'yes' "$got"
 got=$(head -1 "$hfile" 2>/dev/null)
@@ -627,8 +627,8 @@ eq '第十列是当前目标包名' 'com.tencent.tmgp.dfm ' "$got"
 
 # 两路互不阻塞：history 建不出来（目录位置被同名文件占住）时，Download 照写、采集不许停
 sim_setup histfail
-mkdir -p "$s/sdcard/Android/data/com.doubao.fpsoverlay/files"
-: > "$s/sdcard/Android/data/com.doubao.fpsoverlay/files/history"
+mkdir -p "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
+: > "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/history"
 sim_run histfail - 99999999999999
 got=$(grep -c ',ok,' "$sim_csv")
 [ "$got" -ge 5 ] && got='>=5'
@@ -684,8 +684,8 @@ eq '真卡顿（仍在游戏前台）照常记 stall' '>=3' "$got"
 # App 按 mtime 挑最新的一份，于是上一轮的读数被当成这一秒的读数一直显示。
 
 sim_setup pubfail
-mkdir -p "$s/sdcard/Android/data/com.doubao.fpsoverlay/files"
-printf '999 120\n' > "$s/sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"
+mkdir -p "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
+printf '999 120\n' > "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt"
 printf '999 120\n' > "$s/dlt/fps.txt"
 # 只让"替换 external fps.txt"这一步失败，模拟 FUSE/SELinux 报错
 cat > "$s/bin/mv" <<'FAKE'
@@ -736,7 +736,7 @@ eq '前台是相似包名时浮层读到 --' '-- 0' "$got"
 
 guard_setup() {
     g=$tmp/guard_$1
-    rm -rf "$g"; mkdir -p "$g/bin" "$g/dlt" "$g/sdcard/Android/data/com.doubao.fpsoverlay/files"
+    rm -rf "$g"; mkdir -p "$g/bin" "$g/dlt" "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
     sed -e "s#/data/local/tmp#$g/dlt#g" -e "s#/sdcard#$g/sdcard#g" \
         "$root/scripts/fpsd_guard.sh" > "$g/guard.sh"
     # 一个真实存活的后台进程代表采集进程，活着的 pid 写进 pids；pgrep 只报还活着的，
@@ -775,7 +775,7 @@ guard_cleanup() {
 
 # 心跳新鲜、两份输出都停在旧时间：进程活着，不该重启（重启也治不了写不出去）
 guard_setup freshbeat
-touch -d '2026-12-09 10:00:00' "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"
+touch -d '2026-12-09 10:00:00' "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt"
 touch -d '2026-12-09 10:00:00' "$g/dlt/fps.txt"
 touch "$g/dlt/fpsd.beat"
 guard_run
@@ -973,7 +973,7 @@ uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$ap/status")
 mkdir -p "$g/cg/apps/uid_$uid/pid_$ap"
 echo 1 > "$g/cg/apps/uid_$uid/pid_$ap/cgroup.freeze"
 printf '35 120\n' > "$g/dlt/fps.txt"
-printf 'off' > "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"
+printf 'off' > "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files/pos.txt"
 touch "$g/dlt/fpsd.beat"
 ( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
 got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
@@ -1032,7 +1032,7 @@ guard_cleanup
 guard_setup logonce
 printf '#!/bin/sh\nexit 1\n' > "$g/bin/pidof"
 chmod +x "$g/bin/pidof"
-echo off > "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"
+echo off > "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files/pos.txt"
 guard_run
 got=$(grep -c 'pos=off' "$g_log")
 eq 'pos=off 连续两轮只记一条' '1' "$got"
@@ -1055,7 +1055,7 @@ guard_cleanup
 
 # 历史文件 30 天保留：按 mtime 删，App 侧与 Download 两侧都清；29 天的留着
 guard_setup prune
-for d in "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/history" "$g/sdcard/Download/DFM-FPS"; do
+for d in "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files/history" "$g/sdcard/Download/DFM-FPS"; do
     mkdir -p "$d"
     : > "$d/fps-20260101.csv"
     touch -d '31 days ago' "$d/fps-20260101.csv"
@@ -1090,7 +1090,7 @@ echo 1 > "$g/cg/apps/uid_$uid/pid_$ap/cgroup.freeze"
 # /data/local/tmp 那份较旧、内容是 --；external 那份更新时间更新、内容是有效读数
 printf -- '-- 0\n' > "$g/dlt/fps.txt"
 touch -d '3 seconds ago' "$g/dlt/fps.txt"
-printf '47 120 12\n' > "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/fps.txt"
+printf '47 120 12\n' > "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt"
 touch "$g/dlt/fpsd.beat"
 ( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
 got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
@@ -1103,7 +1103,7 @@ guard_cleanup
 # 没有 overlay.state 时是"未知"（老版本 App 不写），不能当成"服务已死"去 flash 选择器。
 wstate() {
     printf 'beat=%s attached=%s retry=%s stopping=%s pos=%s\n' "$1" "$2" "$3" "$4" "${5:-top_left}" \
-        > "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/overlay.state"
+        > "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files/overlay.state"
 }
 
 guard_setup statemissing
@@ -1191,7 +1191,7 @@ cat > "$g/bin/am" <<'FAKE'
 echo "$@" >> "$GUARDROOT/am.log"
 FAKE
 chmod +x "$g/bin/pidof" "$g/bin/am"
-printf 'off' > "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/pos.txt"
+printf 'off' > "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files/pos.txt"
 printf '47 120 12\n' > "$g/dlt/fps.txt"
 touch "$g/dlt/fpsd.beat"
 wstate $(( $(date +%s) - 120 )) 0 40 1 off

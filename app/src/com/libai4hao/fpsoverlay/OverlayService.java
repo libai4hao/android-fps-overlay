@@ -1,4 +1,4 @@
-package com.doubao.fpsoverlay;
+package com.libai4hao.fpsoverlay;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -441,7 +441,7 @@ public class OverlayService extends Service {
      */
     static File dataDir(android.content.Context c) {
         return Reading.dirOr(c.getExternalFilesDir(null),
-                new File("/sdcard/Android/data/com.doubao.fpsoverlay/files"));
+                new File("/sdcard/Android/data/com.libai4hao.fpsoverlay/files"));
     }
 
     private File dir() {

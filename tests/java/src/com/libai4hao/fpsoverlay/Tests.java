@@ -1,4 +1,4 @@
-package com.doubao.fpsoverlay;
+package com.libai4hao.fpsoverlay;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -112,7 +112,7 @@ public final class Tests {
     /** 目录回退：external files 拿不到（null）时必须落到同一个绝对路径，不能各写各的 */
     private static void dirOr() {
         File ext = new File(root, "ext");
-        File fallback = new File("/sdcard/Android/data/com.doubao.fpsoverlay/files");
+        File fallback = new File("/sdcard/Android/data/com.libai4hao.fpsoverlay/files");
         eq("dirOr/external_wins", ext, Reading.dirOr(ext, fallback));
         eq("dirOr/null_falls_back", fallback, Reading.dirOr(null, fallback));
     }

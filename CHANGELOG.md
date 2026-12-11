@@ -2,6 +2,12 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.7.5（2026-12-12）
+
+**换了包名**：`com.doubao.fpsoverlay` → `com.libai4hao.fpsoverlay`，应用名不变。
+
+对使用者只有一件事要注意：**这是另一个 App，装之前必须先卸载旧版**。新旧两版共用 `/data/local/tmp` 下的 `fpsd.sh`、`fpsd.pid`、`fps.txt`，两份采集进程会互相覆盖——新的拉起时会以为守护已经在跑，浮层的读数也会串。卸载后 `pos.txt`、悬浮窗权限、后台白名单照例清零，需要重新摆位置、重新授权；旧版写下的历史 CSV 在新版里看不到（数据目录跟着包名走）。
+
 ## 1.7.4（2026-12-12）
 
 **修复**
@@ -20,7 +26,7 @@
 
 **测试**：shell 156 → 162（离开标记、切屏回来两组用例）。
 
-**升级**：签名变了，`install-apk.ps1` 覆盖安装会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，先 `adb uninstall com.doubao.fpsoverlay` 再装。
+**升级**：签名变了，`install-apk.ps1` 覆盖安装会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，先 `adb uninstall com.libai4hao.fpsoverlay` 再装。
 
 ## 1.7.2（2026-12-11）
 
@@ -300,7 +306,7 @@ App 从"选位置的小卡片"变成能看历史的工具：打开就是历史�
 
 **改进**（App 侧，需要更新 APK）
 
-- **对局中不再被 `am start` 抢焦点**：旧版守卫在"浮层进程不见了 / 被系统冻住"时用 `am start --ez silent true` 拉起 App。即便带 silent，Activity 也会被推到前台——对局中屏幕上闪一下选择器，部分 ROM 还会因此抖一下。现在新增 `WakeReceiver`，manifest 上挂 `android:permission="android.permission.DUMP"`（signature|privileged，只有 shell/root 持有），**冻结**时改发显式广播 `am broadcast -n <pkg>/.WakeReceiver -a com.doubao.fpsoverlay.WAKE` 把前台服务唤醒，不抢焦点；广播没能解开冻结才退回 `am start`。**进程不存在**时仍用 `am start`：真机实测（PKG110 / Android 17）从广播里 `startForegroundService` 会被后台启动限制直接拒（`ForegroundServiceStartNotAllowedException`），进程起来了服务却不跑，而 `pidof` 非空会让判活误以为已恢复。
+- **对局中不再被 `am start` 抢焦点**：旧版守卫在"浮层进程不见了 / 被系统冻住"时用 `am start --ez silent true` 拉起 App。即便带 silent，Activity 也会被推到前台——对局中屏幕上闪一下选择器，部分 ROM 还会因此抖一下。现在新增 `WakeReceiver`，manifest 上挂 `android:permission="android.permission.DUMP"`（signature|privileged，只有 shell/root 持有），**冻结**时改发显式广播 `am broadcast -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE` 把前台服务唤醒，不抢焦点；广播没能解开冻结才退回 `am start`。**进程不存在**时仍用 `am start`：真机实测（PKG110 / Android 17）从广播里 `startForegroundService` 会被后台启动限制直接拒（`ForegroundServiceStartNotAllowedException`），进程起来了服务却不跑，而 `pidof` 非空会让判活误以为已恢复。
   这条要**同时**更新 APK 和 `fpsd_guard.sh`：只推脚本时老 APK 没有接收器，广播落空、行为退回旧版（会多花 2 秒再 `am start`）；只装新 APK 而脚本是旧的，则仍然走 `am start`。
 
 **修复**（看护，推 `fpsd_guard.sh` 即生效）

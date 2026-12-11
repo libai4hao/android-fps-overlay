@@ -1,4 +1,4 @@
-﻿# 原理说明
+# 原理说明
 
 ## 1. 为什么难：无 root 拿不到帧统计
 
@@ -157,7 +157,7 @@ alpha = 0.8f;
 两块：
 
 - `fpsd.sh` 每一拍先写一次采集心跳 `/data/local/tmp/fpsd.beat`（不经过发布链路，所以"写不出去"不会让心跳停）
-- `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在就 `am start --ez silent true`（静默模式，不弹界面）；进程在但服务没在跑（`overlay.state` 心跳过期）就先发广播、再退回 `am start`；进程被冻住则先发显式广播 `com.doubao.fpsoverlay.WAKE` 唤醒前台服务，广播解不开才退回 `am start`
+- `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在就 `am start --ez silent true`（静默模式，不弹界面）；进程在但服务没在跑（`overlay.state` 心跳过期）就先发广播、再退回 `am start`；进程被冻住则先发显式广播 `com.libai4hao.fpsoverlay.WAKE` 唤醒前台服务，广播解不开才退回 `am start`
 - 采集进程用 `setsid` 启动，父进程挂到 init 下，`adb disconnect` 后继续运行
 
 **`pidof` 不等于服务健康。** `OverlayService` 在 `addView` 重试到上限（约两分钟，用户在打游戏、还没来得及开悬浮窗权限）之后会 `stopSelf()`：进程还在、Service 已经停了。guard 只看 `pidof` 就会认为"已恢复"，之后要么靠用户手动重开 App，要么一直没浮层。现在服务在读线程里每 2 秒往 `files/overlay.state` 写一行 `beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`（先写 `.tmp` 再改名，guard 不会读到半截）。guard 的判定顺序是：
@@ -197,7 +197,7 @@ alpha = 0.8f;
 
 **进程在 ≠ 进程在跑**。2026-12-10 真机上：游戏切到桌面再切回来，浮层一直是隐藏的。`pidof` 有值、`dumpsys activity services` 里 `isForeground=true`、窗口对象也还在（`mViewVisibility=0x8`、没有 surface），但 `tick` 不再回调——进程被 ROM 的 freezer 冻住了，`/sys/fs/cgroup/apps/uid_<uid>/pid_<pid>/cgroup.freeze` 是 `1`。ROM 之所以敢冻它：浮层隐藏时 App 没有可见窗口，前台服务身份不足以豁免。
 
-guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`，更早是 `uid_<uid>/pid_<pid>/`，两处都看）：冻结且读数新鲜（6 秒内、内容非空且不是 `--`，也就是游戏正在前台）就先发一次显式广播 `com.doubao.fpsoverlay.WAKE`（见上一节），收广播本身就会把进程从 freezer 里放出来、`tick` 恢复，浮层按读数自己显示出来；`sleep 2` 后仍在冻结才退回 `am start --ez silent true`。读数是 `--`、文件刚被 `publish` 截断（空文件）或 `pos.txt` 是 `off` 的时候广播也不发：前两种是空转，最后一种是用户已经关掉了浮层，叫醒只会立刻自停。
+guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`，更早是 `uid_<uid>/pid_<pid>/`，两处都看）：冻结且读数新鲜（6 秒内、内容非空且不是 `--`，也就是游戏正在前台）就先发一次显式广播 `com.libai4hao.fpsoverlay.WAKE`（见上一节），收广播本身就会把进程从 freezer 里放出来、`tick` 恢复，浮层按读数自己显示出来；`sleep 2` 后仍在冻结才退回 `am start --ez silent true`。读数是 `--`、文件刚被 `publish` 截断（空文件）或 `pos.txt` 是 `off` 的时候广播也不发：前两种是空转，最后一种是用户已经关掉了浮层，叫醒只会立刻自停。
 
 ## 7.5 免电脑启动（Shizuku，1.6.0）
 

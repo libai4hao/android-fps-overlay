@@ -51,10 +51,10 @@ if (-not $javac -or -not $java) {
 
 # 路径统一用 '/'：CI 在 Linux 上跑，反斜杠会被当成文件名的一部分
 $sources = @(
-    'app/src/com/doubao/fpsoverlay/Reading.java',
-    'app/src/com/doubao/fpsoverlay/PosFile.java',
-    'app/src/com/doubao/fpsoverlay/HistoryStore.java',
-    'tests/java/src/com/doubao/fpsoverlay/Tests.java'
+    'app/src/com/libai4hao/fpsoverlay/Reading.java',
+    'app/src/com/libai4hao/fpsoverlay/PosFile.java',
+    'app/src/com/libai4hao/fpsoverlay/HistoryStore.java',
+    'tests/java/src/com/libai4hao/fpsoverlay/Tests.java'
 ) | ForEach-Object { Join-Path $repoRoot $_ }
 
 $out = Join-Path ([System.IO.Path]::GetTempPath()) ('fpsoverlay-java-' + [guid]::NewGuid().ToString('N'))
@@ -66,7 +66,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         Write-Host 'Java 单测：编译失败' -ForegroundColor Red
     } else {
-        & $java -cp $out com.doubao.fpsoverlay.Tests
+        & $java -cp $out com.libai4hao.fpsoverlay.Tests
         $code = $LASTEXITCODE
     }
 } finally {

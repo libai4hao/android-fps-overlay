@@ -1,4 +1,4 @@
-package com.doubao.fpsoverlay;
+package com.libai4hao.fpsoverlay;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;

@@ -491,7 +491,7 @@ Describe 'Resolve-KeystorePass' {
 
 Describe 'ConvertFrom-AdbInstallFailure' {
     It '签名不一致（两种常见文案）都归到 SignatureMismatch' {
-        ConvertFrom-AdbInstallFailure -Text 'adb: failed to install app.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package com.doubao.fpsoverlay signatures do not match previously installed version; ignoring!]' |
+        ConvertFrom-AdbInstallFailure -Text 'adb: failed to install app.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package com.libai4hao.fpsoverlay signatures do not match previously installed version; ignoring!]' |
             Should -Be 'SignatureMismatch'
         ConvertFrom-AdbInstallFailure -Text 'install failed: signatures do not match' | Should -Be 'SignatureMismatch'
     }

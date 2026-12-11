@@ -3,7 +3,7 @@
 ## 文件
 
 - 手机（人看）：`/sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv`（按天滚动，跨天自动新建）
-- 手机（App 看）：`/sdcard/Android/data/com.doubao.fpsoverlay/files/history/fps-YYYYMMDD.csv`
+- 手机（App 看）：`/sdcard/Android/data/com.libai4hao.fpsoverlay/files/history/fps-YYYYMMDD.csv`
 - 电脑：`tools\export-logs.ps1` 拉到 `logs/` 后可直接用 Excel 打开
 
 **双写，不是复制**。1.5.0 起同一行追加两次：一份进 `Download/`（人看、电脑端工具用），一份进 App 的 `files/history/`（App 读它做历史页，不用碰分区存储、不用申请任何存储权限）。两路各自判失败——`Download` 写不了只影响电脑端，历史照常；反之亦然；采集本身永远不受影响。不能写成"写完主文件再 `cp` 一份"：一天 500KB、每秒一次就是 0.5MB/s 的持续写放大。
