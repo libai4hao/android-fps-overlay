@@ -102,8 +102,14 @@ publish() {
     rm -f "$TMP2" 2>/dev/null
   fi
 
-  # external files（历史路径）：写不进去只影响这一份
-  mv -f "$TMP" "$OUT" 2>/dev/null || pub_fail=1
+  # external files（历史路径）：写不进去只影响这一份。
+  # 权限必须给到 664：脚本是 shell（uid 2000），App 是另一个 uid，而在 ColorOS / Android 17
+  # 上 /sdcard/Android/data 走的是 unix 权限（不看包名），660 会让 App 读不到这份读数。
+  if mv -f "$TMP" "$OUT" 2>/dev/null; then
+    chmod 664 "$OUT" 2>/dev/null
+  else
+    pub_fail=1
+  fi
 
   # 发布失败时就到此为止：不复制、不刷新任何旧文件的时间戳，让 App 按 6 秒新鲜度自己隐藏，
   # 而不是把上一轮的读数当成这一秒的。日志限到一分钟一条，别把 fpsd.log 灌满。
@@ -125,6 +131,11 @@ reset_baseline() {
 }
 
 mkdir -p "$D" "$LOGDIR" "$HISTDIR" 2>/dev/null
+# 存量文件一次性放开权限：脚本是 shell（uid 2000）、App 是另一个 uid，而在 ColorOS /
+# Android 17 上 /sdcard/Android/data 走 unix 权限（不看包名）。历史目录与文件若是 2770/660，
+# App 进不去也读不了，历史页会一直空着（1.7.3 真机踩过）。新建的文件在 csv_ensure 里处理。
+chmod 2775 "$HISTDIR" 2>/dev/null
+chmod 664 "$HISTDIR"/*.csv "$OUT" 2>/dev/null
 renice 10 $$ >/dev/null 2>&1
 
 # 解析器缺失时直接退出，避免每秒钟静默空转
@@ -303,6 +314,11 @@ csv_ensure() {
   fi
   if [ ! -s "$csv_f" ]; then
     echo "$CSV_HEADER" > "$csv_f" 2>/dev/null || return 1
+    # 权限放开给 other：脚本是 shell（uid 2000）、App 是另一个 uid，缺了这两行 App 就
+    # 进不去 history/、也读不了 CSV，历史页永远显示"还没有历史数据"（真机 1.7.3 踩过）。
+    # 只在新建时做一次，日常追加不改权限，不占每拍的时间。
+    chmod 2775 "$csv_dir" 2>/dev/null
+    chmod 664 "$csv_f" 2>/dev/null
   fi
   csv_target=$csv_f
   return 0

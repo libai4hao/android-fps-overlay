@@ -86,6 +86,8 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 
 所以**两份都写**：external files（历史路径，`export-logs` 与 CSV 同目录，便于对照）与 `/data/local/tmp/fps.txt`。两份都从这一拍刚生成的临时文件发布，各自判成功，一份失败不影响另一份；失败的路径和时刻写进 `fpsd.log`（`publish failed`）。
 
+**external 那份必须给 other 读权限**（`files/fps.txt` 664、`history/` 2775、`history/*.csv` 664）。脚本是 shell（uid 2000），App 是独立的 uid，而在 ColorOS / Android 17 上 `/sdcard/Android/data` 走的是 unix 权限而不是包名白名单：目录 2770、文件 660 时 App 进不去 `history/`、也读不了 CSV，历史页会一直显示"这段时间还没有历史数据"，而浮层因为有 `/data/local/tmp/fps.txt`（644）照常出数——2026-12-12 在 1.7.3 上就是这么表现，查了很久才定位到权限。新建的文件在 `csv_ensure` 里 chmod，存量的在 daemon 启动时 chmod 一次。
+
 两者之间不能互相复制：早期实现是"先替换 external，再把它 `cat` 到备用文件"，external 替换失败时复制过去的是上一轮的内容，还顺带刷新了 mtime——App 按新鲜度挑文件，于是把旧读数当成这一秒的读数一直显示。
 
 协议是一行 `"<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"`（1.6.0 起五列；P95 还没算出来时第三列是 `-`，卡顿占比与温度取不到时也是 `-`，老版本采集脚本只有前三列），游戏不在前台时写 `"-- 0"`。退出游戏之后那一支每 2 秒还会跑，但 `-- 0` **只在这次退出时写一次**（`idle_published` 标记，回到游戏时复位）：内容不变，重复 `cp/chmod/mv` 只是白刷 mtime，而 App 读到 `--` 就隐藏，慢半拍看不出差别。

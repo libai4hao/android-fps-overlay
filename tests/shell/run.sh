@@ -410,6 +410,18 @@ csv_ensure "$t/history/fps-20261211.csv" && head -1 "$t/history/fps-20261211.csv
 rm -rf "$t"')
 eq 'CSV 目录被删掉后自动重建并写表头' 'time,fps,hz' "$got"
 
+# App 与脚本不是同一个 uid，而 /sdcard/Android/data 在 ColorOS / Android 17 上走 unix 权限：
+# 目录 2770 / 文件 660 会让 App 进不去 history、读不了 CSV，历史页永远是空的（1.7.3 真机踩过）
+got=$(sh -c '
+'"$csv_fn"'
+CSV_HEADER="time,fps,hz"; CSV_MAX=2097152; SLOG=/dev/null
+t=$(mktemp -d)
+umask 077
+csv_ensure "$t/history/fps-20261212.csv" >/dev/null
+stat -c "%a" "$t/history" "$t/history/fps-20261212.csv" | tr "\n" " "
+rm -rf "$t"')
+eq 'CSV 目录与文件的权限放开给 App（2775 / 664）' '2775 664 ' "$got"
+
 # external 那份写不进去（Android 11+ 上 shell 进不去别的 App 的 Android/data 是常见形态）时，
 # /data/local/tmp 的镜像必须照样供数——否则浮层完全没有读数，日志里只看得到 CSV 报错
 pub_fn=$(sed -n '/^publish()/,/^}/p' "$root/scripts/fpsd.sh")
