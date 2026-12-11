@@ -109,6 +109,7 @@ tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
   keepalive.ps1 / .cmd       电脑侧看门狗：采集进程被 ROM 清掉时自动拉起
   verify-device.ps1 / .cmd   设备侧回归冒烟：心跳、挂载、关闭不复活、再拉起恢复
   install-apk.ps1 / .cmd     装包并保住数据：能覆盖就覆盖，换签名时自动备份/恢复 files/
+  publish-lanzou.ps1 / .cmd  发版后把 Release 资产镜像到蓝奏云，链接回写 Release 正文
 tests/          单测（不需要真机）
   shell/run.sh            awk/sh：解析、钳制、丢弃、换行
   powershell/*.Tests.ps1  Pester：设备选择、日志汇总、路径探测
@@ -144,6 +145,17 @@ gh release view v1.4.3 --json assets,body                 # 核对 app.apk 与 a
 ```
 
 `tag` 输入就是检出目标：工作流先校验格式、按该 ref 检出、再比对 `HEAD` 与 `refs/tags/<tag>`，标签不存在或填错直接失败，不会拿主分支源码打出同版本号的包。资产用 `--clobber` 覆盖，所以 `app.apk.sha256` 可以和上一次逐字比对——两边一致就说明构建确实可复现（见 [docs/build.md](docs/build.md#字节可复现)）。
+
+### 国内镜像（蓝奏云）
+
+GitHub 下载慢时再镜像一份：`tools/publish-lanzou.ps1` 取 Release 资产 → 用 `app.apk.sha256` 复核 → 传蓝奏云 → 把链接写回该 Release 正文（同名先删、正文按标记块替换，重跑不堆链接）。默认手动跑：
+
+```powershell
+pwsh -File tools\publish-lanzou.ps1 -Tag v1.4.8 -DryRun   # 先裸跑一次：只校验 cookie 与目录
+pwsh -File tools\publish-lanzou.ps1 -Tag v1.4.8            # 正式上传并回写正文
+```
+
+它是独立工作流 `mirror-lanzou.yml`，挂在发布后面，但**默认关闭**：仓库变量 `LANZOU_MIRROR=1` 且自托管 runner 就绪后才会自动跑。蓝奏云只是镜像，校验仍以 GitHub 上的 `*.sha256` 为准；配置、幂等规则、接口失效怎么改见 [docs/mirror-lanzou.md](docs/mirror-lanzou.md)。
 
 ## 隐私
 

@@ -1,0 +1,63 @@
+name: mirror-lanzou
+
+# 蓝奏云国内镜像。与发版解耦：镜像挂了不影响 Release，发版失败也不会去碰蓝奏云。
+#
+# 触发为什么是 workflow_run 而不是 release: published：
+#   Release 是 release.yml 用 GITHUB_TOKEN 通过 gh release create 建的，而 GITHUB_TOKEN
+#   产生的事件不会再拉起新工作流（防递归），release: published 这里收不到。
+#   workflow_run 走的是"另一个工作流跑完了"，不受这条限制。
+#
+# 为什么必须自托管 runner：
+#   蓝奏云对境外 IP 的登录/上传感风控，托管 runner 全自动上传会时好时坏（要滑块、要验证码），
+#   所以固定跑在国内网络的机器上。
+#   runner 没就绪时整个 job 跳过：仓库变量 LANZOU_MIRROR 不等于 1，job 级 if 直接为假，
+#   不会挂在队列里等机器。启用步骤见 docs/mirror-lanzou.md。
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要镜像的标签，例如 v1.4.6；留空取最新 Release'
+        required: false
+
+permissions:
+  contents: write # 要改 Release 正文
+
+# 同一版本不并发：两个 run 同时改一条 Release 的正文会互相覆盖。
+# 不 cancel-in-progress：传到一半被掐，蓝奏云目录里会留下半套文件。
+concurrency:
+  group: mirror-lanzou-${{ github.event.workflow_run.head_branch || inputs.tag || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: |
+      vars.LANZOU_MIRROR == '1' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: [self-hosted, windows]
+    timeout-minutes: 30
+    steps:
+      # 取默认分支的脚本，不跟标签：镜像逻辑与 APK 源码无关，标签上的老脚本不该被拿来跑。
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: 镜像到蓝奏云
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LANZOU_COOKIE: ${{ secrets.LANZOU_COOKIE }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          $tag = $env:INPUT_TAG
+          if (-not $tag) { $tag = $env:RUN_TAG }
+          # 手动触发 release.yml 且没填 tag 时，head_branch 是 main —— 那不是发布，直接跳过
+          if ($tag -and $tag -notlike 'v*') {
+            Write-Host "不是发布标签（$tag），跳过镜像"
+            exit 0
+          }
+          $params = @{}
+          if ($tag) { $params.Tag = $tag }
+          pwsh -NoProfile -NonInteractive -File .\tools\publish-lanzou.ps1 @params
