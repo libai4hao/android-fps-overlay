@@ -30,7 +30,7 @@ dumpsys SurfaceFlinger --timestats -dump        （每秒一次）
         │      └─► Overlay App 每 500ms 按更新时间择优读，屏幕上显示帧率 + 帧时间
         ├─ 写 fpsd.beat：采集心跳，给守卫判活（不经过上面的落盘）
         ├─ 写 fpsd.log：采集与守卫共用的运行日志，超过 1MB 就挪成 fpsd.log.1（只留一份）
-        └─ 追加 CSV：/sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv（每秒一行）
+        └─ 追加 CSV（双写）：Download/DFM-FPS/ 与 App 的 files/history/ 各一份（每秒一行）
 
 Overlay App（每 2s）：写 files/overlay.state 服务心跳，guard 靠它区分"进程在"和"Service 在跑"
 fpsd_guard.sh（设备端，每 20s）：采集进程没了就拉起；心跳停 120s 就重启；Service 失联则广播 + am start
@@ -59,9 +59,10 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
 | 位置 | 说明 |
 | --- | --- |
 | 手机 `Download/DFM-FPS/fps-YYYYMMDD.csv` | 每秒一行，直接可用文件管理查看或分享 |
+| 手机 `files/history/fps-YYYYMMDD.csv` | 同一份数据的另一写（1.5.0 起），给 App 的历史页读；两边都保留 30 天，单文件满 2MB 换号成 `-2.csv` |
 | 电脑 `tools/export-logs.cmd` | 拉到本地 `logs/` 并输出平均值、低帧时段清单、丢帧合计与 P95 |
 
-CSV 共九列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95`。前五列与 1.3 及更早版本一致，新增的四列是这一秒的丢帧/卡顿增量，以及 10 秒窗口的帧间隔、上屏延迟 P95（1.4.0 起）。字段与分析方法见 [docs/data-format.md](docs/data-format.md)。
+CSV 共十列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg`。前五列与 1.3 及更早版本一致；`dropped`/`jank`/`interval_p95`/`latency_p95` 是这一秒的丢帧/卡顿增量与 10 秒窗口的 P95（1.4.0 起）；`pkg` 是目标包名（1.5.0 起）。字段、切局与低帧口径见 [docs/data-format.md](docs/data-format.md)。
 
 ## 数据口径（为什么常和游戏助手对不上）
 

@@ -45,7 +45,7 @@ Java 侧只测"纯函数"：`Reading`（帧时间列、目录回退）和 `PosFi
 
 ## 覆盖的用例
 
-shell 侧（128 条，全部不需要网络）：
+shell 侧（137 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）
@@ -63,7 +63,9 @@ shell 侧（128 条，全部不需要网络）：
 - 前台解析：`topResumedActivity` 优先于更早出现的 `ResumedActivity`；无 top 时回退；top 为 `null` 时回退；完全没有时不输出
 - 前台解析的焦点兜底：一条 resumed 行都没有、只有 `mCurrentFocus` 或 `mFocusedApp` 时必须取到（精简 / 魔改 ROM）；两者与 `topResumedActivity` 同时存在时，焦点**不得**抢优先级（否则输入法、系统弹窗一出现就判成"游戏退到后台"）
 - 采集主循环：把 `fpsd.sh` 拷进临时目录、路径与毫秒时钟改成临时文件、`sleep` 换成"改时钟"、`dumpsys` 换成假实现，30 秒模拟时间毫秒级跑完。离开游戏后计数冻结（`TimeStats` 保留已离开图层的累计值）→ 不得出现 `stall` 行、`fps.txt` 读到 `--`；同样冻结但一直停在游戏前台 → 真卡顿照常记 `stall`
-- CSV 九列：跨午夜新建文件第一行是新表头，所有数据行（含 `exit_game`）宽度都是 9；窗口满 3 拍后 `interval_p95`/`latency_p95` 出数；`dropped` 按同图层累计值差分；`jank` 缺字段时留空；连续 30 拍后 `fpsd-hist.txt` 只有 10 行
+- CSV 十列：跨午夜新建文件第一行是新表头，所有数据行（含 `exit_game`）宽度都是 10、第十列是目标包名；窗口满 3 拍后 `interval_p95`/`latency_p95` 出数；`dropped` 按同图层累计值差分；`jank` 缺字段时留空；连续 30 拍后 `fpsd-hist.txt` 只有 10 行
+- 历史双写（`files/history/`）：与 Download 同表头、行宽十列、第十列是当前 `TARGET_PKG`；`history` 目录建不出来时 Download 照常出数、采集不停（两路各自判失败）
+- 单文件 2MB 换号：超限文件（保留当前表头）被改名成 `-2.csv`，新文件从十列表头重新开始
 - 相似包名：`com.example.game.beta` / `com.example.game2` 不得命中 `com.example.game`（图层解析与前台判断各一条）；前台被相似包名占住时不采样、浮层读到 `--`
 - TimeStats 清理时机：假 `dumpsys` 记录每次调用，离开游戏的一次运行里 `-clear` 恰好两次（进入一次、退出一次）；全程停在游戏前台的运行里只有一次（开头那次），对局中途为 0
 - 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志
@@ -73,6 +75,7 @@ shell 侧（128 条，全部不需要网络）：
 - Service 健康：`overlay.state` 心跳过期且 `stopping=0` → 先广播、广播没换回心跳才 `am start`；心跳新鲜 → 不动；`stopping=1`（用户关闭）→ 不拉起；状态文件缺失 → 只记一条"未知"，不拉起
 - 实例选择：`/proc/PID/stat` 的 starttime 排序（不是 pid 字符串大小）决定保留哪个；`fpsd.pid` 里命令行对得上、心跳在 10 秒内的实例优先；guard 与 `tools/keepalive.ps1` 的去重都必须是 starttime 排序
 - 表头迁移的边界：同一天第二次迁移不覆盖已有 `-v1.csv`（顺延成 `-v1-2.csv`）；改名失败时原文件原样保留、只记日志
+- 历史保留：`files/history/` 与 `Download/DFM-FPS/` 里 31 天前的 `fps-*.csv` 被清掉，29 天的留着（两侧都清）
 - 单实例自检：`fpsd.pid` 指向无关进程（pid 复用）时既不杀它，也不让位，自己接管继续出读数
 - 换图层后 `fpsd-hist.txt` 只剩新图层的拍（旧窗口被清掉，P95 不用等 10 秒）
 - 冻结解冻：读数新鲜且游戏在前台时先发 `WakeReceiver` 广播，假 `am` 收到广播就把冻结位改成 0（模拟收广播即解冻），断言 `am.log` 里有广播、**没有** `MainActivity`（广播成功就不许 `am start` 抢焦点）；另一种情形是广播没解开（假冻结位一直是 1），此时才允许退回 `am start`

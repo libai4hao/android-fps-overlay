@@ -347,14 +347,14 @@ eq '退出游戏后浮层读到 --' '-- 0' "$got"
 got=$(grep -c 'timestats -clear' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
 eq '进入与退出各清理一次 TimeStats 累计记录' '2' "$got"
 
-# v2 表头是九列，数据行宽度必须与表头一致（exit_game 行也要补空列）
+# v3 表头是十列（末尾追加 pkg），数据行宽度必须与表头一致（exit_game 行也要补空列）
 got=$(head -1 "$sim_csv")
-eq 'CSV 表头带丢帧与 P95 四列' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95' "$got"
+eq 'CSV 表头带丢帧/P95/pkg 五列' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
 got=$(awk -F, 'NR>1{print NF}' "$sim_csv" | sort -u | tr '\n' ' ')
-eq '数据行宽度与表头一致（九列）' '9 ' "$got"
+eq '数据行宽度与表头一致（十列）' '10 ' "$got"
 
 # 窗口满 3 拍后 P95 出数：假 dump 里所有帧都落在 16ms/20ms 桶
-got=$(grep -c ',16,20$' "$sim_csv")
+got=$(grep -c ',16,20,com.tencent.tmgp.dfm$' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '帧间隔/上屏延迟 P95 从滑动窗口算出' '>=3' "$got"
 
@@ -375,19 +375,19 @@ eq '丢帧增量按同图层累计值差分' '0 ' "$got"
 got=$(awk -F, 'NR>1 && $7 != "" {print $7}' "$sim_csv" | wc -l | tr -d ' ')
 eq 'jank 字段缺失时留空而不是写 0' '0' "$got"
 
-# 升级到九列的第一天：当天文件还是五列表头。不能直接往后追加九列行（同名文件两种宽度，
-# Excel/pandas 会错位），旧文件改名留档，新文件从九列表头重新开始。
+# 升级到十列的第一天：当天文件还是五列表头。不能直接往后追加十列行（同名文件两种宽度，
+# Excel/pandas 会错位），旧文件改名留档，新文件从十列表头重新开始。
 sim_setup migrate
 mkdir -p "$s/sdcard/Download/DFM-FPS"
 today=$(date +%Y%m%d)
 printf 'time,fps,hz,sf_avg,note\n00:00:01,120,120,120.0,ok\n' > "$s/sdcard/Download/DFM-FPS/fps-$today.csv"
 sim_run migrate - 99999999999999
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-$today.csv")
-eq '老表头文件被换成九列表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95' "$got"
+eq '老表头文件被换成十列表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-$today-v1.csv")
 eq '旧文件改名留档，内容不动' 'time,fps,hz,sf_avg,note' "$got"
 got=$(awk -F, 'NR>1{print NF}' "$s/sdcard/Download/DFM-FPS/fps-$today.csv" | sort -u | tr '\n' ' ')
-eq '迁移后数据行也是九列' '9 ' "$got"
+eq '迁移后数据行也是十列' '10 ' "$got"
 
 # 同一天迁移第二次（中途跑过老脚本、或文件被恢复）：留档名已经被占，不能把它覆盖掉
 sim_setup migrate2
@@ -417,6 +417,40 @@ eq '迁移失败时原文件原样保留（不截断、不混宽度）' '2' "$go
 got=$(grep -c 'csv 迁移失败' "$s/dlt/fpsd.log")
 [ "$got" -ge 1 ] && got='>=1'
 eq '迁移失败写进 fpsd.log' '>=1' "$got"
+
+# App 侧历史（1.5.0）：同一行双写到 files/history，App 不申请任何存储权限就能读
+sim_setup hist
+sim_run hist - 99999999999999
+hfile=$(ls "$s"/sdcard/Android/data/com.doubao.fpsoverlay/files/history/*.csv 2>/dev/null | head -n 1)
+got=$([ -n "$hfile" ] && echo yes || echo no)
+eq '历史目录里生成了当天的 CSV' 'yes' "$got"
+got=$(head -1 "$hfile" 2>/dev/null)
+eq '历史文件与 Download 同表头（十列）' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
+got=$(awk -F, 'NR>1{print NF}' "$hfile" | sort -u | tr '\n' ' ')
+eq '历史文件行宽十列（exit_game 行也补齐）' '10 ' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok"{print $10}' "$hfile" | sort -u | tr '\n' ' ')
+eq '第十列是当前目标包名' 'com.tencent.tmgp.dfm ' "$got"
+
+# 两路互不阻塞：history 建不出来（目录位置被同名文件占住）时，Download 照写、采集不许停
+sim_setup histfail
+mkdir -p "$s/sdcard/Android/data/com.doubao.fpsoverlay/files"
+: > "$s/sdcard/Android/data/com.doubao.fpsoverlay/files/history"
+sim_run histfail - 99999999999999
+got=$(grep -c ',ok,' "$sim_csv")
+[ "$got" -ge 5 ] && got='>=5'
+eq 'history 写入失败时 Download 照常出数' '>=5' "$got"
+
+# 单文件 2MB 上限：撞上就换号成 -2.csv 接着写，别让单文件无限长大
+sim_setup rotate
+mkdir -p "$s/sdcard/Download/DFM-FPS"
+rf="$s/sdcard/Download/DFM-FPS/fps-$today.csv"
+printf 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg\n' > "$rf"
+head -c 2100000 /dev/zero | tr '\0' 'x' >> "$rf"
+sim_run rotate - 99999999999999 1000.000 4
+got=$(ls "$s/sdcard/Download/DFM-FPS/fps-$today-2.csv" 2>/dev/null | wc -l | tr -d ' ')
+eq '超过 2MB 的历史文件被换号成 -2.csv' '1' "$got"
+got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-$today.csv" 2>/dev/null)
+eq '换号后新文件从十列表头重新开始' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
 
 # 单实例自检只认命令行对得上的 pid：/data/local/tmp 里的 pid 文件能跨重启活下来，
 # 重启后同一个 pid 很可能是别的进程（guard 自己、部署用的 adb shell）。旧实现直接
@@ -490,9 +524,9 @@ chmod +x "$s/bin/date"
 # 2024-01-01 23:59:56 UTC 起跑，第 5 拍跨天
 sim_run midnight - 99999999999999 1704153596.000
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-20240102.csv" 2>/dev/null)
-eq '跨午夜后新 CSV 带表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95' "$got"
+eq '跨午夜后新 CSV 带表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-20240101.csv" 2>/dev/null)
-eq '午夜前的 CSV 也有表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95' "$got"
+eq '午夜前的 CSV 也有表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
 
 # ---------- 前台判断：相似包名不能算目标游戏 ----------
 
@@ -823,6 +857,22 @@ eq '日志超过 1MB 时轮转出 .1' 'big' "$got"
 sz=$(wc -c < "$g_log")
 [ "$sz" -lt 4096 ] && got=small || got="big($sz)"
 eq '轮转后新日志从头写' 'small' "$got"
+guard_cleanup
+
+# 历史文件 30 天保留：按 mtime 删，App 侧与 Download 两侧都清；29 天的留着
+guard_setup prune
+for d in "$g/sdcard/Android/data/com.doubao.fpsoverlay/files/history" "$g/sdcard/Download/DFM-FPS"; do
+    mkdir -p "$d"
+    : > "$d/fps-20260101.csv"
+    touch -d '31 days ago' "$d/fps-20260101.csv"
+    : > "$d/fps-20261210.csv"
+    touch -d '2 days ago' "$d/fps-20261210.csv"
+done
+guard_run
+got=$(find "$g/sdcard" -name 'fps-20260101.csv' | wc -l | tr -d ' ')
+eq '30 天前的历史文件被清掉（两侧都清）' '0' "$got"
+got=$(find "$g/sdcard" -name 'fps-20261210.csv' | wc -l | tr -d ' ')
+eq '保留期内的历史文件不动' '2' "$got"
 guard_cleanup
 
 

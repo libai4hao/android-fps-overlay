@@ -149,8 +149,8 @@ function ConvertFrom-FpsCsvLines {
     .SYNOPSIS 解析 fpsd.sh 写出的 CSV 行，跳过表头与非法样本。
     .DESCRIPTION
         表头即版本：v1 是 time,fps,hz,sf_avg,note；v2 在尾部追加
-        dropped,jank,interval_p95,latency_p95。列按表头取，老文件（五列、甚至没有表头）
-        仍按五列解析，新增列给 $null。
+        dropped,jank,interval_p95,latency_p95；v3 再加 pkg（本函数不读，忽略即可）。
+        列按表头取，老文件（五列、甚至没有表头）仍按五列解析，新增列给 $null。
     #>
     [CmdletBinding()]
     param([string[]]$Lines)

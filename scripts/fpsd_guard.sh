@@ -47,6 +47,15 @@ CGROUP_ROOT=${CGROUP_ROOT:-/sys/fs/cgroup}
 # 大小检查放在每轮循环顶部，而不是只挂在写入路径上——状态稳定时根本不写日志，
 # 挂在写入路径上就永远轮转不了；fpsd 写进去的量也因此一并被封住。
 LOG_MAX=1048576
+# 历史数据保留：App 侧 files/history 与 Download 那份各一天一个文件，不清就一直长。
+# 30 天按 mtime 删，单文件 2MB 上限由采集侧轮转换成 -2.csv 承担（见 fpsd.sh）。
+# 每轮 20 秒都 find 两个目录没必要，按小时跑一次。
+HIST_KEEP_DAYS=30
+PRUNE_INTERVAL=3600
+FILES_DIR=/sdcard/Android/data/$APP_PKG/files
+HISTDIR="$FILES_DIR/history"
+CSV_DIR=/sdcard/Download/DFM-FPS
+prune_at=0
 last_note=""
 # 上一次尝试恢复浮层 Service 的时刻（epoch 秒），用来给"权限一直没给"的情况退避
 svc_retry_at=0
@@ -64,6 +73,21 @@ rotate_log() {
 logline() {
   rotate_log
   echo "$(date +%T) $1" >> "$LOG"
+}
+
+# 30 天前的 fps-*.csv 直接删。目录不存在（没跑过采集、App 没装）就跳过。
+# find -delete 不是所有 toybox 都有，失败退回 -exec rm；两条都失败也只是这轮没清，不阻塞守护。
+prune_history() {
+  t=$(date +%s)
+  case "$t" in ''|*[!0-9]*) return 0 ;; esac
+  [ $((t - prune_at)) -ge "$PRUNE_INTERVAL" ] || return 0
+  prune_at=$t
+  for dir in "$HISTDIR" "$CSV_DIR"; do
+    [ -d "$dir" ] || continue
+    find "$dir" -type f -name 'fps-*.csv*' -mtime +"$HIST_KEEP_DAYS" -delete 2>/dev/null && continue
+    find "$dir" -type f -name 'fps-*.csv*' -mtime +"$HIST_KEEP_DAYS" -exec rm -f {} + 2>/dev/null
+  done
+  return 0
 }
 
 # 同一句话只记一次：状态翻转时才落新行，同一状态持续多久都不会刷屏
@@ -273,6 +297,8 @@ while true; do
   # 每轮先查一次日志大小：这是唯一一个能封住"fpsd 一直往里写"的地方，
   # 只在自己的写入路径上查，会在状态稳定时永远不触发
   rotate_log
+  # 历史文件按小时清一次 30 天前的（内部有时间闸门，不是每轮都 find）
+  prune_history
 
   # 用 list_daemons 而不是裸 pgrep：要排掉采集进程自己的管道子 shell（见上面的说明）
   n=$(list_daemons | wc -l)

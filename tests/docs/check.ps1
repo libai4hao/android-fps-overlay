@@ -12,6 +12,7 @@
       5. README 里链接的 docs/*.md 必须存在
       6. 守护脚本的几个阈值必须与文档里的数字一致（30 / 120 / 2 / 6）
       7. testing.md 必须写明 shell / Pester / Java 三组的条数
+      8. fpsd.sh 的 CSV_HEADER 必须是十列，且与 data-format.md 里的示例逐字一致
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -134,6 +135,16 @@ $docJava = if ($testing -match 'Java 侧（(\d+) 条') { [int]$Matches[1] } else
 Check 'testing.md 写明三组条数（Java 与用例数一致）' `
     ($hasShellN -and $hasPesterN -and $docJava -eq $javaCount) `
     "shell=$hasShellN pester=$hasPesterN java 文档=[$docJava] 用例=[$javaCount]"
+
+# ---------- 8 CSV 表头 ----------
+# 表头即版本：脚本里的 CSV_HEADER 与 data-format.md 的示例必须逐字一致（十列、末尾 pkg），
+# 否则"文档说的列"和"实际写出来的列"会悄悄漂开，App 与导出按表头取列就会读错。
+$fpsd = Read-Text 'scripts/fpsd.sh'
+$csvHeader = if ($fpsd -match '(?m)^CSV_HEADER="([^"]+)"') { $Matches[1] } else { '' }
+$csvCols = if ($csvHeader) { ($csvHeader -split ',').Count } else { 0 }
+Check 'CSV 表头十列且与文档示例一致' `
+    ($csvCols -eq 10 -and $csvHeader -match ',pkg$' -and $dataFmt.Contains($csvHeader)) `
+    "CSV_HEADER=[$csvHeader] 列数=$csvCols 文档含该行=$($dataFmt.Contains($csvHeader))"
 
 Write-Host ''
 if ($failed -gt 0) {

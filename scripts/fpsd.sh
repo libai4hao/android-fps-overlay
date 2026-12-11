@@ -42,6 +42,10 @@ TMP2=/data/local/tmp/fps.txt.tmp
 # 又会被判成健康。
 BEAT=/data/local/tmp/fpsd.beat
 LOGDIR=/sdcard/Download/DFM-FPS
+# App 侧历史（1.5.0 起）：同一行再写一份到 external files 的 history/，App 直接读这里——
+# 存不用碰分区存储、不用申请任何权限。Download 那份留给人看（Excel / 电脑端工具）。
+# 两份是同一条行的两次追加，各自判失败；不是"写完再 cp 一份"（那是每秒 0.5MB 的写放大）。
+HISTDIR="$D/history"
 SLOG=/data/local/tmp/fpsd.log
 # 直方图滑动窗口：每拍一行"<图层id> <present2present> <desired2present>"，只留最近 10 行。
 # 1 秒窗口里只有几十到一百来帧，算 P95 会随一帧抖动跳桶，10 秒窗口才稳定。
@@ -91,7 +95,7 @@ reset_baseline() {
   prevt=0
 }
 
-mkdir -p "$D" "$LOGDIR" 2>/dev/null
+mkdir -p "$D" "$LOGDIR" "$HISTDIR" 2>/dev/null
 renice 10 $$ >/dev/null 2>&1
 
 # 解析器缺失时直接退出，避免每秒钟静默空转
@@ -116,12 +120,9 @@ csv_path() {
   echo "$LOGDIR/fps-$(date +%Y%m%d).csv"
 }
 
-# 追加一行：表头跟着文件走。
-# 新表头就是版本标记（v2 在原来五列后追加了 dropped/jank/interval_p95/latency_p95），
-# 老读者按位置读前五列不会错，新读者按表头取列。
-# 旧版只在启动和前台复检时 csv_init（最多 10 秒一次），跨午夜后的第一条数据早就
-# 用 >> 写进新文件了，之后 csv_init 见文件已存在就不再补表头，那一整天都没有表头。
-CSV_HEADER="time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95"
+hist_path() {
+  echo "$HISTDIR/fps-$(date +%Y%m%d).csv"
+}
 
 # 行首时间戳：节拍锚在 uptime 上，标签却取自 wall clock。系统校时把时钟往回拨一下，
 # 同一秒就会落两行（2026-12-10 真机单进程也有，不是两个进程并存），而 02:03:50 那一秒
@@ -143,33 +144,87 @@ next_stamp() {
   last_stamp=$stamp_now
 }
 
-csv_append() {
-  f=$(csv_path)
-  if [ ! -s "$f" ]; then
-    echo "$CSV_HEADER" > "$f" 2>/dev/null || return 0
-  else
-    # 升到 1.4 的第一天：文件里还是五列表头。直接在后面追加九列的行，同一个文件就出现
-    # 两种宽度，Excel/pandas 会错位。把旧文件改名留档（-v1.csv），新文件从头写九列。
-    # 表头读不出来（FUSE 偶发读失败）时不能动：否则会把当天正常的数据当成老格式搬走。
-    h=$(head -n 1 "$f" 2>/dev/null)
-    if [ -n "$h" ] && [ "$h" != "$CSV_HEADER" ]; then
-      # 同一天可能迁移不止一次（中途跑过老脚本、文件被恢复），留档名被占用时顺延，
-      # 不能 mv -f 直接覆盖——那份是当天更早一段唯一的数据。
-      arch="${f%.csv}-v1.csv"
-      n=2
-      while [ -e "$arch" ]; do
-        arch="${f%.csv}-v1-$n.csv"
-        n=$((n + 1))
-      done
-      # 改名失败就什么都别做：接着写会让两种宽度混进同一个文件，而写表头会截断旧数据
-      if ! mv -f "$f" "$arch" 2>/dev/null; then
-        echo "$(date +%T) csv 迁移失败（$arch），本拍不写" >> "$SLOG"
-        return 0
-      fi
-      echo "$CSV_HEADER" > "$f" 2>/dev/null || return 0
+# 追加一行：表头跟着文件走。
+# 新表头就是版本标记（v2 在原来五列后追加 dropped/jank/interval_p95/latency_p95，v3 追加 pkg），
+# 老读者按位置读前五列不会错，新读者按表头取列。
+# 旧版只在启动和前台复检时 csv_init（最多 10 秒一次），跨午夜后的第一条数据早就
+# 用 >> 写进新文件了，之后 csv_init 见文件已存在就不再补表头，那一整天都没有表头。
+CSV_HEADER="time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg"
+# 单文件上限：一天重度 4 小时约 560KB，2MB 只是保险丝。撞上了就换号接着写，
+# 别让单文件无限长大（App 解析和 Excel 打开都受不了）。
+CSV_MAX=2097152
+
+# 给一个 CSV 目标做三件事：超 2MB 换号、老表头留档、缺表头补上。
+# 可以写就把实际路径放进 csv_target 并返回 0；不能写（改名失败）返回 1，这一拍跳过它。
+# 变量都带 csv_ 前缀：POSIX sh 没有 local，别把调用方的 f/h/n 冲掉。
+csv_ensure() {
+  csv_f=$1
+  if [ -s "$csv_f" ]; then
+    csv_sz=$(wc -c < "$csv_f" 2>/dev/null)
+    case "$csv_sz" in ''|*[!0-9]*) csv_sz=0 ;; esac
+    if [ "$csv_sz" -ge "$CSV_MAX" ] && ! csv_rotate; then
+      echo "$(date +%T) csv 轮转失败（$csv_f），本拍不写" >> "$SLOG"
+      return 1
     fi
   fi
-  echo "$1" >> "$f"
+  if [ -s "$csv_f" ]; then
+    # 升到 1.5 的第一天：文件里还是九列表头。直接在后面追加十列的行，同一个文件就出现
+    # 两种宽度，Excel/pandas 会错位。把旧文件改名留档（-v1.csv），新文件从头写十列。
+    # 表头读不出来（FUSE 偶发读失败）时不能动：否则会把当天正常的数据当成老格式搬走。
+    csv_h=$(head -n 1 "$csv_f" 2>/dev/null)
+    if [ -n "$csv_h" ] && [ "$csv_h" != "$CSV_HEADER" ]; then
+      # 同一天可能迁移不止一次（中途跑过老脚本、文件被恢复），留档名被占用时顺延，
+      # 不能 mv -f 直接覆盖——那份是当天更早一段唯一的数据。
+      csv_arch="${csv_f%.csv}-v1.csv"
+      csv_n=2
+      while [ -e "$csv_arch" ]; do
+        csv_arch="${csv_f%.csv}-v1-$csv_n.csv"
+        csv_n=$((csv_n + 1))
+      done
+      # 改名失败就什么都别做：接着写会让两种宽度混进同一个文件，而写表头会截断旧数据
+      if ! mv -f "$csv_f" "$csv_arch" 2>/dev/null; then
+        echo "$(date +%T) csv 迁移失败（$csv_arch），本拍不写" >> "$SLOG"
+        return 1
+      fi
+    fi
+  fi
+  if [ ! -s "$csv_f" ]; then
+    echo "$CSV_HEADER" > "$csv_f" 2>/dev/null || return 1
+  fi
+  csv_target=$csv_f
+  return 0
+}
+
+# 超限文件换号成 fps-YYYYMMDD-<n>.csv（n 从 2 起，占用则顺延）。
+csv_rotate() {
+  csv_base=${csv_f%.csv}
+  csv_n=2
+  while [ -e "$csv_base-$csv_n.csv" ]; do
+    csv_n=$((csv_n + 1))
+  done
+  mv -f "$csv_f" "$csv_base-$csv_n.csv" 2>/dev/null &&
+    csv_f="$csv_base.csv"
+}
+
+# 写失败一分钟只记一条，别把 fpsd.log 灌满
+csv_fail_at=0
+csv_write_fail() {
+  csv_t=$(date +%s)
+  [ $((csv_t - csv_fail_at)) -ge 60 ] || return 0
+  csv_fail_at=$csv_t
+  echo "$(date +%T) csv 写入失败（$1），下拍重试" >> "$SLOG"
+}
+
+# 双写：Download（人看）与 history（App 看）各写一次，互不阻塞。
+# 一边写不了（只读挂载、空间满、目录还没就绪）只影响那一边，采集本身永远不受影响。
+csv_append() {
+  if csv_ensure "$(csv_path)"; then
+    printf '%s\n' "$1" >> "$csv_target" 2>/dev/null || csv_write_fail "Download"
+  fi
+  if csv_ensure "$(hist_path)"; then
+    printf '%s\n' "$1" >> "$csv_target" 2>/dev/null || csv_write_fail "history"
+  fi
+  return 0
 }
 
 # 前台判断按包名边界匹配。子串匹配会让 com.example.game 命中 com.example.game.beta：
@@ -328,7 +383,7 @@ while true; do
     fi
     if [ $((now - lastidle)) -ge 60000 ]; then
       next_stamp
-      csv_append "$stamp_now,,,,exit_game,,,,"
+      csv_append "$stamp_now,,,,exit_game,,,,,"
       lastidle=$now
     fi
     sleep 2
@@ -446,7 +501,7 @@ while true; do
       publish
 
       next_stamp
-      csv_append "$stamp_now,$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95"
+      csv_append "$stamp_now,$fpsv,$hzv,$avg,$note,$dcol,$jcol,$ip95,$lp95,$TARGET_PKG"
       # 出了 stall 就清标志：下一段 stall 的第一拍重新立刻探
       [ "$note" = "stall" ] || stallprobe=0
     fi
