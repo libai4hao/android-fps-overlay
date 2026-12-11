@@ -240,13 +240,9 @@ public class SettingsActivity extends Activity {
                     }
                 });
 
-        File fps = new File(OverlayService.dataDir(this), "fps.txt");
-        addStatus("最近一次采集", fps.isFile()
-                ? new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(fps.lastModified()))
-                : "还没有数据", fps.isFile() ? C_TEXT : C_WARN, null);
-
         int files = 0;
         long bytes = 0;
+        long newest = 0;
         File hd = HistorySource.dir(this);
         File[] list = hd.isDirectory() ? hd.listFiles() : null;
         if (list != null) {
@@ -254,10 +250,16 @@ public class SettingsActivity extends Activity {
                 if (f.isFile() && HistorySource.dateOf(f.getName()) != null) {
                     files++;
                     bytes += f.length();
+                    if (f.lastModified() > newest) newest = f.lastModified();
                 }
             }
         }
         addStatus("历史文件", files + " 个 · " + (bytes / 1024) + " KB", C_TEXT, null);
+        // 用历史文件的 mtime 而不是 fps.txt：fps.txt 只在游戏前台才每 2 秒写，
+        // 桌面上读它永远停在最后一次对局，看起来像"采集停了"
+        addStatus("最新数据", newest > 0
+                ? new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(newest))
+                : "还没有数据", newest > 0 ? C_TEXT : C_WARN, null);
     }
 
     private void refreshLater() {
