@@ -2,6 +2,27 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.4.9（2026-12-11）
+
+三件事：给 App 装上图标、通知栏多一个「关闭浮层」按钮、前台判断给只有焦点字段的 ROM 补一条兜底。**同样需要同时更新 APK 与电脑端脚本**（前两项在 APK 里，第三项在 `top_activity.awk`）。
+
+**新增**（App 侧，需要更新 APK）
+
+- **App 图标**：manifest 之前没有 `android:icon`，装完是系统默认的小机器人。现在是自适应图标（`app/res/mipmap-anydpi-v26/`，8.0+ 由启动器按自己的形状裁：圆形 / 方圆 / 水滴都行）＋五档 legacy PNG（48–192）。前景把画面缩到 108dp 画布的 94%、四周补同色底，圆角遮罩不会啃掉原图卡片的一角。构建脚本因此多一步 `aapt2 compile --dir app\res`，link 时把 `res.zip` 一起传进去；**字节可复现仍然成立**（同机重复构建 sha256 一致，`resources.arsc` 与各条目时间戳仍是 zip 纪元）。前景用 WebP(q95)：同样的图用 PNG 会让包体从 29KB 涨到 481KB，现在 165KB。
+- **通知栏「关闭浮层」**：常驻通知点本体或点按钮，效果与菜单里那个「关闭浮层」完全一致——走 `MainActivity --es pos off`，先写 `pos.txt` 再送命令。没做成"通知里直接 `stopSelf()`"：那样 `pos.txt` 还在旧位置，看护脚本 20 秒内就会把浮层重新拉起来。
+
+**修复**（采集侧，`start-mobile.ps1` 重推脚本即生效）
+
+- **只有窗口焦点字段的 ROM 上，前台判断恒为"探不到"**：`top_activity.awk` 只认 `topResumedActivity` / `mResumedActivity:` / `ResumedActivity:`，个别精简或魔改 ROM 的 `dumpsys activity activities` 里一条都没有，只给 `mCurrentFocus` / `mFocusedApp`，于是回退路径永远判不出前台、整条采集链路对这类 ROM 静默。现在这两类字段作第三档兜底，且**只在没有 resumed 行时生效**——输入法、权限弹窗都会抢焦点，让它抢优先级会把"弹了个系统对话框"误判成"游戏退到后台"。补 3 条 shell 用例（共 128 条）。
+
+**复核结论**（同一份 Review 里其余几条，代码里已处理，未改动）
+
+- 悬浮窗 `removeView` 在 `onDestroy()` 与 `shutdown()` 里都有 try-catch；UI 只在主线程的 500ms tick 里更新，读 `fps.txt` / `pos.txt` 全在专属读线程，工作线程不碰 View，也就不存在 `CalledFromWrongThreadException`，也没有额外做节流的必要。
+- 前台服务已声明 `foregroundServiceType="specialUse"` + `FOREGROUND_SERVICE_SPECIAL_USE` 权限，34+ 走三参 `startForeground`；`BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` 在后台启动豁免清单里，`BootReceiver` 用的是 `startForegroundService`。
+- 采样窗口合法性在 `fps_delta.awk`：`400ms ≤ t ≤ 4000ms`、>180fps 丢弃、按"本窗口内有新增帧的最高刷新率"钳制；时间戳取自 `/proc/uptime` 毫秒，不做"拿上上次快照减本次"这类会飙高的算法。
+- `fps.txt` 两侧都是临时文件 + 改名后发布，`pos.txt` 是 fsync + 改名（`PosFile`），Java 侧读不到整行就换下一份，不会因为半截写入崩。
+- **不采纳**"提取不到刷新率就默认 60Hz"：主流机器是 LTPO 120Hz，回退 60 会把 120fps 的读数硬钳成 60。现在提取不到时 `hz=0`，等于不钳制，CSV 里也留得下"这次没拿到 Hz"。
+
 ## 1.4.8（2026-12-11）
 
 真机回归（OnePlus PKG110 / Android 17）暴露两件事：设备侧冒烟的"关闭 / 恢复"命令其实从来没到过服务；"心跳必须前进"这条断言把 ROM 的系统冻结当成了 App 故障。**需要同时更新 APK 与电脑端脚本**。

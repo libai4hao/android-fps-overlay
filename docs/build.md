@@ -42,7 +42,7 @@ pwsh -File tools\build-apk.ps1
 
 同一份源码 + 同一把 keystore + 同一套 build-tools，重复构建得到**逐字节相同**的 APK（结尾打印的 `sha256` 一致）。为此脚本做了四件事，改动前先看这四条，别把它们改回去：
 
-1. `classes.dex` 注入时用 **stored（不压缩）** 并固定时间戳 `1980-01-01`。`aapt2` 产出的两个条目本来就是 zip 纪元时间；`.NET` 的 deflate 在 Windows 与 Linux 不是同一份实现，压缩过的字节换平台就对不上，代价是包体大约 +7.5KB。
+1. `classes.dex` 注入时用 **stored（不压缩）** 并固定时间戳 `1980-01-01`。`aapt2` 产出的条目（清单、`resources.arsc`、`res/` 下的图标）本来就是 zip 纪元时间；`.NET` 的 deflate 在 Windows 与 Linux 不是同一份实现，压缩过的字节换平台就对不上，代价是包体大约 +7.5KB。
 2. `apksigner` 加 `--v1-signing-enabled false`，只签 v2/v3（minSdk 26 够用）。v1 会在 `META-INF/` 写带 `signingTime` 的 PKCS#7，同一份输入每签一次都不一样。
 3. 调试 keystore 固定放 `build/debug.jks`，**不跟 `-OutDir` 走**。`keytool` 每次生成的证书序列号、有效期都不同，跟着输出目录走等于每次换一把钥匙。
 4. 构建结束打印 `sha256`，比对不必再手工 `Get-FileHash`。
@@ -153,12 +153,15 @@ CI 的 `apk` job 就跑在 ubuntu 上，等于每次提交都在验证这条链�
 ```
 javac -source 8 -target 8 -bootclasspath android.jar -d build\classes app\src\**\*.java
 d8 --release --min-api 26 --lib android.jar --output build\dex build\classes
-aapt2 link -o build\unsigned.apk --manifest app\AndroidManifest.xml -I android.jar
-   ↑ 到此 APK 里只有 AndroidManifest.xml（本项目没有 res/ 和 assets/）
+aapt2 compile --dir app\res -o build\res.zip          ← 只有图标资源；没有 res/ 时这一步跳过
+aapt2 link -o build\unsigned.apk --manifest app\AndroidManifest.xml -I android.jar build\res.zip
+   ↑ 到此 APK 里是 AndroidManifest.xml + resources.arsc + res/ 里的图标（仍然没有 assets/）
 把 build\dex\classes.dex 以 Store/Optimal 方式写进 unsigned.apk
 zipalign -f -p 4 unsigned.apk aligned.apk
 apksigner sign --ks build\debug.jks --out app.apk aligned.apk
 ```
+
+图标是纯位图 + 两个 `adaptive-icon` XML，没有 Java 侧引用的资源 id，所以 `aapt2 link` 不需要 `--java` 生成 `R` 类。资源清单与前景/背景的取舍见 [architecture.md](architecture.md#11-图标与资源)。
 
 `aapt2` 不会自动把 dex 打进包里，所以中间要用 `ZipArchive` 手动注入一次——这是整个流程里唯一"不标准"的地方，也是最容易踩坑的地方（见下）。
 

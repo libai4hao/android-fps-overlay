@@ -13,3 +13,5 @@
 *.java text
 *.apk  binary
 *.jks  binary
+# 图标位图：交给 git 按二进制处理，别做换行规范化
+*.png  binary

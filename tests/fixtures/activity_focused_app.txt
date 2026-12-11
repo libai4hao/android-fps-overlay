@@ -1,0 +1,4 @@
+ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+Display #0 (activities from top to bottom):
+
+  mFocusedApp=ActivityRecord{7c3f11 u0 com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity t123}

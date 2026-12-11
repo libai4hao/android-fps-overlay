@@ -151,9 +151,21 @@ if ($LASTEXITCODE -ne 0) { throw "d8 失败（退出码 $LASTEXITCODE）" }
 $dex = Join-Path $dexDir 'classes.dex'
 if (-not (Test-Path -LiteralPath $dex)) { throw 'd8 没有产出 classes.dex' }
 
-# 3. aapt2 link 只打清单（本项目无 res/assets）
-Write-Step 'aapt2 打包清单'
-& $aapt2 link -o $unsigned --manifest $manifest -I $androidJar
+# 3. aapt2：res/ 有东西就先 compile 成 res.zip，再连同清单一起 link。
+#    资源目前只有图标（mipmap-*/ 的 legacy PNG + mipmap-anydpi-v26 的自适应图）；
+#    没有 res/ 时退化成"只打清单"，与旧版行为一致。
+$resDir  = Join-Path $appDir 'res'
+$resZip  = Join-Path $OutDir 'res.zip'
+if (Test-Path -LiteralPath $resZip) { Remove-Item -LiteralPath $resZip -Force }
+$linkArgs = @('link', '-o', $unsigned, '--manifest', $manifest, '-I', $androidJar)
+if (Test-Path -LiteralPath $resDir) {
+    Write-Step 'aapt2 编译资源（res/）'
+    & $aapt2 compile --dir $resDir -o $resZip
+    if ($LASTEXITCODE -ne 0) { throw "aapt2 compile 失败（退出码 $LASTEXITCODE）" }
+    $linkArgs += $resZip
+}
+Write-Step 'aapt2 打包清单与资源'
+& $aapt2 @linkArgs
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link 失败（退出码 $LASTEXITCODE）" }
 
 # 4. 把 classes.dex 塞进 apk（aapt2 不会自动带 dex）

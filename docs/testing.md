@@ -45,7 +45,7 @@ Java 侧只测"纯函数"：`Reading`（帧时间列、目录回退）和 `PosFi
 
 ## 覆盖的用例
 
-shell 侧（125 条，全部不需要网络）：
+shell 侧（128 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）
@@ -61,6 +61,7 @@ shell 侧（125 条，全部不需要网络）：
 - 区间过滤：`t=100`、`t=5000`、`d=190` 均无输出；`t=400` 边界保留；`d=0` 输出 `0 stall`
 - 四舍五入（117.5 → 118、118.75 → 119）
 - 前台解析：`topResumedActivity` 优先于更早出现的 `ResumedActivity`；无 top 时回退；top 为 `null` 时回退；完全没有时不输出
+- 前台解析的焦点兜底：一条 resumed 行都没有、只有 `mCurrentFocus` 或 `mFocusedApp` 时必须取到（精简 / 魔改 ROM）；两者与 `topResumedActivity` 同时存在时，焦点**不得**抢优先级（否则输入法、系统弹窗一出现就判成"游戏退到后台"）
 - 采集主循环：把 `fpsd.sh` 拷进临时目录、路径与毫秒时钟改成临时文件、`sleep` 换成"改时钟"、`dumpsys` 换成假实现，30 秒模拟时间毫秒级跑完。离开游戏后计数冻结（`TimeStats` 保留已离开图层的累计值）→ 不得出现 `stall` 行、`fps.txt` 读到 `--`；同样冻结但一直停在游戏前台 → 真卡顿照常记 `stall`
 - CSV 九列：跨午夜新建文件第一行是新表头，所有数据行（含 `exit_game`）宽度都是 9；窗口满 3 拍后 `interval_p95`/`latency_p95` 出数；`dropped` 按同图层累计值差分；`jank` 缺字段时留空；连续 30 拍后 `fpsd-hist.txt` 只有 10 行
 - 相似包名：`com.example.game.beta` / `com.example.game2` 不得命中 `com.example.game`（图层解析与前台判断各一条）；前台被相似包名占住时不采样、浮层读到 `--`

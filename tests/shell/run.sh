@@ -227,6 +227,18 @@ eq '前台解析：top 为 null 时退回其它写法' '1' "$got"
 got=$(top_of activity_none.txt)
 eq '前台解析：没有任何前台字段时不输出' '' "$got"
 
+# 少数精简 / 魔改 ROM 的 activity dump 里没有 *ResumedActivity 行，只有窗口焦点：
+# 这时必须退回焦点字段，否则前台判断恒为"探不到"、整条采集链路对这类 ROM 失效
+got=$(top_of activity_focus_only.txt | grep -c 'mCurrentFocus=.*com.tencent.tmgp.dfm')
+eq '前台解析：没有 resumed 行时退回 mCurrentFocus' '1' "$got"
+
+got=$(top_of activity_focused_app.txt | grep -c 'mFocusedApp=.*com.tencent.tmgp.dfm')
+eq '前台解析：只有 mFocusedApp 时也能取到' '1' "$got"
+
+# 焦点只能兜底：输入法 / 系统弹窗会抢焦点，游戏此时仍在前台，不能因此翻判断
+got=$(top_of activity_top_vs_focus.txt | grep -c 'topResumedActivity=.*launcher3')
+eq '前台解析：焦点字段不抢 resumed 的优先级' '1' "$got"
+
 # ---------- fpsd.sh 主循环：离开游戏后不能记假 stall ----------
 #
 # 跑真实的 fpsd.sh，只把环境换掉：路径指向临时目录、毫秒时钟改成读文件、sleep 换成"改时钟"

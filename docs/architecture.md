@@ -104,7 +104,9 @@ App 每 500ms 读一次，**按更新时间挑新鲜的那份**：
 
 首选是**不调 dumpsys**：`pidof <pkg>` 拿到游戏主进程，读 `/proc/<pid>/oom_score_adj`，`0` 就是前台 TOP（负值属于系统进程，同样算前台）。一次文件读，不碰 ActivityManager / WindowManager 的锁。2026-12-10 真机（PKG110 / Android 17）实测：对局中游戏进程 `0`，后台的 `com.tencent.mm` `455`，判据分得开。
 
-拿不到 pid 或读不到 adj（游戏没跑、ROM 限制 `/proc`、`pidof` 不可用）时才回退 `dumpsys activity activities`，每 10 秒只 dump 一次，交给 `scripts/top_activity.awk` 取前台行：先找 `topResumedActivity`，没有（或为 `null`）才依次退回 `mResumedActivity:` / `ResumedActivity:` 等写法。命中目标包名才开始采样，这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。
+拿不到 pid 或读不到 adj（游戏没跑、ROM 限制 `/proc`、`pidof` 不可用）时才回退 `dumpsys activity activities`，每 10 秒只 dump 一次，交给 `scripts/top_activity.awk` 取前台行：先找 `topResumedActivity`，没有（或为 `null`）才依次退回 `mResumedActivity:` / `ResumedActivity:` 等写法；**连一条 resumed 行都没有**的 dump（少数精简 / 魔改 ROM 会裁掉它们）最后才退回 `mCurrentFocus` / `mFocusedApp`。命中目标包名才开始采样，这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。
+
+焦点字段为什么排在最后一档：输入法、权限对话框、系统弹窗都会抢走窗口焦点，而游戏进程此时仍是 resumed。拿它抢优先级，弹一个系统对话框就会让浮层误判"游戏退到后台"；只在没有 resumed 行时兜底，才是它的唯一用处。
 
 回退路径里不用 `grep -m1` 的原因：有的 ROM 会同时输出多个相关字段、还按 Display 分段各来一份，取"第一个匹配"可能正好是别的 Display 的 resumed 行，前台判断就翻了。优先级写死之后，多种排列顺序都有 fixture 覆盖。
 
@@ -242,3 +244,25 @@ guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`�
 | 36/37 | 延续 34 的类型校验；本项目无 native 库，无 16KB page 问题 | 回归为主 |
 
 `BootReceiver` 保持 `exported="true"`（部分 ROM 的开机广播只投递给导出组件），靠 Action 白名单收口，异常也会写 logcat（`FpsOverlay`）。如果目标 ROM 能把 `BOOT_COMPLETED` 投给非导出 Receiver，可以改成 `false` 进一步收窄。
+
+常驻通知除了 `IMPORTANCE_MIN` 的标题与「正在显示」，还带一个「关闭浮层」按钮（点通知本体也是同一件事）。按钮不直接 `stopSelf()`：`pos.txt` 还停在旧位置时，`fpsd_guard.sh` 下一轮就会把浮层重新拉起来。它走的是 `MainActivity` 的 `--es pos off` 命令入口——先写 `pos.txt` 再送给服务，与用户在菜单里点「关闭浮层」完全同一条路径；命令模式下 `MainActivity` 不建界面，点完立刻结束。
+
+## 11. 图标与资源
+
+图标是这套工程里唯一的 `res/` 资源（`assets/` 仍然没有）：
+
+```
+app/res/mipmap-mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi/
+    ic_launcher.png             48/72/96/144/192      legacy 图标（整张图）
+    ic_launcher_foreground.webp 108/162/216/324/432   adaptive 前景（WebP q95）
+app/res/mipmap-anydpi-v26/ic_launcher.xml、ic_launcher_round.xml
+app/res/values/colors.xml       ic_launcher_background = #10151B
+```
+
+`minSdk=26`，所以 8.0 起所有设备都走 `mipmap-anydpi-v26` 的自适应图（启动器按自己的形状裁：圆形、方圆、水滴都行）；legacy PNG 是给"取整张图"的场景兜底（部分系统对话框、`aapt2 dump badging` 之外的工具）。
+
+前景把原图缩到 108dp 画布的 94%，四周补满背景色。整张图铺满画布也能看，但圆角遮罩会在 1–2dp 上啃掉原图卡片的一角，缩到 94% 后卡片完整落在圆形遮罩内，露出的那圈颜色与画面边缘同色，看不出拼接。
+
+前景用 WebP 而不是 PNG：这张图细节多（半透明玻璃面板 + 细密线条），PNG 在 432px 一档就要 180KB、五档合计 340KB，整包从 29KB 涨到 481KB；q95 的 WebP 每档 3–19KB，肉眼分不出差别，包体落到 165KB。legacy 那五张是纯色块为主的小图（合计 86KB），继续用 PNG。
+
+构建侧因此多了一步 `aapt2 compile --dir app\res -o build\res.zip`，link 时把 `res.zip` 与清单一起传进去（没有 `res/` 时退化为只打清单，与 1.4.8 及更早一致）。图标都是位图，不需要 `aapt2` 生成 `R` 类，Java 侧也没有引用资源 id 的地方。

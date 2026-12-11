@@ -3,6 +3,7 @@ package com.doubao.fpsoverlay;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -265,6 +266,14 @@ public class OverlayService extends Service {
         reader.start();
     }
 
+    /**
+     * 常驻通知：一条"这东西在跑"的线索，外加一个「关闭浮层」按钮。
+     *
+     * 按钮不直接 stopSelf：那样 pos.txt 还停在旧位置，看护脚本下一轮（20 秒内）就把浮层
+     * 又拉起来了。这里走 {@link MainActivity} 的 `--es pos off` 命令入口——先写 pos.txt
+     * 再送给服务，与用户点菜单里那个「关闭浮层」完全同一条路径。命令模式下 Activity 不建
+     * 界面，点完立刻结束，不会盖住游戏。
+     */
     private Notification buildNotification() {
         String ch = "fps";
         NotificationChannel c = new NotificationChannel(ch, "帧率浮层", NotificationManager.IMPORTANCE_MIN);
@@ -273,6 +282,17 @@ public class OverlayService extends Service {
         if (nm != null) nm.createNotificationChannel(c);
         Notification.Builder b = new Notification.Builder(this, ch);
         b.setContentTitle("帧率浮层").setContentText("正在显示").setSmallIcon(android.R.drawable.ic_menu_info_details);
+        // 点通知本体与点按钮都走同一个 PendingIntent：都是"关掉浮层"，不需要第二个入口
+        Intent off = new Intent(this, MainActivity.class)
+                .putExtra("pos", "off")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, off,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        b.setContentIntent(pi);
+        b.addAction(new Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(
+                        this, android.R.drawable.ic_menu_close_clear_cancel),
+                "关闭浮层", pi).build());
         return b.build();
     }
 

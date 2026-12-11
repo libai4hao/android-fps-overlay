@@ -1,0 +1,6 @@
+ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+Display #0 (activities from top to bottom):
+
+  Task id #1
+    topResumedActivity=ActivityRecord{11aa22 u0 com.android.launcher3/.Launcher t1}
+    mCurrentFocus=Window{5e1c2d u0 com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity}

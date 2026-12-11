@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.doubao.fpsoverlay"
-    android:versionCode="14"
-    android:versionName="1.4.8">
+    android:versionCode="15"
+    android:versionName="1.4.9">
 
     <!-- target 34：Android 14 起前台服务必须声明类型，否则启动即崩
          （MissingForegroundServiceTypeException）。这个服务是常驻悬浮窗读数，
@@ -18,8 +18,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- 图标见 app/res/mipmap-*：8.0+ 走 mipmap-anydpi-v26 的自适应图（前景 + 背景色），
+         其余密度是 legacy PNG（启动器/系统工具取整张图时用）。 -->
     <application
         android:label="帧率浮层"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:supportsRtl="false">
 
