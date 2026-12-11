@@ -14,8 +14,9 @@
 #   /data/local/tmp/fpsd.beat                      采集心跳，每拍无条件刷新，给守护脚本判活
 #   /data/local/tmp/fpsd-hist.txt                  最近 10 拍的直方图窗口（算 P95 用）
 #   /data/local/tmp/fpsd.pid                       当前采集进程 pid（单实例自检）
-#   /sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv
-#       time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95
+#   /sdcard/Android/data/<APP_PKG>/files/history/fps-YYYYMMDD.csv   同一行双写一份，App 历史页读它
+#   /sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv                       人看/电脑端取
+#       time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg（十列，口径见 docs/data-format.md）
 
 # ======== 配置 ========
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。

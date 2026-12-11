@@ -71,7 +71,7 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
 前置条件：Android 8.0+、电脑装好 `adb`、手机打开 USB 或无线调试。
 
 1. **构建 APK**（或使用 Releases 里的成品）：见 [docs/build.md](docs/build.md)
-2. **安装**：`adb install -r app.apk`（Releases 的包用固定的发布签名，后续版本可直接覆盖安装；从 v1.2 及更早升级需先卸载一次，见 [docs/build.md](docs/build.md)）
+2. **安装**：`adb install -r app.apk`（Releases 的包用固定的发布签名，后续版本可直接覆盖安装；**1.7.5 起包名换成 `com.libai4hao.fpsoverlay`，从 1.7.4 及更早升级必须先卸载旧版**——两版共用 `/data/local/tmp` 下的采集进程与 `fps.txt`，装在一起会互相顶掉；从 v1.2 及更早升级同理，见 [docs/build.md](docs/build.md)）
 3. **给悬浮窗权限**：设置 → 应用 → 特殊应用权限 → 悬浮窗 → 找到「帧率浮层」并打开
    （这一步多数 ROM 无法用 adb 授予，必须手动点一次）
 4. **一键部署**：双击 `tools/start-mobile.cmd`
