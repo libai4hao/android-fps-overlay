@@ -62,6 +62,9 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        getWindow().setStatusBarColor(C_BG);
+        getWindow().setNavigationBarColor(C_BG);
         setContentView(build());
     }
 
@@ -94,7 +97,7 @@ public class SettingsActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(0, dp(12), 0, 0);
+        body.setPadding(0, dp(12), 0, dp(24));
         sv.addView(body);
         root.addView(sv);
 
@@ -119,7 +122,11 @@ public class SettingsActivity extends Activity {
             }
         });
         off.setPadding(0, dp(12), 0, dp(12));
-        body.addView(off);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        olp.topMargin = dp(10);
+        olp.bottomMargin = dp(2);
+        body.addView(off, olp);
 
         // ---- 状态自检
         body.addView(section("状态自检"));

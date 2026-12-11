@@ -72,6 +72,11 @@ public class HistoryActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        // 默认主题带一条系统标题栏（显示 android:label），页内已经有大标题，去掉免得重复；
+        // 状态栏 / 导航栏跟着页面底色走，不然顶上会横着一条不同色。
+        requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        getWindow().setStatusBarColor(C_BG);
+        getWindow().setNavigationBarColor(C_BG);
         to = HistorySource.today();
         from = to;
         setContentView(build());
@@ -121,6 +126,8 @@ public class HistoryActivity extends Activity {
         root.addView(bar);
 
         status = tv("", 12, C_DIM, false);
+        status.setSingleLine(true);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         status.setPadding(0, dp(6), 0, dp(10));
         root.addView(status);
 
@@ -350,9 +357,9 @@ public class HistoryActivity extends Activity {
     }
 
     private String statusText(boolean collecting) {
-        String head = dateLabel() + " · " + shown.size() + " 局";
-        if (!collecting) return head + " · 采集未运行（打开电脑端 start-mobile 后才有新数据）";
-        return head + " · 采集运行中";
+        // 一行写完：竖屏窄，带括号的说明会折成两行把筛选条挤下去；细节留给设置页的自检
+        return dateLabel() + " · " + shown.size() + " 局 · "
+                + (collecting ? "采集运行中" : "采集未运行");
     }
 
     private static String shortDate(String yyyymmdd) {

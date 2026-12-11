@@ -45,6 +45,9 @@ public class SessionActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        getWindow().setStatusBarColor(C_BG);
+        getWindow().setNavigationBarColor(C_BG);
         date = getIntent().getStringExtra("date");
         startSec = getIntent().getIntExtra("startSec", -1);
         pkg = getIntent().getStringExtra("pkg");
