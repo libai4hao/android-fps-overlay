@@ -108,6 +108,7 @@ tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
   export-logs.ps1 / .cmd     导出 CSV 并汇总
   keepalive.ps1 / .cmd       电脑侧看门狗：采集进程被 ROM 清掉时自动拉起
   verify-device.ps1 / .cmd   设备侧回归冒烟：心跳、挂载、关闭不复活、再拉起恢复
+  install-apk.ps1 / .cmd     装包并保住数据：能覆盖就覆盖，换签名时自动备份/恢复 files/
 tests/          单测（不需要真机）
   shell/run.sh            awk/sh：解析、钳制、丢弃、换行
   powershell/*.Tests.ps1  Pester：设备选择、日志汇总、路径探测

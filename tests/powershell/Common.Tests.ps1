@@ -458,6 +458,50 @@ Describe 'Resolve-SigningConfig' {
     }
 }
 
+Describe 'Resolve-KeystorePass' {
+    It '命令行给的口令优先' {
+        Resolve-KeystorePass -KeystorePath (Join-Path $TestDrive 'k.jks') -Given 'fromArg' -EnvName '' | Should -Be 'fromArg'
+    }
+
+    It '没给参数时读环境变量' {
+        [System.Environment]::SetEnvironmentVariable('FPS_TEST_PASS_X', 'fromEnv')
+        try {
+            Resolve-KeystorePass -KeystorePath (Join-Path $TestDrive 'k.jks') -EnvName 'FPS_TEST_PASS_X' | Should -Be 'fromEnv'
+        } finally {
+            [System.Environment]::SetEnvironmentVariable('FPS_TEST_PASS_X', $null)
+        }
+    }
+
+    It '环境变量也没有时读 keystore 旁的 .pass 首行' {
+        $ks = Join-Path $TestDrive 'side.jks'
+        Set-Content -LiteralPath $ks -Value 'x' -NoNewline
+        Set-Content -LiteralPath ($ks + '.pass') -Value "  fromFile  `nsecond line" -Encoding utf8
+        Resolve-KeystorePass -KeystorePath $ks -EnvName '' | Should -Be 'fromFile'
+    }
+
+    It '三个来源都没有时返回空串（由调用方报错）' {
+        Resolve-KeystorePass -KeystorePath (Join-Path $TestDrive 'none.jks') -EnvName '' | Should -Be ''
+    }
+}
+
+Describe 'ConvertFrom-AdbInstallFailure' {
+    It '签名不一致（两种常见文案）都归到 SignatureMismatch' {
+        ConvertFrom-AdbInstallFailure -Text 'adb: failed to install app.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package com.doubao.fpsoverlay signatures do not match previously installed version; ignoring!]' |
+            Should -Be 'SignatureMismatch'
+        ConvertFrom-AdbInstallFailure -Text 'install failed: signatures do not match' | Should -Be 'SignatureMismatch'
+    }
+
+    It 'versionCode 更低归到 VersionDowngrade' {
+        ConvertFrom-AdbInstallFailure -Text 'Failure [INSTALL_FAILED_VERSION_DOWNGRADE]' | Should -Be 'VersionDowngrade'
+    }
+
+    It '其它失败原样归到 Other，不瞎猜成"要卸载"' {
+        ConvertFrom-AdbInstallFailure -Text 'Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]' | Should -Be 'Other'
+        ConvertFrom-AdbInstallFailure -Text 'error: no devices/emulators found' | Should -Be 'Other'
+        ConvertFrom-AdbInstallFailure -Text '' | Should -Be 'Other'
+    }
+}
+
 Describe 'Test-AndroidPackageName' {
     It '接受常见包名' {
         Test-AndroidPackageName -Name 'com.tencent.tmgp.dfm' | Should -BeTrue

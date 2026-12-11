@@ -1,0 +1,169 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    装包到手机：优先原地覆盖（数据不动）；只有签名不一致、必须卸载时才自动备份并恢复 files/。
+
+.DESCRIPTION
+    为什么需要它：adb install -r 只有在"与已装包同签名"时才保留数据。本地调试签名与发布
+    签名不同，换包时会被 INSTALL_FAILED_UPDATE_INCOMPATIBLE 拒掉，只能卸载重装——
+    卸载会清掉 /sdcard/Android/data/<pkg>/files 下的 pos.txt（浮层位置）等数据。
+
+    这个脚本把这条路径做成一步：
+      1. adb install -r 直接成功 → 什么都不动，数据保留；
+      2. 报签名不一致 → 读出 files/pos.txt 的值 → 卸载 → 安装 → 用命令入口让 App 把位置
+         重新写回去（`am start --es pos <位置>`，属主/权限由 App 自己给，adb push 会留下
+         shell 属主的文件，之后 App 改名写回会被 FUSE 拦）；
+      3. 报版本更低 → 提示加 -AllowDowngrade（会带 -d 重装，仍保留数据）；
+      4. 其它失败 → 原样抛出，不猜。
+
+    overlay.state 与 fps.txt 不恢复：都是过程文件，Service 与采集脚本起来就会重写。
+
+    注意：走第 2 条路时悬浮窗权限会被系统收回，且 Android 17 上 adb 没有
+    MANAGE_APP_OPS_MODES（appops 授权会被拒），必须在手机上手动重开：
+    设置 → 应用 → 特殊应用权限 → 悬浮窗 → 帧率浮层。
+
+.PARAMETER Apk
+    要安装的 APK 路径。
+
+.PARAMETER Adb
+    adb 可执行文件路径，默认自动探测。
+
+.PARAMETER Serial
+    指定设备序列号。多台在线时必填。
+
+.PARAMETER AllowDowngrade
+    允许安装 versionCode 更低的包（adb install -d）。换签名失败时不需要它。
+
+.EXAMPLE
+    pwsh -File tools\install-apk.ps1 build\app.apk
+
+.EXAMPLE
+    pwsh -File tools\install-apk.ps1 app.apk -AllowDowngrade
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true, Position = 0)]
+    [string]$Apk,
+    [string]$Adb,
+    [string]$Serial,
+    [switch]$AllowDowngrade
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+. (Join-Path $PSScriptRoot 'lib\Common.ps1')
+
+$appPkg = 'com.doubao.fpsoverlay'
+$dataDir = "/sdcard/Android/data/$appPkg/files"
+
+function Write-Step([string]$Msg) { Write-Host "[install] $Msg" -ForegroundColor Cyan }
+
+function Invoke-Adb([string[]]$AdbArgs) {
+    $out = & $script:adb -s $script:dev @AdbArgs 2>&1 | Out-String
+    return [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Text = $out.Trim() }
+}
+
+if (-not (Test-Path -LiteralPath $Apk)) { throw "APK 不存在：$Apk" }
+$apkFull = (Resolve-Path -LiteralPath $Apk).Path
+$hash = (Get-FileHash -LiteralPath $apkFull -Algorithm SHA256).Hash.ToLowerInvariant()
+$size = [math]::Round((Get-Item -LiteralPath $apkFull).Length / 1KB, 1)
+
+$adb = Resolve-AdbPath -Given $Adb
+$dev = Select-AdbDevice -Devices (Get-AdbDeviceList -AdbPath $adb) -Serial $Serial
+Write-Step "设备 $dev"
+Write-Step "包 $apkFull（$size KB，sha256 $hash）"
+
+$installArgs = @('install', '-r')
+if ($AllowDowngrade) { $installArgs += '-d' }
+$installArgs += $apkFull
+
+Write-Step '尝试原地覆盖安装（数据不动）'
+$r = Invoke-Adb $installArgs
+if ($r.Ok -and $r.Text -notmatch 'Failure') {
+    Write-Host ''
+    Write-Host '完成：覆盖安装成功，files/ 下的 pos.txt、overlay.state 原样保留。' -ForegroundColor Green
+    exit 0
+}
+
+$kind = ConvertFrom-AdbInstallFailure -Text $r.Text
+switch ($kind) {
+    'VersionDowngrade' {
+        Write-Host ''
+        Write-Host '安装被拒：这个包的 versionCode 比手机上装着的低。' -ForegroundColor Yellow
+        Write-Host '确认要降级就加 -AllowDowngrade 重跑（同样保留数据）。' -ForegroundColor Yellow
+        Write-Host $r.Text
+        exit 1
+    }
+    'SignatureMismatch' {
+        Write-Step '签名与已装包不同：需要卸载重装，先备份 files/'
+    }
+    default {
+        Write-Host ''
+        Write-Host '安装失败（未做任何改动）：' -ForegroundColor Red
+        Write-Host $r.Text
+        exit 1
+    }
+}
+
+# ---- 换签名：备份 → 卸载 → 安装 → 恢复 ----
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$backup = Join-Path ([System.IO.Path]::GetTempPath()) "fps-apk-backup-$stamp"
+New-Item -ItemType Directory -Path $backup -Force | Out-Null
+
+$ls = Invoke-Adb @('shell', "ls $dataDir 2>/dev/null")
+$hasData = ($ls.Ok -and $ls.Text -match '\S')
+if ($hasData) {
+    foreach ($name in @('pos.txt', 'overlay.state', 'fps.txt')) {
+        if ($ls.Text -match [regex]::Escape($name)) {
+            $pull = Invoke-Adb @('pull', "$dataDir/$name", (Join-Path $backup $name))
+            if (-not $pull.Ok) { throw "备份 $name 失败：$($pull.Text)" }
+            Write-Step "已备份 $name"
+        }
+    }
+} else {
+    Write-Step '手机上还没有 files/ 数据，跳过备份'
+}
+
+Write-Step '卸载已装包'
+$un = Invoke-Adb @('uninstall', $appPkg)
+if (-not $un.Ok -or $un.Text -match 'Failure') { throw "卸载失败：$($un.Text)" }
+
+Write-Step '安装新包'
+$r2 = Invoke-Adb $installArgs
+if (-not $r2.Ok -or $r2.Text -match 'Failure') { throw "安装失败：$($r2.Text)" }
+
+$restored = 0
+if ($hasData) {
+    # 只恢复 pos.txt 的"值"，而且交给 App 自己去写：adb push 过去的文件属主是 shell、
+    # 权限 666，App 之后改名写回时会被 FUSE 的属主检查拦掉（真机实测：能读不能改）。
+    # 用命令入口（与用户点按钮同一条路径）让 App 用 PosFile 原子写，属主/权限自然正确。
+    # overlay.state 与 fps.txt 是过程文件，进程一起来就被 Service 和采集脚本重写，不恢复。
+    $posVal = ''
+    $posFile = Join-Path $backup 'pos.txt'
+    if (Test-Path -LiteralPath $posFile) { $posVal = ((Get-Content -LiteralPath $posFile -TotalCount 1) + '').Trim() }
+    $valid = @('top_left', 'top_right', 'bottom_left', 'bottom_right', 'top_center', 'mid_right', 'off')
+    if ($posVal -and ($valid -contains $posVal)) {
+        $cmd = Invoke-Adb @('shell', "am start -n $appPkg/.MainActivity --es pos $posVal --ez silent true")
+        if ($cmd.Ok) {
+            Start-Sleep -Seconds 2
+            $now = Invoke-Adb @('shell', "cat $dataDir/pos.txt 2>/dev/null")
+            if ($now.Text.Trim() -eq $posVal) {
+                $restored = 1
+                Write-Step "已恢复浮层位置：$posVal"
+            } else {
+                Write-Host "   位置恢复没生效（当前读到 [$($now.Text.Trim())]），可手动再选一次" -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "   位置恢复命令失败：$($cmd.Text)" -ForegroundColor Yellow
+        }
+    } elseif ($posVal) {
+        Write-Host "   备份里的位置值不认识（[$posVal]），跳过恢复" -ForegroundColor Yellow
+    }
+}
+
+Write-Host ''
+Write-Host "完成：换签名安装，恢复数据 $restored 项（备份留在 $backup）。" -ForegroundColor Green
+Write-Host '注意：卸载会清掉悬浮窗权限，且 Android 17 上 adb 授不了（appops 被拒），需要在手机上手动重开：' -ForegroundColor Yellow
+Write-Host '      设置 → 应用 → 特殊应用权限 → 悬浮窗 → 帧率浮层 → 打开' -ForegroundColor Yellow
+# 显式 exit 0：被别的脚本用 & 调用时，不写会保留上一条外部命令的 $LASTEXITCODE
+exit 0

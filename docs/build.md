@@ -77,6 +77,32 @@ pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\fps-overlay.jks -K
 
 `-Release` 缺 `-KeystorePath`、或 keystore 路径不存在时脚本直接报错退出——发布流程不允许悄悄退回调试签名。
 
+口令不必写在命令行里（会留在 shell 历史和进程列表里）。给了 `-KeystorePath` 但没给 `-KeystorePass` 时，脚本按顺序取：
+
+1. 环境变量 `FPS_KEYSTORE_PASS`（CI 就是这条）；
+2. keystore 旁边的同名文件 `<keystore>.pass` 的首行，例如 `D:\keys\android-fps-overlay\fps-overlay.jks.pass`（放在 `D:\keys` 下，不随仓库走）。
+
+两个都没有时直接报错，不会悄悄退回调试签名。有了 sidecar 文件，本机打发布包就是一条不含口令的命令：
+
+```powershell
+pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overlay\fps-overlay.jks
+```
+
+## 装包：更新不该清数据
+
+`adb install -r` 只在**同签名**时保留数据。调试签名与发布签名不同，混装会被 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 拒掉，只能卸载重装——而卸载会清掉 `/sdcard/Android/data/com.doubao.fpsoverlay/files`（`pos.txt` 里的浮层位置就在这）。
+
+所以装包一律走 `tools\install-apk.ps1`（或 `install-apk.cmd`）：
+
+```powershell
+pwsh -File tools\install-apk.ps1 build\app.apk          # 能覆盖就覆盖，数据不动
+pwsh -File tools\install-apk.ps1 app.apk -AllowDowngrade # versionCode 更低又确实要装
+```
+
+它先试 `adb install -r`；只有输出里出现签名不一致时才走「读出 `pos.txt` 的位置 → 卸载 → 安装 → 用 `am start --es pos <位置>` 让 App 自己把位置写回去」。位置必须由 App 写：`adb push` 过去的 `pos.txt` 属主是 shell、权限 666，App 之后改名覆盖会被 FUSE 的属主检查拦掉（真机实测能读不能改）。`overlay.state` 与 `fps.txt` 是过程文件，不恢复——Service 和采集脚本起来就会重写。结束时它会提示哪些东西没法用 adb 恢复（Android 17 上 `appops` / `pm grant` 都会以缺权限被拒，悬浮窗权限必须在手机上手动重开）。备份留在 `%TEMP%\fps-apk-backup-<时间戳>`，要回滚可以直接拿。
+
+**一次性注意**：v1.2 及更早的发布包是 CI 当场生成的调试签名，与新的固定签名不匹配，从那些版本升级到固定签名的首个版本，需要卸载一次再装（`adb uninstall com.doubao.fpsoverlay`）。之后的版本都能直接覆盖安装。
+
 CI 发布（`release.yml`）从仓库 secret 里取同一把 keystore，需要配置四项：
 
 | Secret | 内容 |

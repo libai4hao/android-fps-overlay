@@ -568,6 +568,58 @@ function Find-AndroidTool {
     return $null
 }
 
+function Resolve-KeystorePass {
+    <#
+    .SYNOPSIS 取发布 keystore 的 storepass：命令行 > 环境变量 > 同目录的 sidecar 文件。
+    .DESCRIPTION
+        发布包的签名钥匙必须在每台机器上都一样，但口令不该写进命令行（会进 shell 历史和
+        进程列表），也不该进仓库。约定两种本机来源：
+          1. 环境变量（默认 FPS_KEYSTORE_PASS）；
+          2. keystore 旁边的同名文件 `<keystore>.pass`（首行，UTF-8），放在 D:\keys 下不随仓库走。
+        CI 用 secret 注入环境变量，本地用 sidecar 文件，两边都能走发布签名。
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$KeystorePath,
+        [string]$Given,
+        [string]$EnvName = 'FPS_KEYSTORE_PASS',
+        [string]$SidecarSuffix = '.pass'
+    )
+
+    if ($Given) { return $Given }
+    if ($EnvName) {
+        $fromEnv = [System.Environment]::GetEnvironmentVariable($EnvName)
+        if ($fromEnv) { return $fromEnv }
+    }
+    if ($KeystorePath) {
+        $sidecar = [System.IO.Path]::GetFullPath($KeystorePath) + $SidecarSuffix
+        if (Test-Path -LiteralPath $sidecar) {
+            $first = ([System.IO.File]::ReadAllLines($sidecar, [System.Text.Encoding]::UTF8) | Select-Object -First 1)
+            if ($first) { return $first.Trim() }
+        }
+    }
+    return ''
+}
+
+function ConvertFrom-AdbInstallFailure {
+    <#
+    .SYNOPSIS 把 adb install 的失败输出归成三类，决定是"换签名要卸载"还是"真失败"。
+    .DESCRIPTION
+        INSTALL_FAILED_UPDATE_INCOMPATIBLE：已装的包与这个 APK 签名不同，只能卸载重装——
+        这一步会清掉 files/ 下的 pos.txt 等数据，所以调用方要先备份、装完再恢复。
+        INSTALL_FAILED_VERSION_DOWNGRADE：versionCode 更低，需要显式允许降级。
+        其余原样当失败抛出，不要猜。
+    #>
+    [CmdletBinding()]
+    param([string]$Text)
+
+    if ($Text -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' -or $Text -match 'signatures do not match') {
+        return 'SignatureMismatch'
+    }
+    if ($Text -match 'INSTALL_FAILED_VERSION_DOWNGRADE') { return 'VersionDowngrade' }
+    return 'Other'
+}
+
 function Resolve-SigningConfig {
     <#
     .SYNOPSIS 决定这次构建用哪套签名：默认调试 keystore，给了发布参数就用发布签名。
@@ -600,7 +652,14 @@ function Resolve-SigningConfig {
         }
     }
 
-    if (-not $KeystorePass) { throw '给了 -KeystorePath 但缺少 -KeystorePass' }
+    if (-not $KeystorePass) {
+        # 口令优先走环境变量 / keystore 旁的 sidecar 文件：本地打发布包不必把口令写进命令行，
+        # 否则会留在 shell 历史和进程列表里（CI 也是靠 secret 注入环境变量）。
+        $KeystorePass = Resolve-KeystorePass -KeystorePath $KeystorePath -Given $KeystorePass
+    }
+    if (-not $KeystorePass) {
+        throw "给了 -KeystorePath 但取不到口令：用 -KeystorePass、环境变量 FPS_KEYSTORE_PASS，或在 keystore 旁放 <keystore>.pass（首行口令，见 docs/build.md）"
+    }
     $full = [System.IO.Path]::GetFullPath($KeystorePath)
     if (-not (Test-Path -LiteralPath $full)) { throw "keystore 不存在：$full" }
 

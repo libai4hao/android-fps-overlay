@@ -22,7 +22,9 @@
 
 .PARAMETER KeystorePass
     调试签名口令，默认 android。仅用于本机安装调试，不要用于发布。
-    给了 -KeystorePath 时，这个参数表示发布 keystore 的 storepass。
+    给了 -KeystorePath 时，这个参数表示发布 keystore 的 storepass；不填则依次取
+    环境变量 FPS_KEYSTORE_PASS、keystore 旁的 <keystore>.pass（首行），
+    这样本地打发布包不必把口令写进命令行（见 docs/build.md）。
 
 .PARAMETER Release
     发布构建：必须同时给 -KeystorePath，缺了直接报错，避免发布包退回调试签名。
@@ -76,6 +78,14 @@ $debugPass = 'android'
 if ($KeystorePass) { $debugPass = $KeystorePass }
 $sign = Resolve-SigningConfig -Release:$Release -KeystorePath $KeystorePath -KeystorePass $KeystorePass `
     -KeyPass $KeyPass -KeyAlias $KeyAlias -DebugKeystorePath $keystore -DebugPass $debugPass
+
+if ($sign.Mode -eq 'debug') {
+    # 本机调构建用调试签名没问题，但要装到"已装发布包"的手机上时会被签名检查拒掉，
+    # 只能卸载重装（pos.txt 等数据一起清）。提醒一句，并指向能保数据的装包脚本。
+    Write-Step '签名：调试签名（无法覆盖已装的发布包；要装到手机上请用 tools\install-apk.ps1，换签名时会备份并恢复 files/）'
+} else {
+    Write-Step "签名：发布 keystore $(Split-Path $sign.Keystore -Leaf)"
+}
 
 $sdk        = Get-AndroidSdkRoot -Given $AndroidSdk
 $jdkDir     = Get-JdkRoot -Given $Jdk
