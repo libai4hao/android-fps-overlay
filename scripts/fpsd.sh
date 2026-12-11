@@ -8,8 +8,8 @@
 #   2) 结果写给浮层 App（共享文件），同时每秒追加一行 CSV 便于事后复盘
 #
 # 产物：
-#   /sdcard/Android/data/<APP_PKG>/files/fps.txt   "<fps> <hz> <帧间隔P95>"，
-#                                                  游戏不在前台时 "-- 0"；P95 算不出来时第三列是 "-"
+#   /sdcard/Android/data/<APP_PKG>/files/fps.txt   "<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"，
+#                                                  游戏不在前台时 "-- 0"；各项算不出来时写 "-"
 #   /data/local/tmp/fps.txt                        同一份内容的镜像（0644，App 优先读）
 #   /data/local/tmp/fpsd.beat                      采集心跳，每拍无条件刷新，给守护脚本判活
 #   /data/local/tmp/fpsd-hist.txt                  最近 10 拍的直方图窗口（算 P95 用）
@@ -28,6 +28,12 @@ AWK_SEL=/data/local/tmp/select_layer.awk
 AWK_FPS=/data/local/tmp/fps_delta.awk
 AWK_ACT=/data/local/tmp/top_activity.awk
 AWK_PCT=/data/local/tmp/frame_pct.awk
+# 温度：按 thermal_zone 的 type 精确匹配（顺序即优先级），只在 1–120℃ 之间认。
+# 真机（PKG110 / Android 17）有 100+ 个 zone，读数里混着 0、-273000（传感器未接）和
+# 4185（vbat 的 mV）：按名字模糊匹配 + 直接除 1000 会打出 0℃ / -273℃ 这种垃圾。
+TEMP_TYPES="battery socd skin-msm-therm cpuss-0"
+# 每 5 拍读一次：温度是慢变量，1 秒一次只是白开 5 倍的 cat
+TEMP_EVERY=5
 # =====================
 
 D=/sdcard/Android/data/$APP_PKG/files
@@ -122,6 +128,48 @@ csv_path() {
 
 hist_path() {
   echo "$HISTDIR/fps-$(date +%Y%m%d).csv"
+}
+
+# 温度：白名单节点只找一次（缓存路径），之后每拍最多读一个文件。
+# 拿不到、或值不在 1–120℃ 时给 "-"：0℃ 与 -273℃（传感器未接的哨兵值）都是无效读数，
+# 写成 0 会让浮层显示"0℃"，比不显示更误导。
+TEMP_ZONE=""
+TEMP_SCANNED=0
+TEMP_VAL="-"
+read_temp() {
+  # 只在第一次扫一遍目录（100+ 个 zone × cat 一次就够）：白名单一个都没命中的 ROM
+  # 不该每 5 拍再扫一遍，那是每秒 20 个 fork 白烧。
+  if [ "$TEMP_SCANNED" = "0" ]; then
+    TEMP_SCANNED=1
+    for want in $TEMP_TYPES; do
+      for f in /sys/class/thermal/thermal_zone*/type; do
+        [ -r "$f" ] || continue
+        [ "$(cat "$f" 2>/dev/null)" = "$want" ] || continue
+        TEMP_ZONE=${f%/type}
+        break
+      done
+      if [ -n "$TEMP_ZONE" ]; then break; fi
+    done
+  fi
+  if [ -z "$TEMP_ZONE" ]; then
+    TEMP_VAL="-"
+    return 0
+  fi
+  raw=$(cat "$TEMP_ZONE/temp" 2>/dev/null)
+  case "$raw" in
+    ''|*[!0-9-]*) TEMP_VAL="-"; return 0 ;;
+  esac
+  # 单位因 ROM 而异，按量级归一：真机上同一台设备的 battery 节点给 27900（毫摄氏度），
+  # cpu-0-0-0 给 4185（百分之一度），别的 ROM 还有 279（十分之一度）。
+  #   27900 → 27.9℃   4185 → 41.85℃   279 → 27.9℃   28 → 28℃
+  # 归一后只认 1–120℃，其余（含 -273000 这种传感器未接）一律 "-"。
+  c=$(awk -v v="$raw" 'BEGIN {
+    if (v >= 10000) v = v / 1000;
+    else if (v >= 1000) v = v / 100;
+    else if (v >= 100) v = v / 10;
+    if (v >= 1 && v <= 120) printf "%d", v
+  }')
+  if [ -n "$c" ]; then TEMP_VAL=$c; else TEMP_VAL="-"; fi
 }
 
 # 行首时间戳：节拍锚在 uptime 上，标签却取自 wall clock。系统校时把时钟往回拨一下，
@@ -265,6 +313,8 @@ probe_fg() {
 
 prevt=0
 tick=0
+# 拍数计数：温度按 TEMP_EVERY 抽一次（见 read_temp）
+tickn=0
 need_clear=0
 # 本次退出游戏是否已经清理过 TimeStats（每次进出游戏只清一次）
 exit_cleared=0
@@ -339,6 +389,10 @@ while true; do
 
   # 心跳先写：这一拍活着的证据，与发布成败无关
   date +%s > "$BEAT" 2>/dev/null
+
+  # 温度是慢变量：每 TEMP_EVERY 拍读一次（首拍就读），其余拍沿用上一次的值
+  tickn=$((tickn + 1))
+  if [ $((tickn % TEMP_EVERY)) -eq 1 ]; then read_temp; fi
 
   # 前台判断：最多 10 秒一次，且只 dump 一次（每次 dumpsys activity 都要拿 AM/WM 的锁，
   # 3 秒一轮、还带一次补偿调用，在 120fps 游戏里会变成周期性卡顿）
@@ -494,10 +548,24 @@ while true; do
         fi
       fi
 
-      # 落盘放在 P95 之后：浮层要显示帧时间，读数协议是 "<fps> <hz> <帧间隔P95>"，
-      # P95 算不出来时第三列写 "-"，App 只把这一行收起来，照常显示 FPS。
-      # 不能用 1000/fps 代替：那是"平均帧时间"，卡顿会被平均值抹平。
-      printf -- "%s %s %s\n" "$fpsv" "$hzv" "$ip95" > "$TMP"
+      # 卡顿占比：这一秒新增的 jankyFrames / 这一秒新增的总帧数。两个数本拍已经算好
+      # （jcol / df），不需要动 frame_pct.awk —— 它管的是 10 秒窗口的 P95，掺 1 秒口径会串味。
+      # 取不到上一拍（换层、-clear）时 jcol 为空，这里给 "-" 而不是 0：0 是"这一秒真没卡"。
+      jpct="-"
+      if [ -n "$jcol" ] && [ -n "$df" ]; then
+        case "$df" in
+          *[!0-9]*) ;;
+          *) if [ "$df" -gt 0 ]; then
+               jpct=$(awk -v j="$jcol" -v f="$df" 'BEGIN { printf "%.1f", 100 * j / f }')
+             fi ;;
+        esac
+      fi
+
+      # 落盘放在 P95 之后：读数是 "<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"。
+      # 第 3–5 列算不出来时写 "-"，App 只把那一项收起来，照常显示 FPS；
+      # 老版本 App 只读前三列，多出来的列会被忽略。
+      # 不能用 1000/fps 代替 P95：那是"平均帧时间"，卡顿会被平均值抹平。
+      printf -- "%s %s %s %s %s\n" "$fpsv" "$hzv" "$ip95" "$jpct" "$TEMP_VAL" > "$TMP"
       publish
 
       next_stamp

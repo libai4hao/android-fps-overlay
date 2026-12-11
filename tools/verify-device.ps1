@@ -174,9 +174,10 @@ Add-Check '浮层已挂载（attached=1）' ($st -ne $null -and $st.Attached) `
     "attached=0 retry=$($st.Retry)：多半是悬浮窗权限没开，或 addView 还在重试"
 
 # 只验格式，不验新鲜度：新鲜度是 start-mobile 自检的职责，这里不重复一套口径
+# 1.6.0 起协议是五列，第 3–5 列可缺省（老脚本），正则与 Common.ps1 的 Get-SmokeCheckState 同一口径
 $reading = Invoke-Shell "head -n 1 $fpsPath 2>/dev/null"
-$readOk = ($reading -match '^(--|\d{1,3})\s+\d{1,3}(?:\s+(?:\d+(?:\.\d+)?|-))?\s*$')
-Add-Check '读数格式合法' $readOk ('首行=[' + $reading + ']（应为 <fps> <hz> [帧间隔P95] 或 -- 0）')
+$readOk = ($reading -match '^(--|\d{1,3})\s+\d{1,3}(?:\s+(?:\d+(?:\.\d+)?|-)){0,3}\s*$')
+Add-Check '读数格式合法' $readOk ('首行=[' + $reading + ']（应为 <fps> <hz> [帧间隔P95] [卡顿%] [电池℃] 或 -- 0）')
 
 if ($SkipLifecycle) {
     Write-Host ''

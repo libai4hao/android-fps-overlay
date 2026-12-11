@@ -12,8 +12,10 @@
 ## 特性
 
 - **免 root**：借助 `adb shell` 的读权限采集，全部在用户态完成
-- **极简显示**：11sp 数字 + 9sp 帧时间（`16ms`），半透明底，默认贴左上角，可切换 6 个位置
+- **免电脑启动**（1.6.0 起）：装了 Shizuku 就能在手机上直接把采集拉起来，不用连电脑；没装 / 没运行 / 没授权时一切照旧
+- **极简显示**：11sp 数字 + 9sp 明细（`16.0ms · 1.2% · 41℃`），半透明底，默认贴左上角，可切换 6 个位置
 - **一眼读懂**：数字颜色随帧率分档——≥110 绿、80–109 黄、<80 红；帧时间取 10 秒窗口的 P95，比 `1000/fps` 更能看出卡顿
+- **能看趋势**（1.6.0 起）：设置页可切「图表」，多一条最近 40 拍（约 40 秒）的折线，按段着色
 - **不干扰操作**：窗口带 `FLAG_NOT_TOUCHABLE`，绝不拦截触摸；`FLAG_NOT_FOCUSABLE` 不抢焦点
 - **可核对**：每秒写一行 CSV（出帧率 / 刷新率 / SurfaceFlinger 自报均值），能复盘整局
 - **自愈**：guard 脚本每 20 秒巡检，采集进程或浮层被杀后自动拉起；App 进程在、Service 已被回收时也能识别并恢复
@@ -27,11 +29,14 @@ dumpsys SurfaceFlinger --timestats -dump        （每秒一次）
         │
         ▼
    fpsd.sh（在 adb shell 里跑，uid 2000）
-        ├─ 写 fps.txt：external files + /data/local/tmp（0644），内容 "<fps> <hz> <帧间隔P95>"
-        │      └─► Overlay App 每 500ms 按更新时间择优读，屏幕上显示帧率 + 帧时间
+        ├─ 写 fps.txt：external files + /data/local/tmp（0644），内容 "<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"
+        │      └─► Overlay App 每 500ms 按更新时间择优读，屏幕上显示帧率 + 明细
         ├─ 写 fpsd.beat：采集心跳，给守卫判活（不经过上面的落盘）
         ├─ 写 fpsd.log：采集与守卫共用的运行日志，超过 1MB 就挪成 fpsd.log.1（只留一份）
         └─ 追加 CSV（双写）：Download/DFM-FPS/ 与 App 的 files/history/ 各一份（每秒一行）
+
+Shizuku（可选，1.6.0）：App 把 assets 里的脚本释放到 files/scripts/，
+由 shell 复制到 /data/local/tmp 并起 guard —— 与电脑端部署落到同一组路径
 
 Overlay App（每 2s）：写 files/overlay.state 服务心跳，guard 靠它区分"进程在"和"Service 在跑"
 fpsd_guard.sh（设备端，每 20s）：采集进程没了就拉起；心跳停 120s 就重启；Service 失联则广播 + am start
@@ -52,6 +57,8 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
    脚本会自动找到 adb 和设备，推送 7 个设备端文件（2 个 shell 脚本 + 5 个 awk 解析器）、起守护、拉起浮层并自检
    自检不只看"东西在不在"：读数还要格式合法、6 秒内更新过；连更新时间都取不到时按"未知"处理，同样不算通过。失败会以退出码 1 指出卡在哪一项
 5. **进游戏**：屏幕左上角出现小数字；退到桌面或读数失效（超过 6 秒没更新）浮层自动隐藏
+
+不想连电脑的话，第 4 步可以换成手机本地启动（1.6.0 起）：手机装 [Shizuku](https://shizuku.rikka.app/) 并启动服务 → 打开 App → 设置 → **免电脑启动** → 点「用 Shizuku 启动采集」。它会授权一次、把随包脚本部署到 `/data/local/tmp` 并起守护，判活仍看 `fpsd.beat`。注意无 root 时 Shizuku 每次重启都要重新启动一次，所以这是"免电脑启动"，不是"开机自启"。
 
 脚本不写死任何路径和设备，`-Serial` / `-Package` 参数可覆盖；只装了 `adb` 没配环境变量也能自动探测常见安装位置。
 
@@ -77,7 +84,7 @@ CSV 共十列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,p
 
 ## 已知限制
 
-- **重启手机后要重跑一次 `start-mobile.cmd`**：无 root 时 shell 进程不会开机自启；浮层 App 有开机广播自启（`BOOT_COMPLETED` 等系统广播，ROM 可能裁剪），但没有采集脚本就没有数据
+- **重启手机后要重新拉起采集**：无 root 时 shell 进程不会开机自启。用电脑跑一次 `start-mobile.cmd`，或用手机上的 Shizuku 点一次「用 Shizuku 启动采集」——Shizuku 自己同样没有 root 开机自启，重启后要先重新启动服务。浮层 App 有开机广播自启（`BOOT_COMPLETED` 等系统广播，ROM 可能裁剪），但没有采集脚本就没有数据
 - **敏感界面会被系统隐藏**：悬浮窗授权页、安装器等界面会强制隐藏第三方悬浮窗（防点击劫持），这是系统行为，不是 bug
 - **只统计指定包的 SurfaceView 图层**：同包有多个 SurfaceView 时按帧差选当前出帧的那个；分屏、小窗、多实例场景需要自行调整匹配规则（`scripts/fpsd.sh` 顶部）
 - **采集精度约 ±1 帧**：1 秒窗口的固有误差；需要更细粒度可自行把窗口改长或加平滑
@@ -92,10 +99,11 @@ CSV 共十列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,p
 ## 目录结构
 
 ```
-app/            Android 悬浮窗工程（无第三方依赖，纯 framework API）
+app/            Android 悬浮窗工程（除 libs/ 的 Shizuku 外无第三方依赖，纯 framework API）
   AndroidManifest.xml
   src/com/doubao/fpsoverlay/
   res/            只有图标：mipmap-* 五档 legacy PNG + mipmap-anydpi-v26 自适应图
+libs/           第三方纯字节码依赖：Shizuku 的四个 classes.jar（来源与 sha256 见 libs/README.md）
 scripts/        推到手机 /data/local/tmp 后常驻
   fpsd.sh         采集：读 timestats → 写共享文件 + CSV（含丢帧/卡顿/P95），另写采集心跳
   fpsd_guard.sh   看护：进程不在 / 心跳停了就重启，去重后回读确认
@@ -117,7 +125,7 @@ tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
 tests/          单测（不需要真机）
   shell/run.sh            awk/sh：解析、钳制、丢弃、换行
   powershell/*.Tests.ps1  Pester：设备选择、日志汇总、路径探测
-  java/src/.../Tests.java Java 纯函数：帧时间列、目录回退、pos.txt 原子写
+  java/src/.../Tests.java Java 纯函数：帧时间/卡顿/温度列、目录回退、pos.txt 与 mode.txt 原子写
   docs/check.ps1          文档与代码一致性（版本号、协议、字段、阈值）
   run-tests.ps1           本地一次跑完四组
 docs/           原理、构建、排错、数据格式、测试
@@ -167,9 +175,11 @@ pwsh -File tools\publish-lanzou.ps1 -Tag v1.4.8            # 正式上传并回�
 - 采集脚本只读系统统计，写入的文件留在手机本地
 - 仓库内不含任何设备序列号、IP、SSID、账号等标识
 
-对外只暴露两个入口：启动用的 `MainActivity`，以及给 adb 用的 `WakeReceiver`。后者在
-manifest 上挂 `android:permission="android.permission.DUMP"`——这是 signature|privileged
-权限，只有 shell/root 持有，普通应用发不进来，所以它不能被第三方应用用来唤醒浮层。
+对外只暴露三个入口：
+
+- `MainActivity`：启动与命令入口（`--es pos` / `--ez silent`）；
+- `WakeReceiver`：给 adb 用的唤醒广播。manifest 上挂 `android:permission="android.permission.DUMP"`——这是 signature|privileged 权限，只有 shell/root 持有，普通应用发不进来，所以它不能被第三方应用用来唤醒浮层；
+- `ShizukuProvider`（1.6.0 起）：Shizuku 客户端握手用的 provider，`exported=true` 但挂着 `android.permission.INTERACT_ACROSS_USERS_FULL`（signature|privileged），只有系统与 Shizuku 的 shell 进程够得着；它只做 binder 握手，不读也不写任何数据。
 
 ## 许可
 

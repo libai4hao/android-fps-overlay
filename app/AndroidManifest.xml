@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.doubao.fpsoverlay"
-    android:versionCode="19"
-    android:versionName="1.5.3">
+    android:versionCode="20"
+    android:versionName="1.6.0">
 
     <!-- target 34：Android 14 起前台服务必须声明类型，否则启动即崩
          （MissingForegroundServiceTypeException）。这个服务是常驻悬浮窗读数，
@@ -18,6 +18,17 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- Shizuku：免电脑在手机本地执行 shell（dumpsys 需要 shell 身份）。
+         权限由 Shizuku 应用声明，用户授权一次；未安装/未运行/未授权时 App 全部照旧，
+         只是设置页会提示回退到电脑端 start-mobile。 -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <!-- Android 11+ 包可见性：不加这条 getPackageInfo("moe.shizuku.privileged.api") 直接抛
+         NameNotFoundException，会把"装了 Shizuku"误判成"没装"。 -->
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
+
     <!-- 图标见 app/res/mipmap-*：8.0+ 走 mipmap-anydpi-v26 的自适应图（前景 + 背景色），
          其余密度是 legacy PNG（启动器/系统工具取整张图时用）。 -->
     <application
@@ -26,6 +37,24 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:supportsRtl="false">
+
+        <!-- Shizuku 客户端 provider：App 启动时由它把 binder 接回来并完成握手。
+             authority 写死成本包名 + .shizuku —— 官方示例用 ${applicationId} 占位符，
+             那是 Gradle 的清单替换；本项目是 aapt2 直接 link，占位符不会被替换，
+             带 $ { } 的 authority 进不了清单。
+
+             V3_SUPPORT 这条 meta-data 平时由 Gradle 从 provider 的 AAR 清单合并进来，
+             没有 Gradle 就必须手写：缺了它，provider 不会走 v3 协议，pingBinder 一直 false。 -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="com.doubao.fpsoverlay.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
 
         <!-- 入口分发：命令/静默模式处理完立刻 finish，普通打开转 HistoryActivity。
              不再 excludeFromRecents：1.5.0 起它会 finish 掉自己，任务根变成历史页，

@@ -22,11 +22,19 @@
 | `/data/local/tmp/fpsd-hist.txt` | 直方图滑动窗口：最近 10 拍各一行 `<图层id> <p2p> <d2p>`，用来算 P95；换层/退后台时清空 |
 | `/data/local/tmp/fpsd.pid` | 当前采集进程 pid，启动时自检"是否已有实例在跑" |
 | `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层 |
+| `/sdcard/Android/data/<app>/files/mode.txt` | 显示形态：`compact`（默认）/ `chart`（多一条 40 拍折线）。App 的读线程与 `pos.txt` 同一条通路读，读到就切，不需要额外命令通道 |
 | `/sdcard/Android/data/<app>/files/overlay.state` | App 的服务健康状态：`beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`，读线程每 2 秒覆盖写一次；看护脚本据此区分"进程在"和"Service 在跑" |
 
 两份读数各自从本拍内容发布，互不依赖。发布失败时不写任何文件（也就不会刷新旧文件的时间戳），失败信息只进 `fpsd.log` 的 `publish failed` 行。
 
-读数的内容是 `<fps> <hz> <帧间隔P95>`：第三列是 10 秒窗口算出的 P95（ms），窗口还没算出来时是 `-`，游戏不在前台时整行是 `-- 0`。老版本采集脚本只写前两列，App 照常显示 FPS、只是不显示帧时间。
+读数的内容是 `<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>`：
+
+- 第 3 列是 10 秒窗口算出的 P95（ms），窗口还没算出来时是 `-`；
+- 第 4 列（1.6.0 起）是**这一秒**的卡顿帧占比 = 本拍 `jankyFrames` 增量 ÷ 本拍新增帧数，`0.0` 表示这一秒确实没卡，`-` 表示取不到（换层、刚启动、没有上一拍）；
+- 第 5 列（1.6.0 起）是电池温度（℃，整数）。采集侧按 `battery` / `socd` / `skin-msm-therm` / `cpuss-0` 的白名单顺序认 thermal 节点（真机 `battery` 给 `27900`，与 `dumpsys battery` 的 `279` 一位不差），按量级把毫摄氏度 / 百分之一度 / 十分之一度归一，再只认 1–120℃，读不到就是 `-`；
+- 游戏不在前台时整行是 `-- 0`。
+
+老版本采集脚本只写前两列或三列，App 按列数退化显示；老版本 App 只读前三列，后两列被忽略。两个方向都不需要同时升级。
 
 App 不认固定优先级：两份都看，**按 `lastModified` 取最新的那份**（某份写失败时会停在原地），超过 6 秒没更新就隐藏浮层。
 

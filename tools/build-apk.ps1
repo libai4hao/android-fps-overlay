@@ -135,18 +135,35 @@ foreach ($f in @($unsigned, $aligned, $finalApk)) {
     if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force }
 }
 
+# 0. 第三方纯字节码依赖（libs/*.jar）
+#    Shizuku 的 api/provider/aidl/shared 在 Maven 上只有 AAR，这里放的是从 AAR 里取出的
+#    classes.jar（来源、版本与 sha256 见 libs/README.md）。javac 与 d8 都直接吃 jar，
+#    不需要 Gradle，也不需要 androidx（这几个 jar 不引用 androidx 的任何类）。
+$libJars = @()
+$libsDir = Join-Path $repoRoot 'libs'
+if (Test-Path -LiteralPath $libsDir) {
+    $libJars = @(Get-ChildItem -LiteralPath $libsDir -Filter *.jar | Sort-Object Name | ForEach-Object { $_.FullName })
+}
+if ($libJars.Count -gt 0) { Write-Step "第三方 jar: $($libJars.Count) 个（libs/）" }
+
 # 1. javac
 Write-Step 'javac 编译 Java 源码'
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $appDir 'src') -Recurse -Filter *.java |
              ForEach-Object { $_.FullName })
 if ($sources.Count -eq 0) { throw 'app/src 下没有 .java 文件' }
-& $javac -nowarn -Xlint:none -encoding UTF-8 -source 8 -target 8 -bootclasspath $androidJar -d $classesDir @sources
+$javacArgs = @('-nowarn', '-Xlint:none', '-encoding', 'UTF-8', '-source', '8', '-target', '8',
+               '-bootclasspath', $androidJar, '-d', $classesDir)
+if ($libJars.Count -gt 0) {
+    $javacArgs += @('-cp', ($libJars -join [System.IO.Path]::PathSeparator))
+}
+& $javac @javacArgs @sources
 if ($LASTEXITCODE -ne 0) { throw "javac 失败（退出码 $LASTEXITCODE）" }
 
-# 2. d8 生成 dex（d8 不接受目录，逐个列出 .class）
+# 2. d8 生成 dex（d8 不接受目录，逐个列出 .class；libs 的 jar 一并作为程序输入，
+#    否则用到的 Shizuku 类不会进 dex，装机后 NoClassDefFoundError）
 Write-Step 'd8 生成 classes.dex'
 $classFiles = @(Get-ChildItem -LiteralPath $classesDir -Recurse -Filter *.class | ForEach-Object { $_.FullName })
-& $d8 --release --min-api 26 --lib $androidJar --output $dexDir @classFiles
+& $d8 --release --min-api 26 --lib $androidJar --output $dexDir @classFiles @libJars
 if ($LASTEXITCODE -ne 0) { throw "d8 失败（退出码 $LASTEXITCODE）" }
 $dex = Join-Path $dexDir 'classes.dex'
 if (-not (Test-Path -LiteralPath $dex)) { throw 'd8 没有产出 classes.dex' }
@@ -158,6 +175,26 @@ $resDir  = Join-Path $appDir 'res'
 $resZip  = Join-Path $OutDir 'res.zip'
 if (Test-Path -LiteralPath $resZip) { Remove-Item -LiteralPath $resZip -Force }
 $linkArgs = @('link', '-o', $unsigned, '--manifest', $manifest, '-I', $androidJar)
+
+# assets/：设备端脚本随包发出，供 App 用 Shizuku 免电脑部署（见 app/src/.../ShizukuBridge.java）。
+# 源文件仍然是 scripts/ 一份，构建时复制到 build/assets/ —— 不在仓库里留第二份副本，
+# 否则两边漂开时"手机跑的是哪一版脚本"就说不清了。没有 scripts/ 时退化为不带 assets。
+#
+# 刻意**平铺在 assets 根下**，不建 scripts/ 子目录：Windows 版 aapt2 用反斜杠拼子目录路径，
+# 打出来的条目名是 `assets/scripts\fpsd.sh`，AssetManager 按 "scripts/fpsd.sh" 打不开
+# （Linux/CI 上又是正斜杠，两边包内容不一致）。平铺之后没有分隔符可拼，两个平台产物同名。
+$assetsDir = Join-Path $OutDir 'assets'
+if (Test-Path -LiteralPath $assetsDir) { Remove-Item -LiteralPath $assetsDir -Recurse -Force }
+$scriptsDir = Join-Path $repoRoot 'scripts'
+if (Test-Path -LiteralPath $scriptsDir) {
+    $assetFiles = @(Get-ChildItem -LiteralPath $scriptsDir -File | Where-Object { $_.Extension -in @('.sh', '.awk') })
+    if ($assetFiles.Count -gt 0) {
+        New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+        $assetFiles | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $assetsDir $_.Name) -Force }
+        Write-Step "打包 scripts/ 到 assets（$($assetFiles.Count) 个文件）"
+        $linkArgs += @('-A', $assetsDir)
+    }
+}
 if (Test-Path -LiteralPath $resDir) {
     Write-Step 'aapt2 编译资源（res/）'
     & $aapt2 compile --dir $resDir -o $resZip

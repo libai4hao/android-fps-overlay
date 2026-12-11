@@ -70,17 +70,27 @@ Check 'Manifest versionName 与 CHANGELOG 顶部一致' ($mVer -ne '' -and $mVer
 $mCode = if ($manifest -match 'android:versionCode="(\d+)"') { [int]$Matches[1] } else { 0 }
 Check 'versionCode 是正整数' ($mCode -gt 0) "versionCode=$mCode"
 
-# ---------- 3 读数协议三列 ----------
+# ---------- 3 读数协议：前三列必需，后两列是 1.6.0 起的可选列 ----------
 $bothBad = @()
 foreach ($doc in @(@('README.md', $readme), @('docs/architecture.md', $arch), @('docs/data-format.md', $dataFmt))) {
     foreach ($m in [regex]::Matches($doc[1], '<fps> <hz>(?! <)')) {
         $bothBad += "$($doc[0]) 出现两列写法"
     }
 }
-Check '文档里的读数协议都是三列' ($bothBad.Count -eq 0) ($bothBad -join '；')
+Check '文档里的读数协议都是三列以上' ($bothBad.Count -eq 0) ($bothBad -join '；')
 
 $hasProto = ($readme -match '<fps> <hz> <帧间隔P95>') -and ($dataFmt -match '<fps> <hz> <帧间隔P95>')
 Check 'README 与 data-format 都写明第三列' $hasProto ''
+
+# 脚本实际 printf 几列，必须与文档声明一致：一边加列、另一边没改，浮层就会把温度读成卡顿。
+# 只认两种形态（3 列 / 5 列），别的写法直接算 0，逼着改这里。
+$fpsd = Read-Text 'scripts/fpsd.sh'
+$colCount = if ($fpsd -match 'printf -- "%s %s %s %s %s\\n"') { 5 }
+            elseif ($fpsd -match 'printf -- "%s %s %s\\n"') { 3 }
+            else { 0 }
+$docOptional = ($dataFmt -match '<卡顿%>') -and ($dataFmt -match '<电池℃>')
+Check '读数协议列数与文档一致（5 列：卡顿% + 电池℃）' `
+    ($colCount -eq 5 -and $docOptional) "printf 列数=[$colCount] 文档可选列=[$docOptional]"
 
 # ---------- 4 overlay.state 字段 ----------
 $stateFields = @('beat=', 'attached=', 'retry=', 'stopping=', 'pos=')
@@ -180,6 +190,18 @@ $summaryCols = if ($summaryHeader) { ($summaryHeader -split ',').Count } else { 
 Check '汇总表头 12 列且以 max_interval_p95 结尾' `
     ($summaryCols -eq 12 -and $summaryHeader -match ',max_interval_p95$' -and $dataFmt.Contains('max_interval_p95')) `
     "SUMMARY_HEADER=[$summaryHeader] 列数=$summaryCols 文档提到=$($dataFmt.Contains('max_interval_p95'))"
+
+# ---------- 12 Shizuku：清单三件套 + libs 依赖 ----------
+# 没有 Gradle 的清单合并，provider / V3_SUPPORT / 权限 / queries 全靠手写：
+# 少任何一条，编译照样过、装机后 pingBinder 永远 false，且现象只是"Shizuku 未运行"。
+$shzManifest = ($manifest -match 'rikka\.shizuku\.ShizukuProvider') -and
+               ($manifest -match 'moe\.shizuku\.client\.V3_SUPPORT') -and
+               ($manifest -match 'moe\.shizuku\.manager\.permission\.API_V23') -and
+               ($manifest -match 'moe\.shizuku\.privileged\.api')
+$shzLibs = (Test-Path -LiteralPath (Join-Path $repoRoot 'libs/shizuku-api-13.1.5.jar')) -and
+           (Test-Path -LiteralPath (Join-Path $repoRoot 'libs/shizuku-provider-13.1.5.jar'))
+Check 'Shizuku 清单四件套与 libs/ 依赖都在' ($shzManifest -and $shzLibs) `
+    "清单齐=$shzManifest libs在=$shzLibs"
 
 Write-Host ''
 if ($failed -gt 0) {

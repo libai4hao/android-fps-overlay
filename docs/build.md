@@ -1,6 +1,6 @@
 ﻿# 构建 APK
 
-项目不用 Gradle，也不用 Android Studio 工程——只有 3 个 Java 文件、一个清单，直接用 SDK 里的命令行工具链打包装包，产物约 16 KB。
+项目不用 Gradle，也不用 Android Studio 工程——一组 Java 文件 + 一个清单 + 一份脚本，直接用 SDK 里的命令行工具链打包装包。
 
 ## 前置
 
@@ -52,6 +52,7 @@ pwsh -File tools\build-apk.ps1
 - **同一个 tag 重跑发布，资产逐字节相同**：v1.4.3 的 `3623ef04…`（tag 触发）与 `workflow_dispatch` 补跑一致，size 都是 28876。
 - **跨平台不一致**：Windows 本地出 19436 字节的 `classes.dex`，ubuntu CI 出 19448 字节（`AndroidManifest.xml` 与 `resources.arsc` 的 size/crc/时间戳完全相同）。差的 12 字节在 dex 里，来源是两边的 `javac` / `d8` 版本不同（本地 JDK 17.0.21.1，CI 用 `actions/setup-java` 装的 17）。要让两边一致得把 JDK 补丁版本与 build-tools 也钉死。
 - 发布包用发布 keystore，与本地调试包永远不同 sha，比对只能拿同一个 tag 跑两次 CI 来对。
+- **assets 不破坏可复现**：`assets/` 里的 7 个脚本由 `aapt2 link -A` 写进包，压缩用的是 aapt2 自己的实现（不是 `.NET` 的 deflate），同一份输入在 Windows 与 Linux 上字节相同；`libs/` 的 jar 只影响 dex，而 dex 本来就有"两侧 JDK 补丁版本不同 → 十几字节差异"的已知边界。
 
 安装：
 
@@ -151,17 +152,26 @@ CI 的 `apk` job 就跑在 ubuntu 上，等于每次提交都在验证这条链�
 ## 构建步骤在做什么
 
 ```
-javac -source 8 -target 8 -bootclasspath android.jar -d build\classes app\src\**\*.java
-d8 --release --min-api 26 --lib android.jar --output build\dex build\classes
+javac -source 8 -target 8 -bootclasspath android.jar -cp libs\*.jar -d build\classes app\src\**\*.java
+d8 --release --min-api 26 --lib android.jar --output build\dex build\classes libs\*.jar
 aapt2 compile --dir app\res -o build\res.zip          ← 只有图标资源；没有 res/ 时这一步跳过
-aapt2 link -o build\unsigned.apk --manifest app\AndroidManifest.xml -I android.jar build\res.zip
-   ↑ 到此 APK 里是 AndroidManifest.xml + resources.arsc + res/ 里的图标（仍然没有 assets/）
+把 scripts\*.sh、scripts\*.awk 复制到 build\assets\   ← 1.6.0 起：随包脚本，供 Shizuku 免电脑部署
+aapt2 link -o build\unsigned.apk --manifest app\AndroidManifest.xml -I android.jar -A build\assets build\res.zip
+   ↑ 到此 APK 里是 AndroidManifest.xml + resources.arsc + res/ 里的图标 + assets/ 下 7 个脚本
 把 build\dex\classes.dex 以 Store/Optimal 方式写进 unsigned.apk
 zipalign -f -p 4 unsigned.apk aligned.apk
 apksigner sign --ks build\debug.jks --out app.apk aligned.apk
 ```
 
-图标是纯位图 + 两个 `adaptive-icon` XML，没有 Java 侧引用的资源 id，所以 `aapt2 link` 不需要 `--java` 生成 `R` 类。资源清单与前景/背景的取舍见 [architecture.md](architecture.md#11-图标与资源)。
+### 第三方依赖与 assets
+
+`libs/` 里是 Shizuku 的四个 `classes.jar`（从 Maven 的 AAR 里取出，来源、版本与 sha256 见 [libs/README.md](../libs/README.md)）。`javac` 用 `-cp` 引用，`d8` 把它们当**程序输入**一并 dex 化——只放进 classpath 而不传给 d8，装机会 `NoClassDefFoundError`。
+
+取 jar 而不是 AAR 是因为 `javac`/`d8` 都不读 AAR；不引 androidx 是因为这四个 jar 里没有任何 `androidx` 引用（`javap -c` 核过）。代价是 dex 变大：1.5.3 的 209KB → 1.6.0 的 298KB。
+
+assets 从 `scripts/` 复制，仓库里只有一份真值。**刻意平铺在 assets 根下**：Windows 版 aapt2 用反斜杠拼子目录，会打出 `assets/scripts\fpsd.sh` 这种条目名（`AssetManager` 打不开），而 Linux/CI 上是正斜杠，两边包内容还不一致。平铺之后没有分隔符可拼。
+
+图标是纯位图 + 两个 `adaptive-icon` XML，没有 Java 侧引用的资源 id，所以 `aapt2 link` 不需要 `--java` 生成 `R` 类。资源清单与前景/背景的取舍见 [architecture.md](architecture.md#11-图标资源与第三方依赖)。
 
 `aapt2` 不会自动把 dex 打进包里，所以中间要用 `ZipArchive` 手动注入一次——这是整个流程里唯一"不标准"的地方，也是最容易踩坑的地方（见下）。
 

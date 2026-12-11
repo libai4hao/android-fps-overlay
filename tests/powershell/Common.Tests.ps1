@@ -350,6 +350,11 @@ Describe 'Get-SmokeCheckState' {
         (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120 abc' -AgeSec 1).ReadOk | Should -BeFalse
         # 老采集脚本只写两列，必须继续算合法
         (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120' -AgeSec 1).ReadOk | Should -BeTrue
+        # 1.6.0 起采集侧写五列（卡顿% + 电池℃）：装上新脚本后自检不能因此报"格式非法"
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120 16.5 1.2 27' -AgeSec 1).ReadOk | Should -BeTrue
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120 - - -' -AgeSec 1).ReadOk | Should -BeTrue
+        # 多出第六列、或列里塞了非数字，仍要判非法（否则半截写入/串行文件会被当成有效读数）
+        (Get-SmokeCheckState -ProcLine '1' -WinLine '1' -Reading '119 120 16.5 1.2 27 junk' -AgeSec 1).ReadOk | Should -BeFalse
     }
 
     It '读数是 --（不在游戏）时不拿 6 秒新鲜度卡它（采集侧只写一拍）' {

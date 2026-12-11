@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -24,6 +25,8 @@ import java.io.InputStreamReader;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+
+import rikka.shizuku.Shizuku;
 
 /**
  * 设置页：位置、关闭浮层、状态自检（权限 / 采集 / 历史）、关于。
@@ -51,8 +54,32 @@ public class SettingsActivity extends Activity {
     };
 
     private LinearLayout grid;
+    private LinearLayout modeRow;
     private LinearLayout statusBox;
     private String curPos = "";
+    private String curMode = "";
+
+    /** Shizuku 授权结果回来时刷新自检区（授权框是另一个应用画的，只能等回调） */
+    private final Shizuku.OnRequestPermissionResultListener permListener =
+            new Shizuku.OnRequestPermissionResultListener() {
+                @Override
+                public void onRequestPermissionResult(int requestCode, int grantResult) {
+                    if (requestCode != ShizukuBridge.REQ_CODE) return;
+                    Toast.makeText(SettingsActivity.this,
+                            grantResult == PackageManager.PERMISSION_GRANTED ? "Shizuku 已授权" : "Shizuku 授权被拒",
+                            Toast.LENGTH_SHORT).show();
+                    refresh();
+                }
+            };
+
+    /** 用户可能在设置页停留时去启动 Shizuku，服务一起来这条回调就会触发 */
+    private final Shizuku.OnBinderReceivedListener binderListener =
+            new Shizuku.OnBinderReceivedListener() {
+                @Override
+                public void onBinderReceived() {
+                    refresh();
+                }
+            };
 
     private int dp(float v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
@@ -66,6 +93,23 @@ public class SettingsActivity extends Activity {
         getWindow().setStatusBarColor(C_BG);
         getWindow().setNavigationBarColor(C_BG);
         setContentView(build());
+        // 这些回调必须在有界面的 Activity 里注册；Shizuku 没装时类仍在 dex 里，
+        // 但 pingBinder 之类的调用会走进去，统一包一层 try 免得设置页打不开。
+        try {
+            Shizuku.addRequestPermissionResultListener(permListener);
+            Shizuku.addBinderReceivedListenerSticky(binderListener);
+        } catch (Throwable t) {
+            Log.w("FpsOverlay", "注册 Shizuku 回调失败: " + t);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        try {
+            Shizuku.removeRequestPermissionResultListener(permListener);
+            Shizuku.removeBinderReceivedListener(binderListener);
+        } catch (Throwable ignored) { }
+        super.onDestroy();
     }
 
     @Override
@@ -107,6 +151,14 @@ public class SettingsActivity extends Activity {
         grid.setOrientation(LinearLayout.VERTICAL);
         body.addView(grid);
 
+        // ---- 显示形态：紧凑（两行数字）/ 图表（多一条 40 拍折线）
+        // 不挂在浮层上的手势里：窗口带 FLAG_NOT_TOUCHABLE，改成可点就会吃掉游戏触摸，
+        // 而"不拦截触摸"是这套浮层的硬约束（见 docs/architecture.md §6）。
+        body.addView(section("浮层显示"));
+        modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        body.addView(modeRow);
+
         // ---- 关闭
         TextView off = btn("关闭浮层", C_DANGER, 0x2AFF7B72, new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -127,6 +179,20 @@ public class SettingsActivity extends Activity {
         olp.topMargin = dp(10);
         olp.bottomMargin = dp(2);
         body.addView(off, olp);
+
+        // ---- 免电脑启动：脚本随 APK 带，Shizuku 负责把它放到 /data/local/tmp 并起守护
+        body.addView(section("免电脑启动（Shizuku）"));
+        LinearLayout shz = card();
+        TextView sdesc = tv("手机装了 Shizuku 并授权后，可以直接在手机上起采集，不用再连电脑。"
+                + "没装 / 没运行 / 没授权时一切照旧，仍然用电脑端 start-mobile。", 12, C_DIM, false);
+        sdesc.setPadding(0, 0, 0, dp(8));
+        shz.addView(sdesc);
+        shz.addView(btn("用 Shizuku 启动采集", C_TEXT, 0x227BD88F, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startCollect();
+            }
+        }));
+        body.addView(shz);
 
         // ---- 状态自检
         body.addView(section("状态自检"));
@@ -191,6 +257,26 @@ public class SettingsActivity extends Activity {
             row.addView(t, p);
         }
 
+        // 显示形态：与位置同一套"点一下即生效"的做法，只是写到 mode.txt
+        curMode = readMode();
+        modeRow.removeAllViews();
+        String[][] modes = new String[][]{{"紧凑", "compact"}, {"图表", "chart"}};
+        for (int i = 0; i < modes.length; i++) {
+            final String label = modes[i][0], mode = modes[i][1];
+            boolean on = mode.equals(curMode);
+            TextView t = btn(label + (on ? " ✓" : ""), C_TEXT, on ? 0x337BD88F : 0x22FFFFFF,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            writeMode(mode);
+                            refresh();
+                        }
+                    });
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+            p.rightMargin = dp(6);
+            modeRow.addView(t, p);
+        }
+
         statusBox.removeAllViews();
         boolean overlay = Settings.canDrawOverlays(this);
         boolean notify = Build.VERSION.SDK_INT < 33 || checkSelfPermission(
@@ -239,6 +325,30 @@ public class SettingsActivity extends Activity {
                                 Toast.LENGTH_LONG).show();
                     }
                 });
+        // Shizuku 有四种状态，点一下做的事各不相同：没装/没运行/没授权/就绪。
+        // 不把"启动"合并进这一行，是因为就绪之前点它什么也做不了，容易让人以为坏了。
+        final ShizukuBridge.State shzState = ShizukuBridge.state(this);
+        addStatus("Shizuku", ShizukuBridge.stateText(shzState),
+                shzState == ShizukuBridge.State.READY ? C_ACCENT
+                        : (shzState == ShizukuBridge.State.NO_APP ? C_DIM : C_WARN),
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        switch (shzState) {
+                            case NO_APP:
+                                Toast.makeText(SettingsActivity.this,
+                                        "没装 Shizuku：继续用电脑端 start-mobile 即可", Toast.LENGTH_LONG).show();
+                                break;
+                            case NOT_RUNNING:
+                                openShizuku();
+                                break;
+                            case NO_PERMISSION:
+                                ShizukuBridge.requestPermission();
+                                break;
+                            default:
+                                startCollect();
+                        }
+                    }
+                });
 
         int files = 0;
         long bytes = 0;
@@ -260,6 +370,72 @@ public class SettingsActivity extends Activity {
         addStatus("最新数据", newest > 0
                 ? new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(newest))
                 : "还没有数据", newest > 0 ? C_TEXT : C_WARN, null);
+    }
+
+    /** mode.txt：compact（默认，读不到时也按它）/ chart */
+    private String readMode() {
+        File f = new File(OverlayService.dataDir(this), "mode.txt");
+        BufferedReader r = null;
+        try {
+            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+            String line = r.readLine();
+            String v = line == null ? "" : line.trim();
+            return v.length() == 0 ? "compact" : v;
+        } catch (Throwable t) {
+            return "compact";
+        } finally {
+            if (r != null) {
+                try { r.close(); } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    /**
+     * 写 mode.txt 就算生效：浮层的读线程与 pos.txt 走同一条通路，500ms 内自己会看到，
+     * 不需要额外命令通道，也不会因为服务没在跑而报错（文件留着，下次起来照样是图表）。
+     */
+    private void writeMode(String mode) {
+        if (PosFile.save(OverlayService.dataDir(this), "mode.txt", mode) != PosFile.Result.OK) {
+            Toast.makeText(this, "显示形态没保存成功（重启后可能失效）", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** 打开 Shizuku 应用，让用户点它自己的「启动」 */
+    private void openShizuku() {
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage(ShizukuBridge.SHIZUKU_PKG);
+            if (i != null) {
+                startActivity(i);
+                return;
+            }
+        } catch (Throwable ignored) { }
+        Toast.makeText(this, "请手动打开 Shizuku，点「启动」再回来", Toast.LENGTH_LONG).show();
+    }
+
+    /** 用 Shizuku 起采集：释放脚本、复制到 /data/local/tmp、起守护，全在后台线程 */
+    private void startCollect() {
+        final ShizukuBridge.State st = ShizukuBridge.state(this);
+        if (st != ShizukuBridge.State.READY) {
+            Toast.makeText(this, "Shizuku " + ShizukuBridge.stateText(st) + "，先装好 / 启动 / 授权",
+                    Toast.LENGTH_LONG).show();
+            if (st == ShizukuBridge.State.NO_PERMISSION) ShizukuBridge.requestPermission();
+            else if (st == ShizukuBridge.State.NOT_RUNNING) openShizuku();
+            return;
+        }
+        Toast.makeText(this, "正在通过 Shizuku 启动采集…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String msg = ShizukuBridge.start(SettingsActivity.this);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_LONG).show();
+                        // 采集起来之后顺带把浮层也拉起来：不然"启动了但屏幕上什么都没有"
+                        startForegroundService(new Intent(SettingsActivity.this, OverlayService.class));
+                        refreshLater();
+                    }
+                });
+            }
+        }, "shizuku-start").start();
     }
 
     private void refreshLater() {

@@ -37,4 +37,39 @@ final class Reading {
             return null;
         }
     }
+
+    /**
+     * 第 4 列：这一秒的卡顿帧占比（%），由 fpsd.sh 用 jankyFrames 增量 / 总帧增量算出。
+     * "-"、缺列、越界都返回 null（浮层不显示这一项）；0.0 是有效值——那是"这一秒确实没卡"，
+     * 和"取不到数据"必须分开，否则浮层会把"不知道"显示成"很流畅"。
+     */
+    static String jankPercent(String[] p) {
+        if (p.length < 4) return null;
+        String s = p[3];
+        if (s == null || s.length() == 0 || "-".equals(s)) return null;
+        try {
+            float v = Float.parseFloat(s);
+            if (v < 0 || v > 100) return null;
+            return String.format(Locale.US, "%.1f", v);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 第 5 列：电池温度（℃）。采集侧已经滤过一遍（1–120℃），这里再判一次，
+     * 因为老脚本没有这一列、手工改过的文件也可能塞进 0 / -273。
+     */
+    static String tempC(String[] p) {
+        if (p.length < 5) return null;
+        String s = p[4];
+        if (s == null || s.length() == 0 || "-".equals(s)) return null;
+        try {
+            int v = Integer.parseInt(s.trim());
+            if (v < 1 || v > 120) return null;
+            return String.valueOf(v);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
 }

@@ -26,13 +26,21 @@ final class PosFile {
     private PosFile() { }
 
     static Result save(File d, String pos) {
-        File dst = new File(d, NAME);
-        File tmp = new File(d, NAME + ".tmp");
+        return save(d, NAME, pos);
+    }
+
+    /**
+     * 同一套原子写，给第二个状态文件用（目前是 mode.txt：紧凑 / 图表）。
+     * 两份文件共用"临时文件 + fsync + 改名 + 覆盖失败重试"，失败路径的语义也一致。
+     */
+    static Result save(File d, String name, String value) {
+        File dst = new File(d, name);
+        File tmp = new File(d, name + ".tmp");
         FileOutputStream fo = null;
         try {
             if (!d.exists() && !d.mkdirs()) return Result.DIR_UNUSABLE;
             fo = new FileOutputStream(tmp);
-            fo.write(pos.getBytes("UTF-8"));
+            fo.write(value.getBytes("UTF-8"));
             fo.flush();
             fo.getFD().sync();
             fo.close();

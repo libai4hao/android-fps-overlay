@@ -25,6 +25,8 @@ public final class Tests {
         root = Files.createTempDirectory("fpsoverlay-java-").toFile();
         try {
             frameTime();
+            jankPercent();
+            tempCelsius();
             dirOr();
             posFile();
             historyParse();
@@ -54,6 +56,39 @@ public final class Tests {
         eq("frameTime/extra_columns_ignored", "18.3", Reading.frameTime(new String[]{"60", "60", "18.34", "junk"}));
     }
 
+    /** 读数第四列（卡顿占比）：0.0 是有效值（这一秒没卡），四列以前的老行必须给 null */
+    private static void jankPercent() {
+        eq("jank/one_decimal", "1.2", Reading.jankPercent(new String[]{"111", "120", "8.0", "1.24"}));
+        eq("jank/zero_is_valid", "0.0", Reading.jankPercent(new String[]{"111", "120", "8.0", "0"}));
+        eq("jank/float_zero", "0.0", Reading.jankPercent(new String[]{"111", "120", "8.0", "0.0"}));
+        eq("jank/upper_bound_kept", "100.0", Reading.jankPercent(new String[]{"111", "120", "8.0", "100"}));
+        eq("jank/over_100_rejected", null, Reading.jankPercent(new String[]{"111", "120", "8.0", "100.4"}));
+        eq("jank/negative", null, Reading.jankPercent(new String[]{"111", "120", "8.0", "-0.1"}));
+        eq("jank/dash", null, Reading.jankPercent(new String[]{"111", "120", "8.0", "-"}));
+        eq("jank/empty", null, Reading.jankPercent(new String[]{"111", "120", "8.0", ""}));
+        eq("jank/three_columns", null, Reading.jankPercent(new String[]{"111", "120", "8.0"}));
+        eq("jank/two_columns", null, Reading.jankPercent(new String[]{"--", "0"}));
+        eq("jank/not_a_number", null, Reading.jankPercent(new String[]{"111", "120", "8.0", "x"}));
+        eq("jank/extra_columns_ignored", "2.5",
+                Reading.jankPercent(new String[]{"60", "60", "16.0", "2.46", "41"}));
+    }
+
+    /** 读数第五列（电池温度）：0 与 -273 是无效读数，缺列 / 非整数都给 null */
+    private static void tempCelsius() {
+        eq("temp/normal", "41", Reading.tempC(new String[]{"111", "120", "8.0", "1.0", "41"}));
+        eq("temp/lower_bound_kept", "1", Reading.tempC(new String[]{"111", "120", "8.0", "1.0", "1"}));
+        eq("temp/upper_bound_kept", "120", Reading.tempC(new String[]{"111", "120", "8.0", "-", "120"}));
+        eq("temp/zero_rejected", null, Reading.tempC(new String[]{"111", "120", "8.0", "-", "0"}));
+        eq("temp/over_120_rejected", null, Reading.tempC(new String[]{"111", "120", "8.0", "-", "121"}));
+        eq("temp/sentinel_rejected", null, Reading.tempC(new String[]{"111", "120", "8.0", "-", "-273"}));
+        eq("temp/dash", null, Reading.tempC(new String[]{"111", "120", "8.0", "-", "-"}));
+        eq("temp/four_columns", null, Reading.tempC(new String[]{"111", "120", "8.0", "1.0"}));
+        eq("temp/not_integer", null, Reading.tempC(new String[]{"111", "120", "8.0", "-", "41.5"}));
+        eq("temp/trim", "42", Reading.tempC(new String[]{"111", "120", "8.0", "-", " 42 "}));
+        eq("temp/extra_columns_ignored", "43",
+                Reading.tempC(new String[]{"111", "120", "8.0", "-", "43", "junk"}));
+    }
+
     /** 目录回退：external files 拿不到（null）时必须落到同一个绝对路径，不能各写各的 */
     private static void dirOr() {
         File ext = new File(root, "ext");
@@ -71,6 +106,12 @@ public final class Tests {
 
         eq("posFile/overwrite", PosFile.Result.OK, PosFile.save(d1, "off"));
         eq("posFile/overwrite_content", "off", read(new File(d1, "pos.txt")));
+
+        // 第二个状态文件（mode.txt）复用同一套原子写：成功、内容正确、不留 tmp、不碰 pos.txt
+        eq("posFile/named_ok", PosFile.Result.OK, PosFile.save(d1, "mode.txt", "chart"));
+        eq("posFile/named_content", "chart", read(new File(d1, "mode.txt")));
+        ok("posFile/named_no_tmp", !new File(d1, "mode.txt.tmp").exists());
+        eq("posFile/named_keeps_pos", "off", read(new File(d1, "pos.txt")));
 
         // 父路径被一个普通文件占住 → 目录建不出来
         File blocker = new File(root, "blocker");

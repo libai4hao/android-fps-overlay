@@ -88,7 +88,9 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 
 两者之间不能互相复制：早期实现是"先替换 external，再把它 `cat` 到备用文件"，external 替换失败时复制过去的是上一轮的内容，还顺带刷新了 mtime——App 按新鲜度挑文件，于是把旧读数当成这一秒的读数一直显示。
 
-协议是一行 `"<fps> <hz> <帧间隔P95>"`（P95 还没算出来时第三列是 `-`，老版本采集脚本只有前两列），游戏不在前台时写 `"-- 0"`。退出游戏之后那一支每 2 秒还会跑，但 `-- 0` **只在这次退出时写一次**（`idle_published` 标记，回到游戏时复位）：内容不变，重复 `cp/chmod/mv` 只是白刷 mtime，而 App 读到 `--` 就隐藏，慢半拍看不出差别。
+协议是一行 `"<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"`（1.6.0 起五列；P95 还没算出来时第三列是 `-`，卡顿占比与温度取不到时也是 `-`，老版本采集脚本只有前三列），游戏不在前台时写 `"-- 0"`。退出游戏之后那一支每 2 秒还会跑，但 `-- 0` **只在这次退出时写一次**（`idle_published` 标记，回到游戏时复位）：内容不变，重复 `cp/chmod/mv` 只是白刷 mtime，而 App 读到 `--` 就隐藏，慢半拍看不出差别。
+
+第 4 列用本拍已有的 `jankyFrames` 增量 ÷ 新增帧数，是"这一秒"的口径；第 3 列是 10 秒窗口的分布，两者刻意不混。第 5 列按 `battery` → `socd` → `skin-msm-therm` → `cpuss-0` 的白名单顺序认 thermal 节点：真机上有 100 多个 `thermal_zone`，读数里混着 `0`、`-273000`（传感器未接）和不同单位（`battery` 给 `27900`，`cpu-0-0-0` 给 `4185`），照名字模糊匹配 + 一律除 1000 会打出 0℃ / 4℃ 这种垃圾。所以先按量级归一（毫摄氏度 / 百分之一度 / 十分之一度），再只认 1–120℃，读不到写 `-`。温度是慢变量，5 拍读一次。
 
 App 每 500ms 读一次，**按更新时间挑新鲜的那份**：
 
@@ -132,7 +134,11 @@ alpha = 0.8f;
 
 位置有两条来源：菜单里点选时走**显式命令**（`onStartCommand` 的 `pos` extra），读线程每 500ms 读 `pos.txt` 只是兜底。两者会撞车：命令生效之后，主线程可能才消费到"命令之前读出来的"那份样本，里面的 `pos` 是旧值，`usePos` 会照它 `updateViewLayout` 把刚设好的位置切回去（真机上就是"点了右下角，一秒后自己跳回左上角"）。所以命令到达时记下 `cmdAt`，主线程丢掉比它更早产出的样本——只丢那一份，下一份读到的就是新值。
 
-显示形态刻意做小：11sp 数字 + 下面一行 9sp 的帧时间（`16ms` 这种，取自 `interval_p95`），4dp 圆角、半透明底。刷新率只在日志里记录，不上屏，避免占地方。帧时间那一行只在窗口算得出 P95 时出现——用 `1000/fps` 冒充会把平均值当分布，卡顿被抹平。
+显示形态刻意做小：11sp 数字 + 下面一行 9sp 的明细，4dp 圆角、半透明底。刷新率只在日志里记录，不上屏，避免占地方。
+
+第二行是"能算出哪项显示哪项"：帧间隔 P95（`16.0ms`，取自 `interval_p95`）、这一秒的卡顿占比（`1.2%`）、电池温度（`41℃`），用 ` · ` 连接，三项都没有就整行收起。P95 只在 10 秒窗口算得出时出现——用 `1000/fps` 冒充会把平均值当分布，卡顿被抹平；卡顿占比同理，`-` 表示取不到，`0.0` 才是"这一秒确实没卡"。
+
+1.6.0 起多了一个**图表模式**：第二行下面挂一条 140×36dp 的折线（`FrameSparklineView`，纯 Canvas，最近 40 拍），按段着色（≥90% 目标刷新率绿、≥70% 琥珀、其余红），顶部虚线是目标刷新率。开关不挂在浮层手势上——窗口带 `FLAG_NOT_TOUCHABLE`，改成可点就会吃掉悬浮窗区域的游戏触摸，而"不拦截触摸"是硬约束。所以显示形态走 `files/mode.txt`（`compact` / `chart`），由设置页写，读线程和 `pos.txt` 用同一条通路取，不新增命令通道。
 
 ## 7. 自愈
 
@@ -180,6 +186,34 @@ alpha = 0.8f;
 **进程在 ≠ 进程在跑**。2026-12-10 真机上：游戏切到桌面再切回来，浮层一直是隐藏的。`pidof` 有值、`dumpsys activity services` 里 `isForeground=true`、窗口对象也还在（`mViewVisibility=0x8`、没有 surface），但 `tick` 不再回调——进程被 ROM 的 freezer 冻住了，`/sys/fs/cgroup/apps/uid_<uid>/pid_<pid>/cgroup.freeze` 是 `1`。ROM 之所以敢冻它：浮层隐藏时 App 没有可见窗口，前台服务身份不足以豁免。
 
 guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`，更早是 `uid_<uid>/pid_<pid>/`，两处都看）：冻结且读数新鲜（6 秒内、内容非空且不是 `--`，也就是游戏正在前台）就先发一次显式广播 `com.doubao.fpsoverlay.WAKE`（见上一节），收广播本身就会把进程从 freezer 里放出来、`tick` 恢复，浮层按读数自己显示出来；`sleep 2` 后仍在冻结才退回 `am start --ez silent true`。读数是 `--`、文件刚被 `publish` 截断（空文件）或 `pos.txt` 是 `off` 的时候广播也不发：前两种是空转，最后一种是用户已经关掉了浮层，叫醒只会立刻自停。
+
+## 7.5 免电脑启动（Shizuku，1.6.0）
+
+默认链路是电脑端 `start-mobile.ps1` 经 adb push。装了 Shizuku 之后可以在手机上做同样的事：Shizuku 的进程跑在 shell（uid 2000）下，`dumpsys` 与 `setsid` 都能用，正好是采集需要的那点权限。
+
+```
+APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
+  └─ App 释放 ─► files/scripts/          external files，shell 可读（采集脚本本来就在写同一目录）
+        └─ Shizuku 跑一条 sh：cp 到 /data/local/tmp + chmod 755/644 + setsid 起 guard
+              └─ /data/local/tmp/fpsd_guard.sh（路径与电脑端部署完全一致）
+```
+
+三处取舍都是刻意的：
+
+1. **不放 App 私有目录**。私有目录是 0700 + app uid，shell 连穿越都不行（真机 `ls -ld` 直接 Permission denied），SELinux 的 `app_data_file` 也不对 shell 域开放。external files 是双方都通的唯一位置，而脚本本来就在往里写 `fps.txt`。
+2. **落到 `/data/local/tmp` 而不是改脚本里的路径**。`fpsd.sh` 的 `AWK_*` / `BEAT` / pid 文件都是绝对路径，`fpsd_guard.sh` 的 `DAEMON_RE` 锚定 `^sh /data/local/tmp/fpsd\.sh$` 做单实例自检；换目录要同时改两处，还会让电脑端部署与手机端部署互相看不见。复制过去之后脚本一个字节都不用改。
+3. **成功与否看心跳，不看退出码**。`sh -c "… &"` 永远返回 0。`ShizukuBridge.start()` 起完守护后轮询 `fpsd.beat` 的 mtime（最多 6 秒），拿不到就报"命令执行了但没心跳"。
+
+用的是 `IShizukuService#newProcess(String[], String[], String)`，不是 `Shizuku.newProcess`——后者在 13.1.5 已被删除（`javap` 全量方法表里没有），`ShizukuRemoteProcess` 也没有公开构造函数。依赖是从 AAR 里取出的四个 `classes.jar`（来源与哈希见 `libs/README.md`），因为本项目没有 Gradle，也刻意不引 androidx。
+
+**边界要说清楚**：无 root 时 Shizuku 每次重启都要重新启动（官方说明），所以这一步给的是「免电脑启动 / 免电脑恢复」，不是「开机自启」。没装 / 没运行 / 没授权时 App 完全照旧：设置页显示状态并提示回电脑端启动，其余链路一行不改。
+
+验收清单（真机）：
+
+- 三态降级：没装 → 灰；没运行 → 点它打开 Shizuku；没授权 → 弹授权框；就绪 → 可直接启动
+- 启动后 6 秒内 `fpsd.beat` 变新，浮层出数
+- 杀掉采集进程，20 秒内 guard 自恢复
+- 关掉 Shizuku 后状态回落，App 不崩
 
 ## 8. 采样节拍
 
@@ -247,9 +281,9 @@ guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`�
 
 常驻通知除了 `IMPORTANCE_MIN` 的标题与「正在显示」，还带一个「关闭浮层」按钮（点通知本体也是同一件事）。按钮不直接 `stopSelf()`：`pos.txt` 还停在旧位置时，`fpsd_guard.sh` 下一轮就会把浮层重新拉起来。它走的是 `MainActivity` 的 `--es pos off` 命令入口——先写 `pos.txt` 再送给服务，与用户在菜单里点「关闭浮层」完全同一条路径；命令模式下 `MainActivity` 不建界面，点完立刻结束。
 
-## 11. 图标与资源
+## 11. 图标、资源与第三方依赖
 
-图标是这套工程里唯一的 `res/` 资源（`assets/` 仍然没有）：
+`res/` 里只有图标（1.6.0 起 `assets/` 里多了随包的设备端脚本）：
 
 ```
 app/res/mipmap-mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi/
@@ -267,6 +301,12 @@ app/res/values/colors.xml       ic_launcher_background = #10151B
 
 构建侧因此多了一步 `aapt2 compile --dir app\res -o build\res.zip`，link 时把 `res.zip` 与清单一起传进去（没有 `res/` 时退化为只打清单，与 1.4.8 及更早一致）。图标都是位图，不需要 `aapt2` 生成 `R` 类，Java 侧也没有引用资源 id 的地方。
 
+**assets 与依赖（1.6.0）**：`scripts/` 里的 2 个 shell + 5 个 awk 在构建时复制到 `build/assets/`，`aapt2 link` 追加 `-A`。仓库里只有 `scripts/` 一份真值，避免"手机跑的是哪一版脚本"说不清。
+
+资产刻意**平铺在 assets 根下**：Windows 版 aapt2 会用反斜杠拼子目录，打出 `assets/scripts\fpsd.sh` 这种条目名，`AssetManager.open("scripts/fpsd.sh")` 打不开，而 Linux/CI 上又是正斜杠——两边包内容还不一致。平铺之后没有分隔符可拼，两个平台同名。
+
+第三方只有 Shizuku 的四个 `classes.jar`（`libs/`，从 AAR 里取出，`libs/README.md` 记录来源与 sha256）：`javac -cp` 与 `d8` 直接吃 jar，不需要 Gradle，也不需要 androidx（`javap -c` 核过，这四个 jar 没有任何 `androidx` 引用）。代价是 dex 变大：1.5.3 的 209KB → 1.6.0 的 298KB（其中约 70KB 是 Shizuku 的类，7 个脚本压缩后约 27KB）。
+
 ## 12. 历史页与导出
 
 三个页面加一个透明入口，都不申请额外权限：
@@ -277,8 +317,9 @@ MainActivity      透明入口，只做分发：--es pos / --ez silent 处理完
 HistoryActivity   历史列表：时间（今天 / 昨天 / 近 7 天 / 选日期…）、游戏（≥2 个包名才出现）、
                   只看低帧开关；底部两个导出按钮（明细 / 汇总）
 SessionActivity   单局详情：摘要 + 低帧段列表，可只导出这一局
-SettingsActivity  位置六档、关闭浮层、状态自检（悬浮窗/通知权限、浮层服务、
-                  采集脚本、历史文件数与体积、最新数据时间）
+SettingsActivity  位置六档、显示形态（紧凑/图表）、关闭浮层、免电脑启动（Shizuku）、
+                  状态自检（悬浮窗/通知权限、浮层服务、采集脚本、Shizuku 四态、
+                  历史文件数与体积、最新数据时间）
 ```
 
 三页都在 `setContentView` 之前 `requestWindowFeature(FEATURE_NO_TITLE)`（1.5.1 起）：系统标题栏与页内标题重复，而且会把筛选条往下挤。

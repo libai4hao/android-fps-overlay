@@ -1,0 +1,273 @@
+package com.doubao.fpsoverlay;
+
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.util.Log;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+
+import moe.shizuku.server.IRemoteProcess;
+import moe.shizuku.server.IShizukuService;
+import rikka.shizuku.Shizuku;
+
+/**
+ * 用 Shizuku 在手机本地把采集脚本拉起来，替代「电脑端 adb push + setsid」那一步。
+ *
+ * 为什么不是把脚本放进 App 私有目录：
+ * Shizuku 的进程跑在 shell（uid 2000）下，而 App 私有目录是 0700 + app uid，
+ * shell 连穿越都不行（真机 `ls -ld /data/user/0/<pkg>` 直接 Permission denied），
+ * SELinux 的 app_data_file 也不对 shell 域开放。所以脚本先释放到 external files
+ * （shell 与 App 都能读写，采集脚本本来就在往这里写 fps.txt），再由 shell 复制到
+ * /data/local/tmp —— 那里是脚本里写死的路径，也是 fpsd_guard.sh 里 DAEMON_RE 锚定的
+ * 位置，复制过去之后脚本一个字节都不用改，单实例自检与心跳判活全部照旧。
+ *
+ * 为什么不用 Shizuku.newProcess：
+ * 13.1.5 的 rikka.shizuku.Shizuku 已经没有这个方法了（javap 全量方法表里没有），
+ * 能用的是 IShizukuService#newProcess(String[], String[], String)，走 aidl 包里的接口。
+ *
+ * 为什么不用 Shizuku 用户服务（bindUserService）：
+ * 那要多声明一个以 shell 身份常驻的 Service、还要跨进程回传结果；这里只需要"跑一条命令"，
+ * 用现成的 newProcess 更小。失败与结果都靠 /data/local/tmp/fpsd.beat 回读，不靠退出码——
+ * `sh -c "... &"` 永远返回 0，退出码证明不了守护进程真的起来了。
+ */
+final class ShizukuBridge {
+
+    private static final String TAG = "FpsOverlay";
+
+    /** 与 Manifest 里 <queries> 的包名一致 */
+    static final String SHIZUKU_PKG = "moe.shizuku.privileged.api";
+    /** 请求授权的 requestCode，结果回调里要判它 */
+    static final int REQ_CODE = 1001;
+
+    /** 设备端脚本目录与心跳文件，和 scripts/fpsd.sh、fpsd_guard.sh 里写死的一致 */
+    static final String TMP_DIR = "/data/local/tmp";
+    static final String BEAT = "/data/local/tmp/fpsd.beat";
+
+    /**
+     * 随包的脚本清单（assets 根下平铺，见 tools/build-apk.ps1 里那段说明）。
+     * 顺序无所谓，复制到 /data/local/tmp 之后按文件名使用。
+     */
+    static final String[] SCRIPTS = {
+            "fpsd.sh", "fpsd_guard.sh",
+            "timestats.awk", "select_layer.awk", "fps_delta.awk", "top_activity.awk", "frame_pct.awk"
+    };
+
+    private ShizukuBridge() { }
+
+    enum State {
+        /** 手机没装 Shizuku */
+        NO_APP,
+        /** 装了但服务没在跑（重启后没重新启动、被系统杀掉） */
+        NOT_RUNNING,
+        /** 服务在跑，但没给本应用授权 */
+        NO_PERMISSION,
+        /** 可以执行 shell */
+        READY
+    }
+
+    static State state(Context ctx) {
+        if (!installed(ctx)) return State.NO_APP;
+        try {
+            if (!Shizuku.pingBinder()) return State.NOT_RUNNING;
+            if (Shizuku.isPreV11()) return State.NO_PERMISSION;
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                return State.NO_PERMISSION;
+            }
+            return State.READY;
+        } catch (Throwable t) {
+            // provider 没初始化 / binder 刚死：都按"服务没在跑"处理，让用户去开 Shizuku
+            Log.w(TAG, "shizuku state 读取失败: " + t);
+            return State.NOT_RUNNING;
+        }
+    }
+
+    static String stateText(State s) {
+        switch (s) {
+            case NO_APP: return "未安装";
+            case NOT_RUNNING: return "未运行";
+            case NO_PERMISSION: return "未授权";
+            default: return "已就绪";
+        }
+    }
+
+    static boolean installed(Context ctx) {
+        try {
+            ctx.getPackageManager().getPackageInfo(SHIZUKU_PKG, 0);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 弹 Shizuku 的授权框（必须在有界面的 Activity 里调） */
+    static void requestPermission() {
+        try {
+            Shizuku.requestPermission(REQ_CODE);
+        } catch (Throwable t) {
+            Log.w(TAG, "requestPermission 失败: " + t);
+        }
+    }
+
+    /** scripts 释放目录：external files/scripts/，shell 可读 */
+    static File scriptsDir(Context ctx) {
+        return new File(OverlayService.dataDir(ctx), "scripts");
+    }
+
+    /**
+     * 把 assets 里的脚本释放到 external files/scripts/。
+     * 内容一样就不重写（避免每次进设置页都动 FUSE）；返回实际写入的文件数。
+     * 失败（目录建不出来、空间满）时抛异常，由调用方转成一句人话。
+     */
+    static int syncScripts(Context ctx) throws Exception {
+        File dir = scriptsDir(ctx);
+        if (!dir.exists() && !dir.mkdirs()) throw new Exception("建不出脚本目录：" + dir);
+        int written = 0;
+        byte[] buf = new byte[4096];
+        for (String name : SCRIPTS) {
+            byte[] want = readAsset(ctx, name);
+            File out = new File(dir, name);
+            if (out.isFile() && out.length() == want.length && sameContent(out, want)) continue;
+            FileOutputStream fo = new FileOutputStream(out);
+            try {
+                fo.write(want);
+                fo.flush();
+            } finally {
+                fo.close();
+            }
+            out.setReadable(true, false);
+            written++;
+        }
+        return written;
+    }
+
+    /**
+     * 释放脚本 → 复制到 /data/local/tmp → 起守护。必须在后台线程调用。
+     * 返回一句给人看的结果（成功也说一句，设置页直接显示）。
+     */
+    static String start(Context ctx) {
+        if (state(ctx) != State.READY) return "Shizuku " + stateText(state(ctx)) + "，未执行";
+        File dir;
+        try {
+            int n = syncScripts(ctx);
+            dir = scriptsDir(ctx);
+            Log.i(TAG, "shizuku: 脚本已同步，写入 " + n + " 个，目录 " + dir);
+        } catch (Throwable t) {
+            return "释放脚本失败：" + t.getMessage();
+        }
+
+        String src = dir.getAbsolutePath();
+        StringBuilder sb = new StringBuilder();
+        sb.append("cd ").append(TMP_DIR).append(" || exit 9; ");
+        for (String name : SCRIPTS) {
+            sb.append("cp -f '").append(src).append('/').append(name).append("' . || exit 2; ");
+        }
+        // sh 要可执行；awk 只被 -f 读，但 644 更接近 pc 端 push 的结果
+        sb.append("chmod 755 fpsd.sh fpsd_guard.sh || exit 3; ");
+        sb.append("chmod 644 timestats.awk select_layer.awk fps_delta.awk top_activity.awk frame_pct.awk || exit 4; ");
+        // 先收掉可能残留的旧 guard，避免两代 guard 各自巡检（fpsd.sh 自己有单实例自检，
+        // 这里只是把"旧 guard 继续跑"这种更隐蔽的重叠收掉）。
+        // 必须锚定整行：`sh -c "<这一整条命令>"` 的 argv 里就带着 fpsd_guard.sh 这个串，
+        // 用宽匹配会把执行这条命令的自己一起杀掉（退出码 -15，guard 根本起不来）。
+        sb.append("pkill -f '^sh /data/local/tmp/fpsd_guard\\.sh$' 2>/dev/null; ");
+        sb.append("setsid sh /data/local/tmp/fpsd_guard.sh >/dev/null 2>&1 & ");
+        sb.append("exit 0");
+
+        long before = beatAgeMs();
+        int code = runShell(sb.toString(), 8000);
+        if (code != 0) return "执行失败（退出码 " + code + "）";
+        // 退出码只代表 cp/chmod 成功；守护真的起来要看心跳
+        if (waitBeat(6000)) {
+            return "已启动，脚本就绪（心跳前 " + (before < 0 ? "无" : before + "ms") + "）";
+        }
+        return "命令已执行，但 6 秒内没有心跳（检查 Shizuku 是否被系统限制）";
+    }
+
+    /** 采集心跳距今毫秒数；文件不存在返回 -1 */
+    static long beatAgeMs() {
+        File f = new File(BEAT);
+        if (!f.isFile()) return -1;
+        return System.currentTimeMillis() - f.lastModified();
+    }
+
+    /** 轮询等心跳变新（守护起来的第一拍就会写），最多等 timeoutMs */
+    static boolean waitBeat(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            long age = beatAgeMs();
+            if (age >= 0 && age <= 3000) return true;
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        long age = beatAgeMs();
+        return age >= 0 && age <= 3000;
+    }
+
+    /**
+     * 在 Shizuku 的 shell 身份下跑一条命令，返回退出码（异常统一 -1）。
+     * 输出不读回：命令本身已经用 exit code 分段，读输出要额外线程，收益不大。
+     */
+    private static int runShell(String cmd, long timeoutMs) {
+        IRemoteProcess p = null;
+        try {
+            IShizukuService svc = IShizukuService.Stub.asInterface(Shizuku.getBinder());
+            if (svc == null) return -1;
+            p = svc.newProcess(new String[]{"sh", "-c", cmd}, null, null);
+            if (p == null) return -1;
+            // 不写 stdin：命令里没有读标准输入的语句，留着不关会让 sh 一直等着
+            try {
+                if (p.getOutputStream() != null) p.getOutputStream().close();
+            } catch (Throwable ignored) { }
+            if (p.waitForTimeout(timeoutMs, "ms")) return p.exitValue();
+            Log.w(TAG, "shizuku: 命令超时 " + timeoutMs + "ms");
+            return -2;
+        } catch (Throwable t) {
+            Log.w(TAG, "shizuku: 执行失败 " + t);
+            return -1;
+        } finally {
+            try { if (p != null) p.destroy(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static byte[] readAsset(Context ctx, String name) throws Exception {
+        InputStream is = ctx.getAssets().open(name);
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(32768);
+            byte[] buf = new byte[4096];
+            int len;
+            while ((len = is.read(buf)) > 0) bos.write(buf, 0, len);
+            return bos.toByteArray();
+        } finally {
+            is.close();
+        }
+    }
+
+    private static boolean sameContent(File f, byte[] want) {
+        if (f.length() != want.length) return false;
+        FileInputStream is = null;
+        try {
+            is = new FileInputStream(f);
+            byte[] buf = new byte[4096];
+            int off = 0;
+            while (off < want.length) {
+                int len = is.read(buf, 0, Math.min(buf.length, want.length - off));
+                if (len <= 0) return false;
+                for (int i = 0; i < len; i++) {
+                    if (buf[i] != want[off + i]) return false;
+                }
+                off += len;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            try { if (is != null) is.close(); } catch (Throwable ignored) { }
+        }
+    }
+}

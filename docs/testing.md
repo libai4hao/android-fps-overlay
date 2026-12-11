@@ -8,10 +8,10 @@
 | --- | --- | --- | --- |
 | awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、脚本语法与换行 |
 | Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测 |
-| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间列的解析边界、共享目录回退、pos.txt 原子写的成功与三条失败路径 |
+| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界、共享目录回退、pos.txt 与 mode.txt 原子写的成功与三条失败路径 |
 | 真机冒烟 | `tools/start-mobile.ps1` 第 5 步、`tools/verify-device.ps1` | 一台手机 | 部署自检（进程、守护、窗口、读数新鲜度 ≤6 秒；读数是 `--` 时按设计不刷新，不判新鲜度）；回归冒烟（心跳前进、`attached`、关闭不复活、恢复） |
 
-Java 侧只测"纯函数"：`Reading`（帧时间列、目录回退）和 `PosFile`（原子写 pos.txt）不 import 任何 `android.*`，单独用 `javac` 编这三个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
+Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、目录回退）和 `PosFile`（原子写 pos.txt 与 mode.txt）不 import 任何 `android.*`，单独用 `javac` 编这几个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
 
 ## 解析器的契约
 
@@ -97,11 +97,13 @@ Pester 侧（73 条）：
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
 - `overlay.state` 解析（`ConvertFrom-OverlayState`）：完整五行；关闭中（`stopping=1`、`attached=0`、`retry=7`）；末尾换行、缺 `pos` 时 `Pos` 为空串；缺 `beat` 或 `beat` 非整数时返回 `$null`（那是"没有状态"，不能当成心跳 0 去比较）
 
-Java 侧（91 条，不需要设备与 `android.jar`）：
+Java 侧（118 条，不需要设备与 `android.jar`）：
 
 - `Reading.frameTime` 的边界：三列正常值四舍五入到一位（`16.06` → `16.1`）、整数 `16` → `16.0`；两列（`-- 0`，游戏不在前台）、第三列 `-` / 空串 / `null` / `0` / 负数一律不显示；`1000` 保留、`1000.4` 拒绝；非数字返回 `null`；多余列被忽略
+- `Reading.jankPercent`（1.6.0）：一位小数、`0` 与 `0.0` 都是有效值（这一秒没卡）、`100` 保留、`100.4` / 负数 / `-` / 空串 / 非数字 / 只有三列（老脚本）一律 `null`、多余列忽略
+- `Reading.tempC`（1.6.0）：`1`–`120` 保留、`0` 与 `-273`（传感器未接的哨兵值）拒绝、`121` 拒绝、`-` / 缺列 / 非整数（`41.5`）→ `null`、前后空格能 trim
 - `Reading.dirOr`：`getExternalFilesDir()` 有值就用它，返回 `null` 时退回 `/sdcard/Android/data/<包名>/files`（App 与服务必须落到同一个目录）
-- `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`
+- `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`；带文件名重载（`mode.txt`）走同一套流程、不碰 `pos.txt`
 - `HistoryStore.parse`：十列表头按列名定位（不是硬编码下标）、九列老文件把 `pkg` 当空串、`exit_game` 行留名不留帧、坏行（列不够 / 时间非法 / 既无 fps 又不是 exit_game）跳过、按当天秒排序、相邻重复行只留一条、同秒回拨不制造断档
 - `HistoryStore.sessions`：`exit_game` 收尾、相邻样本差 &gt; 30 秒断局、正好 30 秒不断、只有 exit_game 的空片段不生成局、`-2.csv` 与 `-v1.csv` 合并后同一局不被切开
 - `HistoryStore.build` / 低帧口径：`isLow` 是 `fps &lt; 45`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ 45`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
@@ -144,24 +146,28 @@ pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，�
 
 退出码 0 全过、1 有失败。断言只用 `overlay.state` 与进程数，不解析 `dumpsys` 文案（ROM 之间文案不一样，匹配行尾 `}` 那种写法在真机上经常对不上）。游戏内帧率、冻结后被广播唤醒、120/60Hz 切换这三类仍然要人看一眼，脚本代替不了。它不进 CI：托管 runner 没有设备。
 
+Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己画的系统弹窗，脚本点不了，点完才会有 `moe.shizuku.manager.permission.API_V23` 的授权状态。所以这一条走人工验收（三态降级 / 6 秒内有心跳 / 杀进程 20 秒自恢复 / 关 Shizuku 不崩），口径见 [architecture.md](architecture.md#75-免电脑启动shizuku160)。
+
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 12 条：
+只查机械可判、人工容易漏的地方，共 14 条：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
 3. README 与 `docs/` 里出现 `<fps> <hz>` 时，后面必须跟第三列（只写两列说明文档没跟上）
 4. README 与 `docs/data-format.md` 都必须写全 `<fps> <hz> <帧间隔P95>`
-5. `overlay.state` 的字段说明必须与 `OverlayService` 实际写的一致（`beat` / `attached` / `retry` / `stopping` / `pos`）
-6. README 里链接的 `docs/*.md` 必须存在
-7. 守护脚本的阈值必须与 `docs/architecture.md` 的数字一致（服务失联 30s、恢复退避 120s、状态心跳 2s、读数过期 6s）
-8. `docs/testing.md` 必须写明 shell、Pester 与 Java 三组的条数；Java 那一条会与 `Tests.java` 里的用例数静态比对（脚本里是逐条字面量，数得准）
-9. `fpsd.sh` 的 `CSV_HEADER` 必须是十列、以 `,pkg` 结尾，且 `docs/data-format.md` 里逐字出现过这一行
-10. App 侧 `HistoryStore.HEADER` 必须与脚本的 `CSV_HEADER` 逐字相同——两边各存一份字符串是刻意的（App 不读 shell 变量），但也最容易一边加列、另一边忘掉，列名差一个字符 App 就按错的列取 `fps`
-11. `HistoryStore` 的 `LOW_FPS` / `GAP_SEC` / `SEG_MIN_SEC` 必须与 `data-format.md` 写的 45 / 30 秒 / 3 秒对得上（UI、汇总表、`-low` 导出共用这套口径，改一处忘一处就会各算各的）
-12. 汇总表头必须是 12 列、以 `max_interval_p95` 结尾，且文档提到该列名（`max_` 前缀就是为了不让人误读成重算的全局分位数）
+5. `fpsd.sh` 里那条 `printf` 的列数必须与文档一致：1.6.0 起是 5 列，且 `data-format.md` 写了 `<卡顿%>` 与 `<电池℃>`（一边加列、另一边忘改，浮层就会把温度读成卡顿）
+6. `overlay.state` 的字段说明必须与 `OverlayService` 实际写的一致（`beat` / `attached` / `retry` / `stopping` / `pos`）
+7. README 里链接的 `docs/*.md` 必须存在
+8. 守护脚本的阈值必须与 `docs/architecture.md` 的数字一致（服务失联 30s、恢复退避 120s、状态心跳 2s、读数过期 6s）
+9. `docs/testing.md` 必须写明 shell、Pester 与 Java 三组的条数；Java 那一条会与 `Tests.java` 里的用例数静态比对（脚本里是逐条字面量，数得准）
+10. `fpsd.sh` 的 `CSV_HEADER` 必须是十列、以 `,pkg` 结尾，且 `docs/data-format.md` 里逐字出现过这一行
+11. App 侧 `HistoryStore.HEADER` 必须与脚本的 `CSV_HEADER` 逐字相同——两边各存一份字符串是刻意的（App 不读 shell 变量），但也最容易一边加列、另一边忘掉，列名差一个字符 App 就按错的列取 `fps`
+12. `HistoryStore` 的 `LOW_FPS` / `GAP_SEC` / `SEG_MIN_SEC` 必须与 `data-format.md` 写的 45 / 30 秒 / 3 秒对得上（UI、汇总表、`-low` 导出共用这套口径，改一处忘一处就会各算各的）
+13. 汇总表头必须是 12 列、以 `max_interval_p95` 结尾，且文档提到该列名（`max_` 前缀就是为了不让人误读成重算的全局分位数）
+14. Shizuku 的清单四件套（provider / `V3_SUPPORT` meta-data / `API_V23` 权限 / `<queries>` 包名）与 `libs/` 里那两个必需的 jar 必须都在——没有 Gradle 的清单合并，少任何一条都能编过，但装机后 `pingBinder` 永远 false，现象只是"Shizuku 未运行"
 
-（第 3–5、7 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
+（第 3–6、8 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 
 ## CI
 

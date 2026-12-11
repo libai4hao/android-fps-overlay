@@ -301,11 +301,12 @@ function Get-SmokeCheckState {
     $guardOk = $true
     if ($PSBoundParameters.ContainsKey('GuardLine')) { $guardOk = & $countOk $GuardLine }
 
-    # 协议是 "<fps> <hz> [帧间隔P95]"，游戏不在前台时 "-- 0"。只看非空会把半截写入、
-    # 上一轮的旧格式（如只剩一个数）都当成有效读数。第三列可缺省（老采集脚本），
-    # 出现时必须是数字或 "-"（窗口还没算出来）。
+    # 协议是 "<fps> <hz> [帧间隔P95] [卡顿%] [电池℃]"，游戏不在前台时 "-- 0"。只看非空会把
+    # 半截写入、上一轮的旧格式（如只剩一个数）都当成有效读数。第 3–5 列都可缺省（老采集脚本），
+    # 出现时必须是数字或 "-"（算不出来）。1.6.0 起采集侧会写满五列，正则要一起放宽，
+    # 否则装上新脚本后 start-mobile 的自检会报"读数格式非法"——部署明明成功，却显示失败。
     $readOk = $false
-    if ($Reading -match '^(--|\d{1,3})\s+\d{1,3}(?:\s+(?:\d+(?:\.\d+)?|-))?\s*$') {
+    if ($Reading -match '^(--|\d{1,3})\s+\d{1,3}(?:\s+(?:\d+(?:\.\d+)?|-)){0,3}\s*$') {
         if ($Matches[1] -eq '--') { $readOk = $true }
         else { $readOk = ([int]$Matches[1] -le 180) }
     }

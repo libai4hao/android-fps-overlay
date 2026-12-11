@@ -60,8 +60,12 @@ public class OverlayService extends Service {
     private View root;
     private WindowManager.LayoutParams lp;
     private TextView tvFps;
-    /** 帧间隔 P95（ms）：只在采集侧算出有效窗口时显示，算不出来就整行隐藏 */
-    private TextView tvFt;
+    /** 第二行：帧间隔 P95 / 卡顿占比 / 电池温度，算得出哪项显示哪项，都没有就整行收起 */
+    private TextView tvMeta;
+    /** 图表模式（mode.txt = chart）：在读数下面挂一条最近 40 拍的折线，仍然不接收触摸 */
+    private FrameSparklineView spark;
+    /** 当前是否处于图表模式，只在翻转时改一次子 View 的可见性 */
+    private boolean chartShown = false;
     private final Handler h = new Handler();
     /** 读线程要把它写进 overlay.state，故跨线程可见 */
     private volatile String curPos = "";
@@ -107,19 +111,26 @@ public class OverlayService extends Service {
         final long at;          // 产出这份样本的时刻
         final String pos;       // pos.txt 的内容，null 表示读不到
         final int fps;          // >= 0 有效；-1 表示该隐藏
+        final int hz;           // 本窗口内有新增帧的最高刷新率，0 表示没拿到
         final String ft;        // 帧间隔 P95（"16.0" 这种），null 表示这一拍没有有效窗口
+        final String jank;      // 卡顿占比（"1.2"），null 表示没有数据
+        final String temp;      // 电池温度（"41"），null 表示没有数据
+        final String mode;      // mode.txt 的内容（chart / compact），null 表示读不到
         final String path;      // 读数来源文件
         final long age;         // 采样时该文件已多久没更新
         final String why;       // 隐藏原因
 
-        Sample(long at, String pos, int fps, String ft, String path, long age, String why) {
-            this.at = at; this.pos = pos; this.fps = fps; this.ft = ft;
+        Sample(long at, String pos, int fps, int hz, String ft, String jank, String temp, String mode,
+               String path, long age, String why) {
+            this.at = at; this.pos = pos; this.fps = fps; this.hz = hz;
+            this.ft = ft; this.jank = jank; this.temp = temp; this.mode = mode;
             this.path = path; this.age = age; this.why = why;
         }
 
         boolean sameAs(Sample o) {
             if (o == null) return false;
-            return fps == o.fps && eq(pos, o.pos) && eq(path, o.path) && eq(why, o.why) && eq(ft, o.ft);
+            return fps == o.fps && hz == o.hz && eq(pos, o.pos) && eq(path, o.path) && eq(why, o.why)
+                    && eq(ft, o.ft) && eq(jank, o.jank) && eq(temp, o.temp) && eq(mode, o.mode);
         }
 
         private static boolean eq(String a, String b) { return a == null ? b == null : a.equals(b); }
@@ -322,14 +333,22 @@ public class OverlayService extends Service {
         tvFps.setGravity(Gravity.CENTER);
         box.addView(tvFps);
 
-        tvFt = new TextView(this);
-        tvFt.setTextSize(9);
-        tvFt.setTextColor(Color.parseColor("#C8C8C8"));
-        tvFt.setIncludeFontPadding(false);
-        tvFt.setShadowLayer(dp(2), 0, 0, Color.BLACK);
-        tvFt.setGravity(Gravity.CENTER);
-        tvFt.setVisibility(View.GONE);
-        box.addView(tvFt);
+        tvMeta = new TextView(this);
+        tvMeta.setTextSize(9);
+        tvMeta.setTextColor(Color.parseColor("#C8C8C8"));
+        tvMeta.setIncludeFontPadding(false);
+        tvMeta.setShadowLayer(dp(2), 0, 0, Color.BLACK);
+        tvMeta.setGravity(Gravity.CENTER);
+        tvMeta.setVisibility(View.GONE);
+        box.addView(tvMeta);
+
+        // 折线默认不挂出来：图表模式由设置页写 mode.txt 打开，读线程读到再切可见性。
+        // 宽度固定 140dp：点数固定 40，宽度跟着文字长度走会让折线每秒抖一下。
+        spark = new FrameSparklineView(this);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(140), dp(36));
+        slp.topMargin = dp(1);
+        spark.setVisibility(View.GONE);
+        box.addView(spark, slp);
 
         lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -487,10 +506,13 @@ public class OverlayService extends Service {
         return new File[] { new File("/data/local/tmp/fps.txt"), new File(dir(), "fps.txt") };
     }
 
-    /** 读线程里跑：读两份 fps.txt + pos.txt，判新鲜度，产出样本。除了日志不碰任何 UI */
+    /** 读线程里跑：读两份 fps.txt + pos.txt + mode.txt，判新鲜度，产出样本。除了日志不碰任何 UI */
     private Sample makeSample() {
         long now = System.currentTimeMillis();
         String pos = readFirstLine(new File(dir(), "pos.txt"));
+        // 显示形态也走文件：设置页写 chart / compact，读线程与 pos.txt 同一条通路取，
+        // 不新增 binder 与广播。读不到时按紧凑模式（老版本没有这个文件）。
+        String mode = readFirstLine(new File(dir(), "mode.txt"));
         File[] cands = fpsCandidates();
         // 按更新时间从新到旧试。镜像写 /data/local/tmp 失败时，那份会停在旧内容上，
         // 只判"存在且可读"会一直读到过期读数、把浮层藏掉，而更新鲜的那份就在旁边。
@@ -503,7 +525,7 @@ public class OverlayService extends Service {
 
         long newestAge = now - cands[0].lastModified();
         if (newestAge > STALE_MS) {
-            return new Sample(now, pos, -1, null, null, newestAge,
+            return new Sample(now, pos, -1, 0, null, null, null, mode, null, newestAge,
                     "读数过期（最新 " + cands[0].getPath() + " 已 " + newestAge + "ms 未更新）");
         }
 
@@ -515,13 +537,19 @@ public class OverlayService extends Service {
             String[] p = line.trim().split("\\s+");
             // "--" 表示游戏不在前台：这份是新鲜的，按它隐藏，不要拿另一份的旧数字顶上
             if (p.length >= 1 && "--".equals(p[0])) {
-                return new Sample(now, pos, -1, null, f.getPath(), age, "读数为 --（" + f.getPath() + "）");
+                return new Sample(now, pos, -1, 0, null, null, null, mode, f.getPath(), age,
+                        "读数为 --（" + f.getPath() + "）");
             }
             int fps;
             try { fps = (int) Float.parseFloat(p[0]); } catch (Throwable t) { continue; }
-            return new Sample(now, pos, fps, Reading.frameTime(p), f.getPath(), age, null);
+            int hz = 0;
+            if (p.length >= 2) {
+                try { hz = (int) Float.parseFloat(p[1]); } catch (Throwable ignored) { }
+            }
+            return new Sample(now, pos, fps, hz, Reading.frameTime(p),
+                    Reading.jankPercent(p), Reading.tempC(p), mode, f.getPath(), age, null);
         }
-        return new Sample(now, pos, -1, null, null, 0, "两份读数都不可用");
+        return new Sample(now, pos, -1, 0, null, null, null, mode, null, 0, "两份读数都不可用");
     }
 
     /** 帧间隔列的解析见 {@link Reading#frameTime(String[])}：纯函数，单测在 tests/java */
@@ -533,30 +561,48 @@ public class OverlayService extends Service {
         if (s.at < cmdAt) return;
         if (s.sameAs(applied)) return;
         applied = s;
+        // 显示形态先切：图表模式下读数要立刻开始积累折线点
+        boolean chart = "chart".equals(s.mode);
+        if (chart != chartShown && spark != null) {
+            chartShown = chart;
+            spark.setVisibility(chart ? View.VISIBLE : View.GONE);
+            Log.i(TAG, "显示形态切到 " + (chart ? "图表" : "紧凑"));
+        }
         // 先处理 pos：读到 off 会 shutdown，后面就不用刷了
         if (s.pos != null && usePos(s.pos)) return;
-        if (s.fps >= 0) showReading(s.path, s.fps, s.ft, s.age);
+        if (s.fps >= 0) showReading(s);
         else showIdle(s.why);
     }
 
-    private void showReading(String path, int fps, String ft, long age) {
-        if (!path.equals(lastPath)) {
-            Log.i(TAG, "读数来源切到 " + path + "（" + age + "ms 前更新）");
-            lastPath = path;
+    private void showReading(Sample s) {
+        if (!s.path.equals(lastPath)) {
+            Log.i(TAG, "读数来源切到 " + s.path + "（" + s.age + "ms 前更新）");
+            lastPath = s.path;
         }
-        if (shown == null || !shown) Log.i(TAG, "开始显示读数 " + fps + " from " + path);
+        if (shown == null || !shown) Log.i(TAG, "开始显示读数 " + s.fps + " from " + s.path);
         shown = true;
         root.setVisibility(View.VISIBLE);
-        tvFps.setText(String.valueOf(fps));
-        tvFps.setTextColor(Color.parseColor(fps >= 110 ? "#8CFFA8" : (fps >= 80 ? "#FFD166" : "#FF8A80")));
-        // 帧时间只在窗口算得出来时显示：P95 是"这段时间 95% 的帧间隔不超过多少 ms"，
-        // 比 1000/fps 更能看出卡顿；没有有效窗口就整行收起，不留半截数字
-        if (ft != null) {
-            tvFt.setText(ft + "ms");
-            tvFt.setVisibility(View.VISIBLE);
-        } else {
-            tvFt.setVisibility(View.GONE);
+        tvFps.setText(String.valueOf(s.fps));
+        tvFps.setTextColor(Color.parseColor(s.fps >= 110 ? "#8CFFA8" : (s.fps >= 80 ? "#FFD166" : "#FF8A80")));
+        // 第二行按"能算出哪项显示哪项"拼：P95 是分布、卡顿占比是这一秒的实时口径、
+        // 温度 5 拍一刷。三项都没有就整行收起，不留半截数字。
+        StringBuilder meta = new StringBuilder();
+        if (s.ft != null) meta.append(s.ft).append("ms");
+        if (s.jank != null) {
+            if (meta.length() > 0) meta.append(" · ");
+            meta.append(s.jank).append('%');
         }
+        if (s.temp != null) {
+            if (meta.length() > 0) meta.append(" · ");
+            meta.append(s.temp).append('℃');
+        }
+        if (meta.length() > 0) {
+            tvMeta.setText(meta.toString());
+            tvMeta.setVisibility(View.VISIBLE);
+        } else {
+            tvMeta.setVisibility(View.GONE);
+        }
+        if (chartShown && spark != null) spark.pushSample(s.fps, s.hz);
     }
 
     private void showIdle(String why) {
