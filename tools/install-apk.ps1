@@ -18,6 +18,9 @@
 
     overlay.state 与 fps.txt 不恢复：都是过程文件，Service 与采集脚本起来就会重写。
 
+    安装一律带 --no-incremental：真机（Android 17 / 一加）实测，卸载后紧接着做
+    增量安装会卡在 "Performing Incremental Install" 不返回，关掉增量即恢复。
+
     注意：走第 2 条路时悬浮窗权限会被系统收回，且 Android 17 上 adb 没有
     MANAGE_APP_OPS_MODES（appops 授权会被拒），必须在手机上手动重开：
     设置 → 应用 → 特殊应用权限 → 悬浮窗 → 帧率浮层。
@@ -73,7 +76,10 @@ $dev = Select-AdbDevice -Devices (Get-AdbDeviceList -AdbPath $adb) -Serial $Seri
 Write-Step "设备 $dev"
 Write-Step "包 $apkFull（$size KB，sha256 $hash）"
 
-$installArgs = @('install', '-r')
+# 增量安装（Incremental Install）在"卸载完紧接着装"这条路径上会挂住：
+# 真机（PKG110 / Android 17）实测 adb install 卡在 Performing Incremental Install 不返回，
+# 换 --no-incremental 一条命令就过。安装本身只有 300KB，不走增量没有代价。
+$installArgs = @('install', '-r', '--no-incremental')
 if ($AllowDowngrade) { $installArgs += '-d' }
 $installArgs += $apkFull
 
