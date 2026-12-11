@@ -90,7 +90,11 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 
 协议是一行 `"<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"`（1.6.0 起五列；P95 还没算出来时第三列是 `-`，卡顿占比与温度取不到时也是 `-`，老版本采集脚本只有前三列），游戏不在前台时写 `"-- 0"`。退出游戏之后那一支每 2 秒还会跑，但 `-- 0` **只在这次退出时写一次**（`idle_published` 标记，回到游戏时复位）：内容不变，重复 `cp/chmod/mv` 只是白刷 mtime，而 App 读到 `--` 就隐藏，慢半拍看不出差别。
 
-第 4 列用本拍已有的 `jankyFrames` 增量 ÷ 新增帧数，是"这一秒"的口径；第 3 列是 10 秒窗口的分布，两者刻意不混。第 5 列按 `battery` → `socd` → `skin-msm-therm` → `cpuss-0` 的白名单顺序认 thermal 节点：真机上有 100 多个 `thermal_zone`，读数里混着 `0`、`-273000`（传感器未接）和不同单位（`battery` 给 `27900`，`cpu-0-0-0` 给 `4185`），照名字模糊匹配 + 一律除 1000 会打出 0℃ / 4℃ 这种垃圾。所以先按量级归一（毫摄氏度 / 百分之一度 / 十分之一度），再只认 1–120℃，读不到写 `-`。温度是慢变量，5 拍读一次。
+第 4 列用本拍已有的 `jankyFrames` 增量 ÷ 新增帧数，是"这一秒"的口径；第 3 列是 10 秒窗口的分布，两者刻意不混。第 5 列按 `battery` → `mtktsbattery` → `battery_therm` → `socd` → `skin-msm-therm` → `cpuss-0` 的白名单顺序认 thermal 节点。内核 thermal 的 `temp` 一律按**毫摄氏度**解释（`battery` 给 `27900` → 27℃，`8500` → 8℃），÷1000 后只认 1–120℃，读不到写 `-`。
+
+这里刻意**不再按量级猜单位**。旧版为了兼容"百分之一度"的节点（把 `vbat` 的 4185 mV 误当成温度），在 `1000 ≤ v < 10000` 时按 ÷100 处理，结果电池真实温度 1–12℃（raw 1000–12000 的毫摄氏度）全部放大 10 倍——冬天、空调房、室外导航会整屏 50–120℃ 假高温。白名单里的节点本来就是 milli-degree，`4185 mV` 那种值根本不在白名单里，没有为它猜单位的必要；越界就写 `-`，宁可不说也不说错。
+
+白名单与 `*batt*` 兜底都没命中时（部分精简 ROM 连 `battery` 类型都没有），退到 `dumpsys battery` 的 `temperature`（Android 官方 0.1℃ 口径，`279` → 27℃）；它也读不到或给 0 时写 `-`。两条路径都用向下取整，同一个温度不会因为走哪条给出两个数。温度是慢变量，5 拍读一次。
 
 App 每 500ms 读一次，**按更新时间挑新鲜的那份**：
 
@@ -227,7 +231,7 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
 
 | 差异点 | 处理 |
 | --- | --- |
-| thermal 节点命名、单位 | 白名单 `battery / mtktsbattery / battery_therm / socd / cpuss-0 / skin-msm-therm`，全没命中再取带 `*batt*` 的第一个；原始值按量级归一后只认 1–120℃。`TEMP_ROOT` 可覆盖根目录，单测用它注入假 sysfs |
+| thermal 节点命名、单位 | 白名单 `battery / mtktsbattery / battery_therm / socd / cpuss-0 / skin-msm-therm`，全没命中再取带 `*batt*` 的第一个；`temp` 一律按毫摄氏度（÷1000）后只认 1–120℃，不猜单位。两者都没命中时退 `dumpsys battery`（0.1℃）。`TEMP_ROOT` 可覆盖根目录，单测用它注入假 sysfs |
 | 冻结状态在 cgroup 里的布局 | Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`，更早是 `uid_<uid>/pid_<pid>/`；`fpsd_guard.sh` 与 `tools/verify-device.ps1` 两处都试 |
 | `pidof` / `/proc/<pid>/oom_score_adj` 不可用 | 回退 `dumpsys activity activities`，再用 `top_activity.awk` 兼容 `topResumedActivity=` / `mResumedActivity:` / `ResumedActivity:` 三种写法 |
 | external files 被 FUSE 挡住 App 读取 | 读数再镜像一份到 `/data/local/tmp`（0644），App 按 mtime 取新的那份 |
