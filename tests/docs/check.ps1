@@ -4,20 +4,23 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏：
+    只查机械可判的几项，不评判文字好坏（16 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
       4. README 与 data-format 都必须写全 `<fps> <hz> <帧间隔P95>`
-      5. overlay.state 的字段说明必须与 App 实际写的一致（beat/attached/retry/stopping/pos）
-      6. README 里链接的 docs/*.md 必须存在
-      7. 守护脚本的几个阈值必须与文档里的数字一致（30 / 120 / 2 / 6）
-      8. testing.md 必须写明 shell / Pester / Java 三组的条数，Java 与用例数比对
-      9. fpsd.sh 的 CSV_HEADER 必须是十列，且与 data-format.md 里的示例逐字一致
-     10. App 解析用的 HistoryStore.HEADER 必须与脚本写出的 CSV_HEADER 逐字相同
-     11. 低帧与切局常量（45 / 30 / 3）必须与 data-format.md 写的一致
-     12. 汇总表头必须是 12 列、以 max_interval_p95 结尾，且 data-format.md 提到该列名
-     13. README 与 docs 里引用的 docs/images/*.png 必须存在，该目录也不许有没人引用的图
+      5. fpsd.sh 里那条 printf 的列数必须与文档一致（5 列：卡顿% + 电池℃）
+      6. 温度节点的挑法与单位换算必须脚本与文档一致（白名单优先、越界或没有就退 dumpsys battery）
+      7. overlay.state 的字段说明必须与 App 实际写的一致（beat/attached/retry/stopping/pos）
+      8. README 里链接的 docs/*.md 必须存在
+      9. README 与 docs 里引用的 docs/images/*.png 必须存在，该目录也不许有没人引用的图
+     10. 守护脚本的几个阈值必须与文档里的数字一致（30 / 120 / 2 / 6）
+     11. testing.md 必须写明 shell / Pester / Java 三组的条数，Java 与用例数比对
+     12. fpsd.sh 的 CSV_HEADER 必须是十列，且与 data-format.md 里的示例逐字一致
+     13. App 解析用的 HistoryStore.HEADER 必须与脚本写出的 CSV_HEADER 逐字相同
+     14. 低帧与切局常量（45 / 30 / 3）必须与 data-format.md 写的一致
+     15. 汇总表头必须是 12 列、以 max_interval_p95 结尾，且 data-format.md 提到该列名
+     16. Shizuku 的清单四件套与 libs/ 里必需的 jar 必须都在
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -133,7 +136,10 @@ foreach ($md in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'docs') -Filter 
 $docsText['README.md'] = $readme
 $imgRefs = @()
 foreach ($kv in $docsText.GetEnumerator()) {
-    foreach ($m in [regex]::Matches($kv.Value, 'images/([A-Za-z0-9_\-]+\.png)')) { $imgRefs += $m.Groups[1].Value }
+    # 允许子目录（images/子目录/x.png）与常见位图/矢量后缀，免得以后加一张 jpg 就漏检
+    foreach ($m in [regex]::Matches($kv.Value, 'images/([A-Za-z0-9_\-/]+\.(?:png|jpe?g|svg|webp))')) {
+        $imgRefs += $m.Groups[1].Value
+    }
 }
 $imgRefs = @($imgRefs | Sort-Object -Unique)
 $imgBad = @()
@@ -142,8 +148,11 @@ foreach ($i in $imgRefs) {
 }
 $imgDir = Join-Path $repoRoot 'docs/images'
 if (Test-Path -LiteralPath $imgDir) {
-    foreach ($f in Get-ChildItem -LiteralPath $imgDir -Filter '*.png') {
-        if ($imgRefs -notcontains $f.Name) { $imgBad += "没人引用 $($f.Name)" }
+    $imgExt = @('.png', '.jpg', '.jpeg', '.svg', '.webp')
+    foreach ($f in Get-ChildItem -LiteralPath $imgDir -Recurse -File) {
+        if ($imgExt -notcontains $f.Extension.ToLowerInvariant()) { continue }
+        $rel = $f.FullName.Substring($imgDir.Length + 1).Replace('\', '/')
+        if ($imgRefs -notcontains $rel) { $imgBad += "没人引用 $rel" }
     }
 }
 Check '文档引用的截图都存在，且没有孤儿图' ($imgBad.Count -eq 0) ($imgBad -join '；')
