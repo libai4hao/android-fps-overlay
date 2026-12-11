@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（16 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（17 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -21,6 +21,8 @@
      14. 低帧与切局常量（45 / 30 / 3）必须与 data-format.md 写的一致
      15. 汇总表头必须是 12 列、以 max_interval_p95 结尾，且 data-format.md 提到该列名
      16. Shizuku 的清单四件套与 libs/ 里必需的 jar 必须都在
+     17. 包名必须在清单 / 采集脚本 / 守护脚本 / 两个 tools 脚本 / 源码目录间一致，
+         且仓库里不许再有旧包名残留（1.7.5 换过一次：com.doubao.* → com.libai4hao.*）
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -243,6 +245,56 @@ $shzLibs = (Test-Path -LiteralPath (Join-Path $repoRoot 'libs/shizuku-api-13.1.5
            (Test-Path -LiteralPath (Join-Path $repoRoot 'libs/shizuku-provider-13.1.5.jar'))
 Check 'Shizuku 清单四件套与 libs/ 依赖都在' ($shzManifest -and $shzLibs) `
     "清单齐=$shzManifest libs在=$shzLibs"
+
+# ---------- 13 包名：1.7.5 换过一次，这条就是那次留下的护栏 ----------
+# 为什么必须钉死：采集脚本往 /sdcard/Android/data/<pkg>/files 写，App 从同一个路径读。
+# 任何一处漏改都不会报错——测试全绿、装机后浮层照常出数（它读 /data/local/tmp 那份），
+# 只是历史页永远空着，和 1.7.3 那个 bug 的症状一模一样。
+$fpsd = Read-Text 'scripts/fpsd.sh'
+$installPs = Read-Text 'tools/install-apk.ps1'
+$verifyPs = Read-Text 'tools/verify-device.ps1'
+
+$pkgManifest = if ($manifest -match 'package="([^"]+)"') { $Matches[1] } else { '' }
+$pkgFpsd = if ($fpsd -match '(?m)^APP_PKG=(\S+)') { $Matches[1] } else { '' }
+$pkgGuard = if ($guard -match 'APP_PKG=(\S+)') { $Matches[1] } else { '' }
+$pkgInstall = if ($installPs -match '\$appPkg\s*=\s*''([^'']+)''') { $Matches[1] } else { '' }
+$pkgVerify = if ($verifyPs -match '\$appPkg\s*=\s*''([^'']+)''') { $Matches[1] } else { '' }
+# 源码目录必须就是包名的路径形式：包改了目录没改，javac 照样编得过（package 声明说了算）
+$pkgDir = 'app/src/' + ($pkgManifest -replace '\.', '/')
+$pkgDirOk = $pkgManifest -ne '' -and (Test-Path -LiteralPath (Join-Path $repoRoot $pkgDir))
+# OverlayService 里那条硬编码的 external files 回退路径（getExternalFilesDir 返回 null 时用）
+$pkgFallbackOk = $pkgManifest -ne '' -and $svc.Contains("/sdcard/Android/data/$pkgManifest/files")
+
+# 旧包名残留：只扫会真的跑到设备上的那几块（App 源码、采集脚本、tools、测试、CI），
+# 跳过二进制（res 里的 png 之类）。docs 与 CHANGELOG 不在范围内——它们本来就要讲
+# "旧包名 → 新包名"这段迁移，提旧名是正常的；本文件自己也在正则里写着旧名，一并跳过。
+$legacy = @()
+$textExt = @('.java', '.sh', '.ps1', '.md', '.xml', '.awk', '.cmd', '.yml', '.yaml', '.json', '.txt', '.pro')
+foreach ($root in @('app', 'scripts', 'tools', 'tests', '.github')) {
+    $p = Join-Path $repoRoot $root
+    if (-not (Test-Path -LiteralPath $p)) { continue }
+    $files = if (Test-Path -LiteralPath $p -PathType Leaf) { @(Get-Item -LiteralPath $p) }
+             else { @(Get-ChildItem -LiteralPath $p -Recurse -File -ErrorAction SilentlyContinue) }
+    foreach ($f in $files) {
+        if ($textExt -notcontains $f.Extension.ToLower()) { continue }
+        if ($f.Length -gt 4MB) { continue }
+        $rel = $f.FullName.Substring($repoRoot.Length + 1) -replace '\\', '/'
+        # 两个文件合法地写着旧包名，跳过：
+        #   tests/docs/check.ps1  —— 本规则自己的正则里就有旧名
+        #   tools/install-apk.ps1 —— -LegacyPkg 的默认值 + 帮助文本，它要拿这个名字去探手机
+        # docs 与 CHANGELOG 不在扫描范围，它们本来就要讲这段迁移
+        if ($rel -eq 'tests/docs/check.ps1' -or $rel -eq 'tools/install-apk.ps1') { continue }
+        if ([System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8) -match 'com\.doubao|com/doubao|com\\doubao') {
+            $legacy += $rel
+        }
+    }
+}
+
+$pkgNames = @($pkgManifest, $pkgFpsd, $pkgGuard, $pkgInstall, $pkgVerify)
+$pkgSame = ($pkgNames | Select-Object -Unique).Count -eq 1 -and $pkgManifest -ne ''
+Check '包名在清单/脚本/工具/源码目录间一致且无旧包残留' `
+    ($pkgSame -and $pkgDirOk -and $pkgFallbackOk -and $legacy.Count -eq 0) `
+    "manifest=$pkgManifest fpsd=$pkgFpsd guard=$pkgGuard install=$pkgInstall verify=$pkgVerify 目录=$pkgDirOk 回退=$pkgFallbackOk 旧包残留=[$($legacy -join '; ')]"
 
 Write-Host ''
 if ($failed -gt 0) {

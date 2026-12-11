@@ -16,6 +16,11 @@
       3. 报版本更低 → 提示加 -AllowDowngrade（会带 -d 重装，仍保留数据）；
       4. 其它失败 → 原样抛出，不猜。
 
+    1.7.5 换过包名（旧名 → com.libai4hao.fpsoverlay），所以安装前先探一次旧包：
+    两个包共用 /data/local/tmp 下的 fpsd.sh / fpsd.pid / fps.txt，同时装着时后起的采集
+    进程会被单实例自检让位，现场表现是"旧版点得开但没有数"。默认只提示，要连带卸载
+    得显式加 -UninstallLegacy（卸载会清掉旧版的历史与悬浮窗授权，不替用户做这个决定）。
+
     overlay.state 与 fps.txt 不恢复：都是过程文件，Service 与采集脚本起来就会重写。
 
     安装一律带 --no-incremental：真机（Android 17 / 一加）实测，卸载后紧接着做
@@ -37,6 +42,12 @@
 .PARAMETER AllowDowngrade
     允许安装 versionCode 更低的包（adb install -d）。换签名失败时不需要它。
 
+.PARAMETER LegacyPkg
+    换包名之前的旧包名，默认 com.doubao.fpsoverlay。装之前探一下，装着就提示。
+
+.PARAMETER UninstallLegacy
+    发现旧包就直接卸载它（连带清掉旧版的历史 CSV 与悬浮窗授权）。不给这个开关只提示。
+
 .EXAMPLE
     pwsh -File tools\install-apk.ps1 build\app.apk
 
@@ -49,7 +60,9 @@ param(
     [string]$Apk,
     [string]$Adb,
     [string]$Serial,
-    [switch]$AllowDowngrade
+    [switch]$AllowDowngrade,
+    [string]$LegacyPkg = 'com.doubao.fpsoverlay',
+    [switch]$UninstallLegacy
 )
 
 $ErrorActionPreference = 'Stop'
@@ -75,6 +88,25 @@ $adb = Resolve-AdbPath -Given $Adb
 $dev = Select-AdbDevice -Devices (Get-AdbDeviceList -AdbPath $adb) -Serial $Serial
 Write-Step "设备 $dev"
 Write-Step "包 $apkFull（$size KB，sha256 $hash）"
+
+# ---- 换包名残留：旧包还在就提示（或按开关卸载） ----
+# 不默认卸载：旧版里可能还有没导出的历史，卸不卸由用户定；但不提示的话，现场
+# 只会表现成"新版装好了，旧图标点开没数"，很难联想到是两个采集进程在抢同一个 pid 文件。
+$legacy = Invoke-Adb @('shell', "pm list packages $LegacyPkg 2>/dev/null")
+if ($legacy.Ok -and $legacy.Text -match [regex]::Escape("package:$LegacyPkg")) {
+    if ($UninstallLegacy) {
+        Write-Step "手机里还装着旧包 $LegacyPkg，按 -UninstallLegacy 先卸载"
+        $lu = Invoke-Adb @('uninstall', $LegacyPkg)
+        if (-not $lu.Ok -or $lu.Text -match 'Failure') { throw "卸载旧包失败：$($lu.Text)" }
+        Write-Host '   旧包已卸载：它的 history/、悬浮窗权限、后台白名单一并清掉（数据本来也不通新版）' -ForegroundColor Yellow
+    } else {
+        Write-Host ''
+        Write-Host "注意：手机里还装着换包名之前的旧包 $LegacyPkg。" -ForegroundColor Yellow
+        Write-Host '      两版共用 /data/local/tmp 下的 fpsd.sh、fpsd.pid、fps.txt，同时装着会互相顶掉，' -ForegroundColor Yellow
+        Write-Host '      现场表现是"旧版点得开但没有数"。要连带卸载就重跑并加 -UninstallLegacy。' -ForegroundColor Yellow
+        Write-Host ''
+    }
+}
 
 # 增量安装（Incremental Install）在"卸载完紧接着装"这条路径上会挂住：
 # 真机（PKG110 / Android 17）实测 adb install 卡在 Performing Incremental Install 不返回，

@@ -156,7 +156,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 16 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 17 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -174,6 +174,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 14. `HistoryStore` 的 `LOW_FPS` / `GAP_SEC` / `SEG_MIN_SEC` 必须与 `data-format.md` 写的 45 / 30 秒 / 3 秒对得上（UI、汇总表、`-low` 导出共用这套口径，改一处忘一处就会各算各的）
 15. 汇总表头必须是 12 列、以 `max_interval_p95` 结尾，且文档提到该列名（`max_` 前缀就是为了不让人误读成重算的全局分位数）
 16. Shizuku 的清单四件套（provider / `V3_SUPPORT` meta-data / `API_V23` 权限 / `<queries>` 包名）与 `libs/` 里那两个必需的 jar 必须都在——没有 Gradle 的清单合并，少任何一条都能编过，但装机后 `pingBinder` 永远 false，现象只是"Shizuku 未运行"
+17. 包名必须在五处一致：`AndroidManifest.xml` 的 `package`、`fpsd.sh` 与 `fpsd_guard.sh` 的 `APP_PKG`、`install-apk.ps1` 与 `verify-device.ps1` 的 `$appPkg`；源码目录必须正好是 `app/src/<包名转路径>`；`OverlayService` 里那条 `/sdcard/Android/data/<pkg>/files` 回退路径也得跟包名一致。另外 `app/` `scripts/` `tools/` `tests/` `.github/` 里不许再出现旧包名 `com.doubao.*`——1.7.5 换包名时加的这一条，漏改任何一处都不会报错，只会让历史页一直空着。两个文件合法例外：`check.ps1` 自己的正则里有旧名、`install-apk.ps1` 的 `-LegacyPkg` 默认值和帮助文本要拿旧名去探手机；`docs/` 与 `CHANGELOG.md` 不在扫描范围，它们本来就要讲这段迁移
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 
