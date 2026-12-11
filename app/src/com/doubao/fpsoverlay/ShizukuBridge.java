@@ -130,7 +130,13 @@ final class ShizukuBridge {
         for (String name : SCRIPTS) {
             byte[] want = readAsset(ctx, name);
             File out = new File(dir, name);
-            if (out.isFile() && out.length() == want.length && sameContent(out, want)) continue;
+            if (out.isFile() && out.length() == want.length && sameContent(out, want)) {
+                // 内容没变就不重写（避免每次进来都动 FUSE），但可读位还是要保证：
+                // 上一版在这里直接 continue，外部把权限改坏之后 cp 会以 exit 2 失败，
+                // 报出来是"执行失败（退出码 2）"，看不出是权限问题。
+                out.setReadable(true, false);
+                continue;
+            }
             FileOutputStream fo = new FileOutputStream(out);
             try {
                 fo.write(want);
@@ -145,18 +151,33 @@ final class ShizukuBridge {
     }
 
     /**
-     * 释放脚本 → 复制到 /data/local/tmp → 起守护。必须在后台线程调用。
-     * 返回一句给人看的结果（成功也说一句，设置页直接显示）。
+     * 启动结果。以前只返回一句话，设置页无从判断成败，于是在"采集根本没起来"的时候
+     * 也把浮层拉起来了——用户看到角落里有数字（其实是上一次的残留），以为成功了。
+     * 现在把 ok 显式带出来：失败就不拉浮层。
      */
-    static String start(Context ctx) {
-        if (state(ctx) != State.READY) return "Shizuku " + stateText(state(ctx)) + "，未执行";
+    static final class StartResult {
+        final boolean ok;
+        final String msg;
+
+        StartResult(boolean ok, String msg) {
+            this.ok = ok;
+            this.msg = msg;
+        }
+    }
+
+    /**
+     * 释放脚本 → 复制到 /data/local/tmp → 起守护。必须在后台线程调用。
+     * 返回一句给人看的结果（成功也说一句，设置页直接显示）+ 成败标记。
+     */
+    static StartResult start(Context ctx) {
+        if (state(ctx) != State.READY) return new StartResult(false, "Shizuku " + stateText(state(ctx)) + "，未执行");
         File dir;
         try {
             int n = syncScripts(ctx);
             dir = scriptsDir(ctx);
             Log.i(TAG, "shizuku: 脚本已同步，写入 " + n + " 个，目录 " + dir);
         } catch (Throwable t) {
-            return "释放脚本失败：" + t.getMessage();
+            return new StartResult(false, "释放脚本失败：" + t.getMessage());
         }
 
         String src = dir.getAbsolutePath();
@@ -179,14 +200,14 @@ final class ShizukuBridge {
         long beforeAge = beatAgeMs();
         long beforeMod = beatModified();
         int code = runShell(sb.toString(), 8000);
-        if (code != 0) return "执行失败（退出码 " + code + "）";
+        if (code != 0) return new StartResult(false, "执行失败（退出码 " + code + "）");
         // 退出码只代表 cp/chmod 成功；守护真的起来要看心跳"前进"。
         // 只看 age <= 3s 分不清两件事：旧 guard 还在跑时心跳本来就新鲜，
         // 会把本次启动失败（setsid 没起来）报成成功。
         if (waitBeatAdvance(beforeMod, 6000)) {
-            return "已启动，脚本就绪（心跳前 " + (beforeAge < 0 ? "无" : beforeAge + "ms") + "）";
+            return new StartResult(true, "已启动，脚本就绪（心跳前 " + (beforeAge < 0 ? "无" : beforeAge + "ms") + "）");
         }
-        return "命令已执行，但 6 秒内心跳没有前进（检查 Shizuku 是否被系统限制）";
+        return new StartResult(false, "命令已执行，但 6 秒内心跳没有前进（检查 Shizuku 是否被系统限制）");
     }
 
     /** 采集心跳距今毫秒数；文件不存在返回 -1 */

@@ -58,6 +58,10 @@ public class SettingsActivity extends Activity {
     private LinearLayout statusBox;
     private String curPos = "";
     private String curMode = "";
+    /** 上一轮后台取到的 Shizuku 状态；null = 还没取到（首帧显示"检测中…"） */
+    private volatile ShizukuBridge.State shzStateCache;
+    /** 自检区里 Shizuku 那一行的右值，后台取到状态后就地改它，不整页重画 */
+    private TextView shzValue;
 
     /** Shizuku 授权结果回来时刷新自检区（授权框是另一个应用画的，只能等回调） */
     private final Shizuku.OnRequestPermissionResultListener permListener =
@@ -334,13 +338,19 @@ public class SettingsActivity extends Activity {
                 });
         // Shizuku 有四种状态，点一下做的事各不相同：没装/没运行/没授权/就绪。
         // 不把"启动"合并进这一行，是因为就绪之前点它什么也做不了，容易让人以为坏了。
-        final ShizukuBridge.State shzState = ShizukuBridge.state(this);
-        addStatus("Shizuku", ShizukuBridge.stateText(shzState),
+        // 状态读取要过 binder 与 Shizuku 的 provider（checkSelfPermission），那服务卡住时
+        // 会把设置页冻住几百毫秒：所以这里先用上一轮的缓存画，后台再取一次校准。
+        final ShizukuBridge.State shzState = shzStateCache;
+        shzValue = addStatus("Shizuku",
+                shzState == null ? "检测中…" : ShizukuBridge.stateText(shzState),
                 shzState == ShizukuBridge.State.READY ? C_ACCENT
-                        : (shzState == ShizukuBridge.State.NO_APP ? C_DIM : C_WARN),
+                        : (shzState == null || shzState == ShizukuBridge.State.NO_APP ? C_DIM : C_WARN),
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        switch (shzState) {
+                        // 点的时候用当下最新的缓存，而不是建这一行时的快照
+                        ShizukuBridge.State cur = shzStateCache;
+                        if (cur == null) cur = ShizukuBridge.State.NOT_RUNNING;
+                        switch (cur) {
                             case NO_APP:
                                 Toast.makeText(SettingsActivity.this,
                                         "没装 Shizuku：继续用电脑端 start-mobile 即可", Toast.LENGTH_LONG).show();
@@ -356,6 +366,7 @@ public class SettingsActivity extends Activity {
                         }
                     }
                 });
+        probeShizukuState();
 
         int files = 0;
         long bytes = 0;
@@ -396,8 +407,9 @@ public class SettingsActivity extends Activity {
     }
 
     /**
-     * 写 mode.txt 就算生效：浮层的读线程与 pos.txt 走同一条通路，500ms 内自己会看到，
-     * 不需要额外命令通道，也不会因为服务没在跑而报错（文件留着，下次起来照样是图表）。
+     * 写 mode.txt 就算生效：浮层的读线程与 pos.txt 走同一条通路，1 秒内自己会看到
+     * （读线程与 UI 各 500ms 一拍，最坏跨两拍），不需要额外命令通道，也不会因为
+     * 服务没在跑而报错（文件留着，下次起来照样是图表）。
      */
     private void writeMode(String mode) {
         if (PosFile.save(OverlayService.dataDir(this), "mode.txt", mode) != PosFile.Result.OK) {
@@ -419,7 +431,19 @@ public class SettingsActivity extends Activity {
 
     /** 用 Shizuku 起采集：释放脚本、复制到 /data/local/tmp、起守护，全在后台线程 */
     private void startCollect() {
-        final ShizukuBridge.State st = ShizukuBridge.state(this);
+        // state() 会走 binder 与 Shizuku 的 provider（pingBinder / checkSelfPermission），
+        // 那个服务卡住时能把设置页冻住几百毫秒。取状态也放后台，用户点一下按钮多这一跳没感觉。
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final ShizukuBridge.State st = ShizukuBridge.state(SettingsActivity.this);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { startCollectWith(st); }
+                });
+            }
+        }, "shizuku-state").start();
+    }
+
+    private void startCollectWith(ShizukuBridge.State st) {
         if (st != ShizukuBridge.State.READY) {
             Toast.makeText(this, "Shizuku " + ShizukuBridge.stateText(st) + "，先装好 / 启动 / 授权",
                     Toast.LENGTH_LONG).show();
@@ -430,12 +454,15 @@ public class SettingsActivity extends Activity {
         Toast.makeText(this, "正在通过 Shizuku 启动采集…", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             @Override public void run() {
-                final String msg = ShizukuBridge.start(SettingsActivity.this);
+                final ShizukuBridge.StartResult r = ShizukuBridge.start(SettingsActivity.this);
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
-                        Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_LONG).show();
-                        // 采集起来之后顺带把浮层也拉起来：不然"启动了但屏幕上什么都没有"
-                        startForegroundService(new Intent(SettingsActivity.this, OverlayService.class));
+                        Toast.makeText(SettingsActivity.this, r.msg, Toast.LENGTH_LONG).show();
+                        // 采集真起来之后才顺带拉浮层：没起来还拉，屏幕上会出现上一局的残留数字，
+                        // 用户以为成功了（浮层自己不会说"这是旧数据"）。
+                        if (r.ok) {
+                            startForegroundService(new Intent(SettingsActivity.this, OverlayService.class));
+                        }
                         refreshLater();
                     }
                 });
@@ -447,6 +474,36 @@ public class SettingsActivity extends Activity {
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override public void run() { refresh(); }
         }, 2500);
+    }
+
+    /**
+     * 后台取一次 Shizuku 状态再回主线程校准。
+     * 状态变了就整页重画（此时缓存已经更新，重画后再次 probe 会走"没变"分支，不会递归）；
+     * 没变就只改那一行的文字与颜色——那条路每进一次设置页都会走，不能每次都重建全页。
+     */
+    private void probeShizukuState() {
+        final TextView target = shzValue;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final ShizukuBridge.State st = ShizukuBridge.state(SettingsActivity.this);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing()) return;
+                        if (shzStateCache != st) {
+                            shzStateCache = st;
+                            refresh();
+                            return;
+                        }
+                        // target 可能已经被下一次 refresh 换掉了，那就别再改这个旧的
+                        if (target != null && target == shzValue) {
+                            target.setText(ShizukuBridge.stateText(st));
+                            target.setTextColor(st == ShizukuBridge.State.READY ? C_ACCENT
+                                    : (st == ShizukuBridge.State.NO_APP ? C_DIM : C_WARN));
+                        }
+                    }
+                });
+            }
+        }, "shizuku-probe").start();
     }
 
     /** overlay.state 里的 beat（秒）；文件没有或读不出时返回 -1 */
@@ -470,7 +527,8 @@ public class SettingsActivity extends Activity {
         return -1;
     }
 
-    private void addStatus(String k, String v, int color, View.OnClickListener click) {
+    /** 加一行"键 → 值"；返回右边那个 TextView，给需要稍后再改值的地方用（如 Shizuku 状态） */
+    private TextView addStatus(String k, String v, int color, View.OnClickListener click) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -486,6 +544,7 @@ public class SettingsActivity extends Activity {
             row.setOnClickListener(click);
         }
         statusBox.addView(row);
+        return right;
     }
 
     private String readPos() {
