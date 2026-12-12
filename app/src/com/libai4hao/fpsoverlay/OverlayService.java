@@ -13,6 +13,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -48,6 +50,8 @@ public class OverlayService extends Service {
     /** 没拿到悬浮窗权限时 addView 必然失败，按这个间隔重试，授权后自动出现 */
     private static final long ADD_RETRY_MS = 3000;
     private static final int ADD_RETRY_MAX = 40;
+    /** 没有悬浮窗权限时多久重看一次（这个状态下不停服务，见 addRetryTask） */
+    private static final long PERM_RECHECK_MS = 30000;
     /**
      * 服务健康状态文件（与 pos.txt 同目录）：看护脚本靠它区分"App 进程在"和"Service 真的在跑"。
      * 只按 pidof 判活的话，addView 重试到上限后 stopSelf() 的服务会被当成"已恢复"。
@@ -106,6 +110,10 @@ public class OverlayService extends Service {
      * 之后才消费到"命令之前读出来的"那份样本——里面是旧位置，usePos 会拿它把刚设好的位置
      * 又切回去（真机上表现为"选了右下角，一秒钟后自己跳回左上角"）。比这个时刻更早产出的
      * 样本直接丢弃。
+     *
+     * 记的是 {@link SystemClock#elapsedRealtime()}（开机以来的单调毫秒），不是墙钟：
+     * 手动校时或 NTP 回拨会让墙钟倒退，`s.at < cmdAt` 从此恒成立，浮层就停在原地再也不刷了。
+     * 只有跟文件 mtime 比新鲜度的地方才用墙钟——mtime 本身是墙钟。
      */
     private volatile long cmdAt = 0;
     /** 读线程停摆（FUSE 卡住等）后置位，恢复时强制重刷一次 */
@@ -118,7 +126,7 @@ public class OverlayService extends Service {
      * 这样"读文件"这一步再慢也卡不到 UI 线程，卡住时最多表现为样本变旧。
      */
     private static final class Sample {
-        final long at;          // 产出这份样本的时刻
+        final long at;          // 产出这份样本的时刻（单调毫秒，与 cmdAt 同一口径）
         final String pos;       // pos.txt 的内容，null 表示读不到
         final int fps;          // >= 0 有效；-1 表示该隐藏
         final int hz;           // 本窗口内有新增帧的最高刷新率，0 表示没拿到
@@ -153,7 +161,7 @@ public class OverlayService extends Service {
             try {
                 // 主线程只读内存里的样本：不做任何文件 IO，FUSE 再慢也卡不住 UI
                 Sample s = sample;
-                long now = System.currentTimeMillis();
+                long now = SystemClock.elapsedRealtime();   // 与 sample.at / bornAt 同口径，见 cmdAt
                 if (s == null) {
                     if (!stalled && now - bornAt > STALE_MS) {
                         stalled = true;
@@ -182,8 +190,19 @@ public class OverlayService extends Service {
         @Override
         public void run() {
             if (stopping || attached) return;
+            // 没有悬浮窗权限就别按 3 秒一次空转：guard 见心跳没了就唤醒，起来又重试 40 次再停，
+            // 表现是"每两分钟自停自起"、通知反复闪、日志每轮刷一遍。这里留在原地、半分钟看一次，
+            // 用户去设置页点开之后下一次检查就挂上了。
+            if (!Settings.canDrawOverlays(OverlayService.this)) {
+                if (addRetry < ADD_RETRY_MAX) Log.w(TAG, "缺少悬浮窗权限：等用户授权（每 30 秒重看）");
+                addRetry = 0;
+                showIdle("缺少悬浮窗权限：设置 → 特殊应用权限 → 悬浮窗");
+                h.removeCallbacks(this);
+                h.postDelayed(this, PERM_RECHECK_MS);
+                return;
+            }
             if (addRetry >= ADD_RETRY_MAX) {
-                Log.w(TAG, "重试 " + ADD_RETRY_MAX + " 次仍无法添加浮层，退出；请检查悬浮窗权限");
+                Log.w(TAG, "有悬浮窗权限但仍加不上浮层（" + ADD_RETRY_MAX + " 次），退出");
                 stopSelf();
                 return;
             }
@@ -206,7 +225,7 @@ public class OverlayService extends Service {
         if (pos != null) {
             Log.i(TAG, "收到位置命令 " + pos);
             // 先打时间戳：这之后读线程读到的 pos.txt 一定是新值（MainActivity 先写文件后发命令）
-            cmdAt = System.currentTimeMillis();
+            cmdAt = SystemClock.elapsedRealtime();
             if ("off".equals(pos)) { shutdown(); return START_NOT_STICKY; }
             curPos = pos;
             // 没挂载时也要把 lp 更新掉：授权是异步的（addRetry 每 3s 重试一次），
@@ -247,7 +266,7 @@ public class OverlayService extends Service {
             startForeground(1, n);
         }
         buildOverlay();
-        bornAt = System.currentTimeMillis();
+        bornAt = SystemClock.elapsedRealtime();
         startReader();
         h.post(tick);
     }
@@ -262,10 +281,11 @@ public class OverlayService extends Service {
             @Override
             public void run() {
                 while (!stopping) {
-                    long t = System.currentTimeMillis();
-                    if (t - lastStateAt >= STATE_EVERY_MS) {
-                        lastStateAt = t;
-                        writeState(t);
+                    // 节流用单调钟：墙钟被回拨时 lastStateAt 会停在"未来"，状态文件几十秒不更新，guard 就判"失联"反复唤醒。落盘的时间戳仍用墙钟——人按真实时间读它。
+                    long mono = SystemClock.elapsedRealtime();
+                    if (mono - lastStateAt >= STATE_EVERY_MS) {
+                        lastStateAt = mono;
+                        writeState(System.currentTimeMillis());
                     }
                     try {
                         sample = makeSample();
@@ -519,7 +539,10 @@ public class OverlayService extends Service {
 
     /** 读线程里跑：读两份 fps.txt + pos.txt + mode.txt，判新鲜度，产出样本。除了日志不碰任何 UI */
     private Sample makeSample() {
-        long now = System.currentTimeMillis();
+        // 两个钟各司其职：mono 记样本时刻（与 cmdAt 同口径，校时回拨也不影响先后判断）；
+        // wall 只用来和 mtime 比"多久没更新"——mtime 自己就是墙钟。
+        long mono = SystemClock.elapsedRealtime();
+        long wall = System.currentTimeMillis();
         String pos = readFirstLine(new File(dir(), "pos.txt"));
         // 显示形态也走文件：设置页写 minimal / standard / chart，读线程与 pos.txt
         // 同一条通路取，不新增 binder 与广播。读不到（老版本没有这个文件）按极简，
@@ -535,22 +558,22 @@ public class OverlayService extends Service {
             }
         });
 
-        long newestAge = now - cands[0].lastModified();
+        long newestAge = wall - cands[0].lastModified();
         if (newestAge > STALE_MS) {
-            return new Sample(now, pos, -1, 0, null, null, null, mode, null, newestAge, 0,
+            return new Sample(mono, pos, -1, 0, null, null, null, mode, null, newestAge, 0,
                     "读数过期（最新 " + cands[0].getPath() + " 已 " + newestAge + "ms 未更新）");
         }
 
         for (File f : cands) {
             long mod = f.lastModified();
-            long age = now - mod;
+            long age = wall - mod;
             if (age > STALE_MS) break;              // 后面的只会更旧，不用再看
             String line = readFirstLine(f);
             if (line == null) continue;             // 读不到（权限 / 空文件），试下一份
             String[] p = line.trim().split("\\s+");
             // "--" 表示游戏不在前台：这份是新鲜的，按它隐藏，不要拿另一份的旧数字顶上
             if (p.length >= 1 && "--".equals(p[0])) {
-                return new Sample(now, pos, -1, 0, null, null, null, mode, f.getPath(), age, 0,
+                return new Sample(mono, pos, -1, 0, null, null, null, mode, f.getPath(), age, 0,
                         "读数为 --（" + f.getPath() + "）");
             }
             int fps;
@@ -559,10 +582,10 @@ public class OverlayService extends Service {
             if (p.length >= 2) {
                 try { hz = (int) Float.parseFloat(p[1]); } catch (Throwable ignored) { }
             }
-            return new Sample(now, pos, fps, hz, Reading.frameTime(p),
+            return new Sample(mono, pos, fps, hz, Reading.frameTime(p),
                     Reading.jankPercent(p), Reading.tempC(p), mode, f.getPath(), age, mod, null);
         }
-        return new Sample(now, pos, -1, 0, null, null, null, mode, null, 0, 0, "两份读数都不可用");
+        return new Sample(mono, pos, -1, 0, null, null, null, mode, null, 0, 0, "两份读数都不可用");
     }
 
     /** 帧间隔列的解析见 {@link Reading#frameTime(String[])}：纯函数，单测在 tests/java */

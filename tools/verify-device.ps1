@@ -61,8 +61,13 @@ $statePath = "/sdcard/Android/data/$appPkg/files/overlay.state"
 $fpsPath = "/sdcard/Android/data/$appPkg/files/fps.txt"
 $results = @()
 
-function Add-Check([string]$Name, [bool]$Ok, [string]$Detail) {
-    $script:results += [pscustomobject]@{ Name = $Name; Ok = $Ok; Detail = $Detail }
+function Add-Check([string]$Name, [bool]$Ok, [string]$Detail, [switch]$Warn) {
+    $script:results += [pscustomobject]@{ Name = $Name; Ok = $Ok; Detail = $Detail; Warn = [bool]$Warn }
+    if (-not $Ok -and $Warn) {
+        Write-Host "WARN  $Name" -ForegroundColor Yellow
+        if ($Detail) { Write-Host "        $Detail" -ForegroundColor DarkYellow }
+        return
+    }
     if ($Ok) {
         Write-Host "PASS  $Name" -ForegroundColor Green
     } else {
@@ -188,7 +193,7 @@ $cost = [int]((Get-Date) - $t0).TotalMilliseconds
 Add-Check '唤醒后心跳在前进（8 秒内）' ([bool]$advanced) `
     "beat $beat0 -> $beat1（${cost}ms 内没等到；Service 停了，或进程被系统冻结没解开——见上面的冻结状态）"
 Add-Check '浮层已挂载（attached=1）' ($st -ne $null -and $st.Attached) `
-    "attached=0 retry=$($st.Retry)：多半是悬浮窗权限没开，或 addView 还在重试"
+    "attached=0 retry=$($st.Retry)：多半是悬浮窗权限没开（重装 / 换包名之后一定会被收回），或 addView 还在重试" -Warn
 
 # 只验格式，不验新鲜度：新鲜度是 start-mobile 自检的职责，这里不重复一套口径
 # 1.6.0 起协议是五列，第 3–5 列可缺省（老脚本），正则与 Common.ps1 的 Get-SmokeCheckState 同一口径
@@ -247,12 +252,13 @@ if ($SkipLifecycle) {
 }
 
 Write-Host ''
-$failed = @($results | Where-Object { -not $_.Ok })
+$failed = @($results | Where-Object { -not $_.Ok -and -not $_.Warn })
+$warned = @($results | Where-Object { -not $_.Ok -and $_.Warn })
 if ($failed.Count -gt 0) {
-    Write-Host "设备冒烟：通过 $(@($results).Count - $failed.Count)，失败 $($failed.Count)" -ForegroundColor Red
+    Write-Host "设备冒烟：通过 $(@($results).Count - $failed.Count - $warned.Count)，警告 $($warned.Count)，失败 $($failed.Count)" -ForegroundColor Red
     exit 1
 }
-Write-Host "设备冒烟：通过 $(@($results).Count)，失败 0" -ForegroundColor Green
+Write-Host "设备冒烟：通过 $(@($results).Count - $warned.Count)，警告 $($warned.Count)，失败 0" -ForegroundColor Green
 Write-Host '注意：游戏内帧率、冻结解冻、120/60Hz 切换仍要人看一眼（见 docs/testing.md）。' -ForegroundColor DarkGray
 # 显式 exit 0：被别的脚本用 & 调用时，不写会保留上一条外部命令的 $LASTEXITCODE
 exit 0

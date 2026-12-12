@@ -84,14 +84,14 @@ adb shell "date -r /data/local/tmp/fpsd.beat +%s; date +%s"    # 心跳不走了
 
 ## 进程在，浮层却一直不出现（Service 自己停了）
 
-`pidof` 有值不代表服务在跑：`addView` 重试到上限（约两分钟，通常是还没给悬浮窗权限）后 `OverlayService` 会 `stopSelf()`。看状态文件：
+`pidof` 有值不代表服务在跑：有悬浮窗权限却仍 `addView` 不上时，`OverlayService` 重试到上限（约两分钟）后会 `stopSelf()`。**没权限的情况相反**：服务会原地留着、每 30 秒重看一次权限，`retry` 停在 0 附近，不会再自停自起。看状态文件：
 
 ```powershell
 adb shell cat /sdcard/Android/data/com.libai4hao.fpsoverlay/files/overlay.state
 # beat=1766000000 attached=0 retry=40 stopping=0 pos=top_left
 ```
 
-- `beat` 是服务心跳（epoch 秒），超过 30 秒没更新就是服务没在跑；`attached=0` 且 `retry` 接近 40 说明窗口一直加不上 → 去开悬浮窗权限
+- `beat` 是服务心跳（epoch 秒），超过 30 秒没更新就是服务没在跑；`attached=0` 就是没浮层——`retry` 接近 40 说明"有权限也加不上"，`retry≈0` 说明在等授权（`Settings → 特殊应用权限 → 悬浮窗`），两种情况都先去开权限再看
 - `stopping=1` 是用户点过「关闭浮层」，guard 不会拉起；把 `pos.txt` 改回位置即可
 - guard 的恢复动作有退避：权限被拒（`appops get com.libai4hao.fpsoverlay SYSTEM_ALERT_WINDOW` 为 `deny`）或游戏不在前台时不拉起，两次尝试至少隔 120 秒
 

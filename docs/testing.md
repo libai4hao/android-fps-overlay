@@ -136,7 +136,7 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 
 1. 设备在线、App 已安装、`files/overlay.state` 可读（顺带打印 `cgroup.freeze` 冻结状态）
 2. 唤醒 App 后 `beat` 在 8 秒内前进（Service 没停、没死）
-3. `attached=1`（为 0 且 `retry>0` 时提示悬浮窗权限）
+3. `attached=1`（为 0 且 `retry>0` 时提示悬浮窗权限）。**这条只给 WARN，不算失败**：重装、换包名、清数据之后悬浮窗权限一定会被收回，那时 `attached=0` 是"等人去点一次授权"，不是回归。退出码只看其余几条，`WARN` 单独计数。
 4. 发 `--es pos off` 后 20 秒内 `stopping=1`，且心跳停止；没落盘就唤醒重发一次再等 15 秒（冻结的进程会丢首发的 intent）
 5. 再等 35 秒（比 guard 的 30 秒失联阈值多 5 秒），心跳仍不变——用户关了就不许自己复活
 6. 发 `--es pos top_left` 后 12 秒内 `stopping` 归零、心跳恢复

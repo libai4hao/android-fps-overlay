@@ -160,7 +160,7 @@ alpha = 0.8f;
 - `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在就 `am start --ez silent true`（静默模式，不弹界面）；进程在但服务没在跑（`overlay.state` 心跳过期）就先发广播、再退回 `am start`；进程被冻住则先发显式广播 `com.libai4hao.fpsoverlay.WAKE` 唤醒前台服务，广播解不开才退回 `am start`
 - 采集进程用 `setsid` 启动，父进程挂到 init 下，`adb disconnect` 后继续运行
 
-**`pidof` 不等于服务健康。** `OverlayService` 在 `addView` 重试到上限（约两分钟，用户在打游戏、还没来得及开悬浮窗权限）之后会 `stopSelf()`：进程还在、Service 已经停了。guard 只看 `pidof` 就会认为"已恢复"，之后要么靠用户手动重开 App，要么一直没浮层。现在服务在读线程里每 2 秒往 `files/overlay.state` 写一行 `beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`（先写 `.tmp` 再改名，guard 不会读到半截）。guard 的判定顺序是：
+**`pidof` 不等于服务健康。** `OverlayService` 在 `addView` 一直失败时会走到"加不上浮层"这条路：**没有悬浮窗权限时不停服务**——原地每 30 秒重看一次权限（用户去设置页点开之后就自己挂上），否则 guard 见心跳消失就唤醒、起来又重试一轮，变成"每两分钟自停自起"，通知反复闪；只有"有权限却仍然加不上"才在重试到上限（约两分钟）后 `stopSelf()`：进程还在、Service 已经停了。guard 只看 `pidof` 就会认为"已恢复"，之后要么靠用户手动重开 App，要么一直没浮层。现在服务在读线程里每 2 秒往 `files/overlay.state` 写一行 `beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`（先写 `.tmp` 再改名，guard 不会读到半截）。guard 的判定顺序是：
 
 | 状态文件 | 判定 | 动作 |
 | --- | --- | --- |
