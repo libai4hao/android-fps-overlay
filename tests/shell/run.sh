@@ -541,10 +541,12 @@ rm -rf "$s/thermal"; mk_zone thermal_zone80 battery 27900; mk_zone thermal_zone5
 sim_run temp - 99999999999999 1000.000 12
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
 eq '温度取电池节点，毫摄氏度归一成整数' '27' "$got"
+got=$(awk '{print $6}' "$s/dlt/fps.txt")
+eq '电池节点的来源标 BAT' 'BAT' "$got"
 
-# 列数不能变：App 靠列数取数，多一列少一列都会错位
+# 列数不能变：App 靠列数取数，多一列少一列都会错位（1.7.7 起第 6 列是温度来源）
 got=$(awk '{print NF}' "$s/dlt/fps.txt")
-eq '读数仍是五列' '5' "$got"
+eq '读数是六列' '6' "$got"
 
 # 低温：8500 = 8.5℃。旧版按量级猜单位（>=1000 就当百分之一度）会算成 85℃，
 # 冬天 / 空调房 / 室外导航整屏假高温——这条用例就是为了钉住"只按 milli-degree 解释"。
@@ -560,6 +562,8 @@ rm -rf "$s/thermal"; echo 279 > "$s/batt_temp"
 sim_run tempds - 99999999999999 1000.000 8
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
 eq '没有 thermal 节点时退到 dumpsys battery' '27' "$got"
+got=$(awk '{print $6}' "$s/dlt/fps.txt")
+eq '兜底源也是电池温度，标 BAT' 'BAT' "$got"
 
 # 兜底源也没有传感器（0）：不能显示成 0℃
 sim_setup tempdszero
@@ -567,6 +571,8 @@ rm -rf "$s/thermal"; echo 0 > "$s/batt_temp"
 sim_run tempdszero - 99999999999999 1000.000 8
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
 eq 'dumpsys 给 0 时写 -' '-' "$got"
+got=$(awk '{print $6}' "$s/dlt/fps.txt")
+eq '没有温度时来源也是 -' '-' "$got"
 
 # 白名单全没命中（其他厂商给电池温度起别的名字）时退到带 batt 的节点
 sim_setup tempfuzzy
@@ -574,23 +580,47 @@ rm -rf "$s/thermal"; mk_zone thermal_zone3 batt_therm 31500
 sim_run tempfuzzy - 99999999999999 1000.000 8
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
 eq '白名单没命中时退回 *batt* 节点' '31' "$got"
+got=$(awk '{print $6}' "$s/dlt/fps.txt")
+eq '*batt* 兜底也标 BAT' 'BAT' "$got"
 
-# 只有 SoC / CPU / 皮肤节点、没有电池节点时，不能拿它们顶电池温度：浮层第 5 列写的就是
-# 电池温度，把 SoC 的 45℃ 标成电池温度比不显示更误导（1.7.4 复核发现）。
-# 这类 ROM 退到 dumpsys battery；两个都没有就写 "-"。
+# 没有电池 thermal 节点、但 dumpsys battery 读得到：电池温度是这一栏的本意，
+# 比 SoC / CPU 节点更贴题，所以 dumpsys 先于 SoC 兜底（1.7.7 的取值顺序）。
 sim_setup tempsoc
 rm -rf "$s/thermal"; mk_zone thermal_zone12 cpuss-0 45000; mk_zone thermal_zone13 skin-msm-therm 41000
 echo 315 > "$s/batt_temp"
 sim_run tempsoc - 99999999999999 1000.000 8
-got=$(awk '{print $5}' "$s/dlt/fps.txt")
-eq '没有电池节点时不把 CPU/皮肤温度当电池温度' '31' "$got"
+got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
+eq '有 dumpsys 电池温度时优先用它，不拿 CPU 节点顶' '31 BAT' "$got"
 
+# 电池什么都读不到、只剩 CPU 节点：值可以显示，但必须标 CPU（不冒充电池）
 sim_setup tempsocnone
 rm -rf "$s/thermal"; mk_zone thermal_zone12 cpuss-0 45000
 echo '-' > "$s/batt_temp"
 sim_run tempsocnone - 99999999999999 1000.000 8
-got=$(awk '{print $5}' "$s/dlt/fps.txt")
-eq '没有电池温度可读时写 -，不拿 SoC 顶替' '-' "$got"
+got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
+eq '只有 CPU 节点时显示 CPU 温度并标 CPU' '45 CPU' "$got"
+
+sim_setup tempsoconly
+rm -rf "$s/thermal"; mk_zone thermal_zone57 socd 46000
+echo '-' > "$s/batt_temp"
+sim_run tempsoconly - 99999999999999 1000.000 8
+got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
+eq '只有 socd 节点时标 SOC' '46 SOC' "$got"
+
+# 电池节点与 SoC 节点同时在：电池优先，SoC 只在没有电池节点时才用
+sim_setup tempboth
+rm -rf "$s/thermal"; mk_zone thermal_zone80 battery 27900; mk_zone thermal_zone57 socd 46000
+sim_run tempboth - 99999999999999 1000.000 8
+got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
+eq '电池节点优先于 SoC 节点' '27 BAT' "$got"
+
+# 皮肤温度不是 SoC / CPU，也不是电池：不认，宁缺毋滥（标错来源等于没说真话）
+sim_setup tempskin
+rm -rf "$s/thermal"; mk_zone thermal_zone13 skin-msm-therm 41000
+echo '-' > "$s/batt_temp"
+sim_run tempskin - 99999999999999 1000.000 8
+got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
+eq '只有皮肤温度节点时写 -，不当成任何来源' '- -' "$got"
 
 # 传感器没接：0 与 -273000 都不能显示成 0℃ / -273℃（比不显示更误导）
 sim_setup tempzero
@@ -612,7 +642,7 @@ sim_run tempmiss - 99999999999999 1000.000 8
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
 eq '没有 thermal 节点时温度写 -，读数照常' '-' "$got"
 got=$(awk '{print NF}' "$s/dlt/fps.txt")
-eq '没有温度时仍是五列' '5' "$got"
+eq '没有温度时仍是六列' '6' "$got"
 
 # ---------- 换游戏：脚本里除部署时写入的包名，没有第二处认某款游戏 ----------
 #

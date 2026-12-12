@@ -132,24 +132,26 @@ public class OverlayService extends Service {
         final int hz;           // 本窗口内有新增帧的最高刷新率，0 表示没拿到
         final String ft;        // 帧间隔 P95（"16.0" 这种），null 表示这一拍没有有效窗口
         final String jank;      // 卡顿占比（"1.2"），null 表示没有数据
-        final String temp;      // 电池温度（"41"），null 表示没有数据
+        final String temp;      // 温度（"41"），null 表示没有数据
+        final String tempSrc;   // 温度来源：BAT / SOC / CPU，null 表示老脚本（按电池显示）
         final String mode;      // mode.txt 的内容（chart / compact），null 表示读不到
         final String path;      // 读数来源文件
         final long age;         // 采样时该文件已多久没更新
         final long stamp;       // 读数文件的 mtime，一份文件 = 一拍；0 表示没有读数
         final String why;       // 隐藏原因
 
-        Sample(long at, String pos, int fps, int hz, String ft, String jank, String temp, String mode,
-               String path, long age, long stamp, String why) {
+        Sample(long at, String pos, int fps, int hz, String ft, String jank, String temp, String tempSrc,
+               String mode, String path, long age, long stamp, String why) {
             this.at = at; this.pos = pos; this.fps = fps; this.hz = hz;
-            this.ft = ft; this.jank = jank; this.temp = temp; this.mode = mode;
+            this.ft = ft; this.jank = jank; this.temp = temp; this.tempSrc = tempSrc; this.mode = mode;
             this.path = path; this.age = age; this.stamp = stamp; this.why = why;
         }
 
         boolean sameAs(Sample o) {
             if (o == null) return false;
             return fps == o.fps && hz == o.hz && eq(pos, o.pos) && eq(path, o.path) && eq(why, o.why)
-                    && eq(ft, o.ft) && eq(jank, o.jank) && eq(temp, o.temp) && eq(mode, o.mode);
+                    && eq(ft, o.ft) && eq(jank, o.jank) && eq(temp, o.temp) && eq(tempSrc, o.tempSrc)
+                    && eq(mode, o.mode);
         }
 
         private static boolean eq(String a, String b) { return a == null ? b == null : a.equals(b); }
@@ -560,7 +562,7 @@ public class OverlayService extends Service {
 
         long newestAge = wall - cands[0].lastModified();
         if (newestAge > STALE_MS) {
-            return new Sample(mono, pos, -1, 0, null, null, null, mode, null, newestAge, 0,
+            return new Sample(mono, pos, -1, 0, null, null, null, null, mode, null, newestAge, 0,
                     "读数过期（最新 " + cands[0].getPath() + " 已 " + newestAge + "ms 未更新）");
         }
 
@@ -573,7 +575,7 @@ public class OverlayService extends Service {
             String[] p = line.trim().split("\\s+");
             // "--" 表示游戏不在前台：这份是新鲜的，按它隐藏，不要拿另一份的旧数字顶上
             if (p.length >= 1 && "--".equals(p[0])) {
-                return new Sample(mono, pos, -1, 0, null, null, null, mode, f.getPath(), age, 0,
+                return new Sample(mono, pos, -1, 0, null, null, null, null, mode, f.getPath(), age, 0,
                         "读数为 --（" + f.getPath() + "）");
             }
             int fps;
@@ -583,9 +585,9 @@ public class OverlayService extends Service {
                 try { hz = (int) Float.parseFloat(p[1]); } catch (Throwable ignored) { }
             }
             return new Sample(mono, pos, fps, hz, Reading.frameTime(p),
-                    Reading.jankPercent(p), Reading.tempC(p), mode, f.getPath(), age, mod, null);
+                    Reading.jankPercent(p), Reading.tempC(p), Reading.tempSource(p), mode, f.getPath(), age, mod, null);
         }
-        return new Sample(mono, pos, -1, 0, null, null, null, mode, null, 0, 0, "两份读数都不可用");
+        return new Sample(mono, pos, -1, 0, null, null, null, null, mode, null, 0, 0, "两份读数都不可用");
     }
 
     /** 帧间隔列的解析见 {@link Reading#frameTime(String[])}：纯函数，单测在 tests/java */
@@ -660,6 +662,12 @@ public class OverlayService extends Service {
         }
         if (s.temp != null) {
             if (meta.length() > 0) meta.append(" · ");
+            // 来源只在"不是电池"时标出来：电池温度是这一栏的默认含义（1.6 起一直是电池），
+            // 每拍都写"电池"只是白占宽度；而没有电池节点的 ROM 上退到 SoC / CPU 时，
+            // 不标来源就是把 45℃ 的 SoC 冒充成电池温度——前两行是"帧""卡"前缀，这里同样加前缀。
+            if ("SOC".equals(s.tempSrc)) meta.append("SoC");
+            else if ("CPU".equals(s.tempSrc)) meta.append("CPU");
+            else meta.append("电池");
             meta.append(s.temp).append('℃');
         }
         if (meta.length() > 0) {

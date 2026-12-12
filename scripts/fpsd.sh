@@ -8,8 +8,9 @@
 #   2) 结果写给浮层 App（共享文件），同时每秒追加一行 CSV 便于事后复盘
 #
 # 产物：
-#   /sdcard/Android/data/<APP_PKG>/files/fps.txt   "<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"，
-#                                                  游戏不在前台时 "-- 0"；各项算不出来时写 "-"
+#   /sdcard/Android/data/<APP_PKG>/files/fps.txt   "<fps> <hz> <帧间隔P95> <卡顿%> <温度℃> <温度来源>"，
+#                                                  游戏不在前台时 "-- 0"；各项算不出来时写 "-"，
+#                                                  温度来源是 BAT / SOC / CPU（1.7.7 起）
 #   /data/local/tmp/fps.txt                        同一份内容的镜像（0644，App 优先读）
 #   /data/local/tmp/fpsd.beat                      采集心跳，每拍无条件刷新，给守护脚本判活
 #   /data/local/tmp/fpsd-hist.txt                  最近 10 拍的直方图窗口（算 P95 用）
@@ -38,16 +39,28 @@ AWK_PCT=/data/local/tmp/frame_pct.awk
 # 名字因厂商而异：高通常见 battery / cpuss-0 / skin-msm-therm，MTK 常见 mtktsbattery /
 # mtktscpu，三星常见 battery。这里只写"电池温度"的几个精确名，其余靠下面的 *batt* 兜底。
 #
-# 只认电池：浮层显示的第 5 列就是电池温度，把 socd / cpuss-0 / skin-msm-therm 放进白名单，
-# 等于在没有电池节点的 ROM 上把 SoC / CPU / 皮肤温度标成电池温度（1.7.4 复核发现）。
-# 那些节点确实不是电池的，宁可退到 dumpsys battery（真实电池温度），没有就写 "-"。
+# 分三层，每层都带来源标签（浮层据此写"电池41℃"还是"SoC45℃"）：
+#   1) 电池精确名 battery / battery_therm / mtktsbattery，再退到 type 里带 *batt* 的节点 → BAT
+#   2) 都没有就问 dumpsys battery（0.1℃ 口径）→ BAT
+#   3) 电池一个都读不到，才退 SoC / CPU 白名单（socd / cpuss-0 …）→ SOC / CPU
+#
+# 为什么必须带标签：把 socd / cpuss-0 的值直接写进第 5 列，等于在没有电池节点的 ROM 上
+# 把 45℃ 的 SoC 标成电池温度（1.7.4 复核发现），比写 "-" 更误导。宁缺毋滥，但也别把
+# 好不容易读到的温度直接丢掉——标上来源就是真话。皮肤温度（skin-msm-therm）既不是电池
+# 也不是 SoC/CPU，不在任何一层里，读不到就写 "-"。
 #
 # 单位只按 milli-degree 解释（÷1000），不再按量级猜：
 #   27900 → 27℃   8500 → 8℃   33500 → 33℃
 # 旧版按量级猜（>=1000 就当百分之一度），8.5℃ 会算成 85℃——冬天、空调房、室外导航
 # 整屏假高温。真正的 mV 节点（如 vbat 4185）本来就不在这份白名单里，不需要为它猜单位。
 # 白名单与 *batt* 兜底都没命中时，再问 dumpsys battery（0.1℃ 口径，见 read_temp_dumpsys）。
+# 三层都是电池温度，优先级从高到低；读到的值一律标 BAT（见下面的 TEMP_SRC）。
 TEMP_TYPES="battery battery_therm mtktsbattery"
+# 电池节点一个都没有的 ROM，才退到 SoC / CPU 节点，并**标上来源**（SOC / CPU）：
+# 浮层原来只写"45℃"，在那类机器上会被当成电池温度——电池 45℃ 和 SoC 45℃ 是两件严重
+# 程度完全不同的事。宁可显示"电池 -"，也不把 SoC 冒充电池；真要显示就老实标 SOC。
+TEMP_SOC_TYPES="socd soc_therm soc-thermal soc_max"
+TEMP_CPU_TYPES="cpuss-0 cpuss-1 cpuss-2 cpu-0-0 cpu-therm cpu-therm-0"
 # thermal 根目录：真机是 /sys/class/thermal，单测用假目录注入（导出即可覆盖）
 TEMP_ROOT=${TEMP_ROOT:-/sys/class/thermal}
 # 每 5 拍读一次：温度是慢变量，1 秒一次只是白开 5 倍的 cat
@@ -184,6 +197,15 @@ hist_path() {
 TEMP_ZONE=""
 TEMP_SCANNED=0
 TEMP_VAL="-"
+# 这一拍温度的来源：BAT（电池）/ SOC / CPU，读不到时是 "-"。
+# 浮层拿它决定写"电池41℃"还是"SoC45℃"；老脚本发的五行读数没有这一列，App 按 BAT 处理。
+TEMP_SRC="-"
+# 命中的节点类别，与 TEMP_SRC 分开：TEMP_SRC 每拍都可能被置回 "-"，类别扫一次就定下来
+TEMP_KIND=""
+# 非电池节点（SoC / CPU）单独存：只有在"电池那几层都读不到"时才用它。
+# 不能直接塞进 TEMP_ZONE —— 那会让 dumpsys battery 这条真电池温度被 SoC 抢先。
+TEMP_OTHER_ZONE=""
+TEMP_OTHER_KIND=""
 
 # thermal 白名单一个都没命中时的兜底：问 battery service。
 # dumpsys battery 的 temperature 单位是 0.1℃（Android 官方口径，跨机型统一），
@@ -204,7 +226,25 @@ read_temp_dumpsys() {
   }')
   [ -n "$t" ] || return 1
   TEMP_VAL=$t
+  TEMP_SRC=BAT
   return 0
+}
+
+# thermal_zone*/type 等于白名单里某一项时，把 zone 路径与类别写进 TEMP_ZONE / TEMP_KIND。
+# 参数：类别 白名单各项…（命中返回 0）
+match_zone() {
+  kind=$1
+  shift
+  for want in "$@"; do
+    for f in "$TEMP_ROOT"/thermal_zone*/type; do
+      [ -r "$f" ] || continue
+      [ "$(cat "$f" 2>/dev/null)" = "$want" ] || continue
+      TEMP_ZONE=${f%/type}
+      TEMP_KIND=$kind
+      return 0
+    done
+  done
+  return 1
 }
 
 read_temp() {
@@ -212,34 +252,44 @@ read_temp() {
   # 不该每 5 拍再扫一遍，那是每秒 20 个 fork 白烧。
   if [ "$TEMP_SCANNED" = "0" ]; then
     TEMP_SCANNED=1
-    for want in $TEMP_TYPES; do
-      for f in "$TEMP_ROOT"/thermal_zone*/type; do
-        [ -r "$f" ] || continue
-        [ "$(cat "$f" 2>/dev/null)" = "$want" ] || continue
-        TEMP_ZONE=${f%/type}
-        break
-      done
-      if [ -n "$TEMP_ZONE" ]; then break; fi
-    done
-    # 兜底：别的厂商可能把电池温度叫成 batt_therm / battery_temp / sec-battery 之类。
-    # 只在白名单全空时才退到名字里带 batt 的第一个 zone，单位与范围仍走同一套过滤。
+    # 电池优先：白名单 → *batt* 兜底
+    match_zone BAT $TEMP_TYPES || true
     if [ -z "$TEMP_ZONE" ]; then
+      # 兜底：别的厂商可能把电池温度叫成 batt_therm / battery_temp / sec-battery 之类。
+      # 只在白名单全空时才退到名字里带 batt 的第一个 zone，单位与范围仍走同一套过滤。
       for f in "$TEMP_ROOT"/thermal_zone*/type; do
         [ -r "$f" ] || continue
         t=$(cat "$f" 2>/dev/null)
         case "$t" in
-          *batt*|*Batt*|*BATT*) TEMP_ZONE=${f%/type}; break ;;
+          *batt*|*Batt*|*BATT*) TEMP_ZONE=${f%/type}; TEMP_KIND=BAT; break ;;
         esac
       done
     fi
+    # SoC / CPU 单独存一份，只有电池那几层全读不到时才用（见下面的 read_temp）：
+    # 直接占 TEMP_ZONE 会让 dumpsys battery 的真电池温度被 SoC 抢先。
+    if [ -z "$TEMP_ZONE" ] && match_zone SOC $TEMP_SOC_TYPES; then
+      TEMP_OTHER_ZONE=$TEMP_ZONE; TEMP_OTHER_KIND=$TEMP_KIND; TEMP_ZONE=""; TEMP_KIND=""
+    fi
+    if [ -z "$TEMP_ZONE" ] && [ -z "$TEMP_OTHER_ZONE" ] && match_zone CPU $TEMP_CPU_TYPES; then
+      TEMP_OTHER_ZONE=$TEMP_ZONE; TEMP_OTHER_KIND=$TEMP_KIND; TEMP_ZONE=""; TEMP_KIND=""
+    fi
   fi
+  # 第一优先：电池 thermal 节点
   if [ -z "$TEMP_ZONE" ]; then
-    read_temp_dumpsys || TEMP_VAL="-"
-    return 0
+    # 第二优先：dumpsys battery —— 它给的是真电池温度，比 SoC 温度更贴这一栏的本意
+    if read_temp_dumpsys; then return 0; fi
+    # 第三优先：SoC / CPU 节点（带来源标签）
+    if [ -n "$TEMP_OTHER_ZONE" ]; then
+      TEMP_ZONE=$TEMP_OTHER_ZONE
+      TEMP_KIND=$TEMP_OTHER_KIND
+    else
+      TEMP_VAL="-"; TEMP_SRC="-"
+      return 0
+    fi
   fi
   raw=$(cat "$TEMP_ZONE/temp" 2>/dev/null)
   case "$raw" in
-    ''|*[!0-9-]*) TEMP_VAL="-"; return 0 ;;
+    ''|*[!0-9-]*) TEMP_VAL="-"; TEMP_SRC="-"; return 0 ;;
   esac
   # 内核 thermal 的 temp 就是 milli-degree，÷1000 后只认 1–120℃：
   #   27900 → 27   8500 → 8   33500 → 33   279 → 0（越界，写 "-"）
@@ -250,7 +300,7 @@ read_temp() {
     x = v / 1000
     if (x >= 1 && x <= 120) printf "%d", x
   }')
-  if [ -n "$c" ]; then TEMP_VAL=$c; else TEMP_VAL="-"; fi
+  if [ -n "$c" ]; then TEMP_VAL=$c; TEMP_SRC=$TEMP_KIND; else TEMP_VAL="-"; TEMP_SRC="-"; fi
 }
 
 # 行首时间戳：节拍锚在 uptime 上，标签却取自 wall clock。系统校时把时钟往回拨一下，
@@ -740,12 +790,15 @@ while true; do
       if [ "$just_resumed" = "1" ] || { [ "$t" -gt 3000 ] && [ "$note" != stall ]; }; then
         csv_note=resume; ip95="-"; jpct="-"; jcol=""
       fi
-      # 落盘放在 P95 之后：读数是 "<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"。
+      # 落盘放在 P95 之后：读数是 "<fps> <hz> <帧间隔P95> <卡顿%> <温度℃> <温度来源>"。
       # 第 3–5 列算不出来时写 "-"，App 只把那一项收起来，照常显示 FPS；
       # 老版本 App 只读前三列，多出来的列会被忽略。
+      # 第 6 列是温度来源（BAT / SOC / CPU / -）：没有电池节点的 ROM 上退到 SoC 节点时，
+      # 少了这一列浮层就会把 SoC 温度写成电池温度。老脚本只有五列，App 缺列按 BAT 处理，
+      # 老 App 读新脚本则直接忽略第 6 列，两个方向都不崩。
       # 不能用 1000/fps 代替 P95：那是"平均帧时间"，卡顿会被平均值抹平。
-      printf -- "%s %s %s %s %s\n" "$fpsv" "$hzv" "$ip95" "$jpct" "$TEMP_VAL" > "$TMP"
-      publish "$fpsv $hzv $ip95 $jpct $TEMP_VAL"
+      printf -- "%s %s %s %s %s %s\n" "$fpsv" "$hzv" "$ip95" "$jpct" "$TEMP_VAL" "$TEMP_SRC" > "$TMP"
+      publish "$fpsv $hzv $ip95 $jpct $TEMP_VAL $TEMP_SRC"
 
       next_stamp
       csv_append "$stamp_now,$fpsv,$hzv,$avg,$csv_note,$dcol,$jcol,$ip95,$lp95,${fg_pkg:-$PKG_DEFAULT}"

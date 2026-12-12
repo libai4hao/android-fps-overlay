@@ -45,7 +45,7 @@ Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、�
 
 ## 覆盖的用例
 
-shell 侧（177 条，全部不需要网络）：
+shell 侧（184 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）
@@ -73,7 +73,7 @@ shell 侧（177 条，全部不需要网络）：
 - 换游戏：部署时把 `TARGET_PKG=` 换成 `com.example.other`（`start-mobile.ps1 -Package` 做的就是这一行替换），采集照常出读数、CSV 第十列跟着换；换图层时前台探针会被提前到下一拍（`fg_checked_at=0`），不用等 10 秒的周期
 - 多包名（1.6.2）：`TARGET_PKG` 写成两个包时，第二个包名在解析层也能命中、相似包名（`...dfm.beta`）仍不算；前台是列表里的第二个包时照常出读数且 CSV 的 `pkg` 列写它；前台换成列表外的应用（桌面）时不采样
 - 换游戏的第二种形态（1.7.7）：A 玩着直接切到 B（假 `dumpsys` 在 `SWITCH_PKG_AT` 之后改报第二个包、图层 id 也换）——`switch` 标记恰好一条、标记里的 `pkg` 是离开的那个包、标记之前的 `ok` 行标旧包而之后标新包、切换时 `-clear` 一次（加上进入那一次共 2 次）、切换后基线重建并照常出数、日志里有"切换目标"一行
-- 温度列（第 5 列）：白名单命中 `battery`（27900 → 27）、低温不放大（8500 → 8，旧版会算成 85）、白名单全没命中时退到 `batt_therm`（31500 → 31）、**只有 `cpuss-0` / `skin-msm-therm` 这类 SoC/CPU/皮肤节点时不拿它们顶电池温度**（退 `dumpsys battery` 的 31；兜底也给不出就写 `-`）、`0` 与 `-273000` 写 `-`；一个 thermal 节点都没有时退 `dumpsys battery`（279 → 27）、它给 0 时写 `-` 且仍是五列。假 sysfs 通过 `TEMP_ROOT` 注入，假 `dumpsys battery` 通过 `batt_temp` 文件设值，都不依赖跑测试那台机器
+- 温度列（第 5 列）与来源（第 6 列）：白名单命中 `battery`（27900 → 27，来源 `BAT`）、低温不放大（8500 → 8，旧版会算成 85）、白名单全没命中时退到 `batt_therm`（31500 → 31，仍是 `BAT`）、**有电池节点时 `socd` 不抢**（同机有 `battery` 与 `socd` 时取电池的 27）、**电池节点缺席但 `dumpsys battery` 读得到时用电池温度而不是 CPU 节点**（`31 BAT`）、电池什么都读不到才退 SoC / CPU 并如实标来源（`socd` → `46 SOC`、`cpuss-0` → `45 CPU`）、只有皮肤温度 `skin-msm-therm` 时写 `- -`（不当成任何来源）、`0` 与 `-273000` 写 `-`；一个 thermal 节点都没有时退 `dumpsys battery`（279 → 27）、它给 0 时写 `-` 且读数仍是六列。假 sysfs 通过 `TEMP_ROOT` 注入，假 `dumpsys battery` 通过 `batt_temp` 文件设值，都不依赖跑测试那台机器
 - TimeStats 清理时机：假 `dumpsys` 记录每次调用，离开游戏的一次运行里 `-clear` 恰好两次（进入一次、退出一次）；全程停在游戏前台的运行里只有一次（开头那次），对局中途为 0
 - 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志
 - 跨午夜（假 `date` 按模拟时钟出日期）：00:00 之后新建的 CSV 第一行必须是表头
@@ -105,12 +105,13 @@ Pester 侧（86 条）：
 - `overlay.state` 解析（`ConvertFrom-OverlayState`）：完整五行；关闭中（`stopping=1`、`attached=0`、`retry=7`）；末尾换行、缺 `pos` 时 `Pos` 为空串；缺 `beat` 或 `beat` 非整数时返回 `$null`（那是"没有状态"，不能当成心跳 0 去比较）
 - 历史迁移的五个纯函数：日期识别只认 `fps-` + 8 位数字 + `.csv`（`fps-2026.csv`、`fps-2026121.csv`、`notes-fps-…` 一律 `$null`，不靠名字猜日期）；导入名 `-import` / `-import-2` 顺延且不占用采集侧的 `-v1` / `-2`；每天的源文件排成一个计划、跳过非历史文件、目标里已有的名字不重用；前五列拼 key 让九列与十列文件的同一拍相等（表头、空行、列数不够返回 `$null`）；按目标目录已有行与源内自比去重，重复跑返回 0 行、坏行计入丢弃
 
-Java 侧（142 条，不需要设备与 `android.jar`）：
+Java 侧（151 条，不需要设备与 `android.jar`）：
 
 - `Reading.frameTime` 的边界：三列正常值四舍五入到一位（`16.06` → `16.1`）、整数 `16` → `16.0`；两列（`-- 0`，游戏不在前台）、第三列 `-` / 空串 / `null` / `0` / 负数一律不显示；`1000` 保留、`1000.4` 拒绝；非数字返回 `null`；多余列被忽略
 - `Reading.displayMode`（1.7.0）：`minimal` / `standard` / `chart` 三个合法值原样返回、大小写与首尾空白都能认、1.6.x 的 `compact` 折成 `standard`；空串 / `null` / 认不出来的值一律退到 `minimal`（默认档不能因为文件写坏变成"什么都不显示"）
 - `Reading.jankPercent`（1.6.0）：一位小数、`0` 与 `0.0` 都是有效值（这一秒没卡）、`100` 保留、`100.4` / 负数 / `-` / 空串 / 非数字 / 只有三列（老脚本）一律 `null`、多余列忽略
 - `Reading.tempC`（1.6.0）：`1`–`120` 保留、`0` 与 `-273`（传感器未接的哨兵值）拒绝、`121` 拒绝、`-` / 缺列 → `null`、小数按向下取整收下（`41.5` → `41`；`0.9` 取整成 0 后照样拒绝）、`NaN` → `null`、前后空格能 trim
+- `Reading.tempSource`（1.7.7）：`BAT` / `SOC` / `CPU` 原样（大小写都能认、首尾空白 trim）、只有五列（老脚本）→ `null`（调用方按电池显示）、`-` 与 `null` → `null`、认不出来的标签（如 `SKIN`）→ `null`
 - `Reading.dirOr`：`getExternalFilesDir()` 有值就用它，返回 `null` 时退回 `/sdcard/Android/data/<包名>/files`（App 与服务必须落到同一个目录）
 - `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`；带文件名重载（`mode.txt`）走同一套流程、不碰 `pos.txt`
 - `HistoryStore.parse`：十列表头按列名定位（不是硬编码下标）、九列老文件把 `pkg` 当空串、`exit_game` 行留名不留帧、坏行（列不够 / 时间非法 / 既无 fps 又不是 exit_game）跳过、按当天秒排序、相邻重复行只留一条、同秒回拨不制造断档
@@ -165,7 +166,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 2. `versionCode` 是正整数
 3. README 与 `docs/` 里出现 `<fps> <hz>` 时，后面必须跟第三列（只写两列说明文档没跟上）
 4. README 与 `docs/data-format.md` 都必须写全 `<fps> <hz> <帧间隔P95>`
-5. `fpsd.sh` 里那条 `printf` 的列数必须与文档一致：1.6.0 起是 5 列，且 `data-format.md` 写了 `<卡顿%>` 与 `<电池℃>`（一边加列、另一边忘改，浮层就会把温度读成卡顿）
+5. `fpsd.sh` 里那条 `printf` 的列数必须与文档一致：1.7.7 起是 6 列，且 `data-format.md` 写了 `<卡顿%>`、`<温度℃>` 与 `<温度来源>`（一边加列、另一边忘改，浮层就会把温度读成卡顿）
 6. 温度节点的挑法必须两边一致：脚本优先白名单节点、越界或没有白名单时退 `dumpsys battery`，文档必须写清这两条路径与单位换算
 7. `overlay.state` 的字段说明必须与 `OverlayService` 实际写的一致（`beat` / `attached` / `retry` / `stopping` / `pos`）
 8. README 里链接的 `docs/*.md` 必须存在

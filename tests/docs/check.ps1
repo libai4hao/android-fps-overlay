@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
@@ -9,8 +9,8 @@
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
       4. README 与 data-format 都必须写全 `<fps> <hz> <帧间隔P95>`
-      5. fpsd.sh 里那条 printf 的列数必须与文档一致（5 列：卡顿% + 电池℃）
-      6. 温度节点的挑法与单位换算必须脚本与文档一致（白名单优先、越界或没有就退 dumpsys battery）
+      5. fpsd.sh 里那条 printf 的列数必须与文档一致（6 列：卡顿% + 温度℃ + 温度来源）
+      6. 温度节点的挑法与单位换算必须脚本与文档一致（电池白名单优先、越界或没有就退 dumpsys battery，再没有才退 SoC / CPU 并标来源）
       7. overlay.state 的字段说明必须与 App 实际写的一致（beat/attached/retry/stopping/pos）
       8. README 里链接的 docs/*.md 必须存在
       9. README 与 docs 里引用的 docs/images/*.png 必须存在，该目录也不许有没人引用的图
@@ -89,19 +89,20 @@ $hasProto = ($readme -match '<fps> <hz> <帧间隔P95>') -and ($dataFmt -match '
 Check 'README 与 data-format 都写明第三列' $hasProto ''
 
 # 脚本实际 printf 几列，必须与文档声明一致：一边加列、另一边没改，浮层就会把温度读成卡顿。
-# 只认两种形态（3 列 / 5 列），别的写法直接算 0，逼着改这里。
+# 只认三种形态（3 / 5 / 6 列），别的写法直接算 0，逼着改这里。
 $fpsd = Read-Text 'scripts/fpsd.sh'
-$colCount = if ($fpsd -match 'printf -- "%s %s %s %s %s\\n"') { 5 }
+$colCount = if ($fpsd -match 'printf -- "%s %s %s %s %s %s\\n"') { 6 }
+            elseif ($fpsd -match 'printf -- "%s %s %s %s %s\\n"') { 5 }
             elseif ($fpsd -match 'printf -- "%s %s %s\\n"') { 3 }
             else { 0 }
-$docOptional = ($dataFmt -match '<卡顿%>') -and ($dataFmt -match '<电池℃>')
-Check '读数协议列数与文档一致（5 列：卡顿% + 电池℃）' `
-    ($colCount -eq 5 -and $docOptional) "printf 列数=[$colCount] 文档可选列=[$docOptional]"
+$docOptional = ($dataFmt -match '<卡顿%>') -and ($dataFmt -match '<温度℃>') -and ($dataFmt -match '<温度来源>')
+Check '读数协议列数与文档一致（6 列：卡顿% + 温度℃ + 温度来源）' `
+    ($colCount -eq 6 -and $docOptional) "printf 列数=[$colCount] 文档可选列=[$docOptional]"
 
 # 温度节点怎么挑（白名单 + *batt* 兜底 + 1–120℃）直接决定换机型后这一列是不是垃圾值，
 # 脚本与 data-format 必须写同一套规则
-$tempDoc = ($dataFmt -match '\*batt\*') -and ($dataFmt -match '1[–-]120')
-$tempCode = ($fpsd -match '(?m)^TEMP_TYPES="') -and ($fpsd -match '\*batt\*') -and ($fpsd -match 'TEMP_ROOT')
+$tempDoc = ($dataFmt -match '\*batt\*') -and ($dataFmt -match '1[–-]120') -and ($dataFmt -match 'BAT') -and ($dataFmt -match 'SOC')
+$tempCode = ($fpsd -match '(?m)^TEMP_TYPES="') -and ($fpsd -match '\*batt\*') -and ($fpsd -match 'TEMP_ROOT') -and ($fpsd -match 'TEMP_SRC=')
 Check '温度节点选择规则在脚本与文档里一致' ($tempDoc -and $tempCode) "文档=$tempDoc 脚本=$tempCode"
 
 # ---------- 4 overlay.state 字段 ----------

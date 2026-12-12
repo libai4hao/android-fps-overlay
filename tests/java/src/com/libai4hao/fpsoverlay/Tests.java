@@ -27,6 +27,7 @@ public final class Tests {
             frameTime();
             jankPercent();
             tempCelsius();
+            tempSource();
             displayMode();
             dirOr();
             posFile();
@@ -91,6 +92,23 @@ public final class Tests {
         eq("temp/trim", "42", Reading.tempC(new String[]{"111", "120", "8.0", "-", " 42 "}));
         eq("temp/extra_columns_ignored", "43",
                 Reading.tempC(new String[]{"111", "120", "8.0", "-", "43", "junk"}));
+    }
+
+    /**
+     * 读数第 6 列：温度来源。三种标签 + 缺失（老脚本只有五列，按 BAT 显示）+ 认不出的写法
+     * 一律 null——标错的来源比不标更糟，所以只认白名单里的三个词。
+     */
+    private static void tempSource() {
+        eq("tempSrc/bat", "BAT", Reading.tempSource(new String[]{"111", "120", "8.0", "-", "41", "BAT"}));
+        eq("tempSrc/soc", "SOC", Reading.tempSource(new String[]{"111", "120", "8.0", "-", "45", "SOC"}));
+        eq("tempSrc/cpu", "CPU", Reading.tempSource(new String[]{"111", "120", "8.0", "-", "45", "CPU"}));
+        eq("tempSrc/lower_case", "SOC", Reading.tempSource(new String[]{"111", "120", "8.0", "-", "45", "soc"}));
+        eq("tempSrc/trim", "CPU", Reading.tempSource(new String[]{"111", "120", "8.0", "-", "45", " CPU "}));
+        eq("tempSrc/five_columns", null, Reading.tempSource(new String[]{"111", "120", "8.0", "-", "41"}));
+        eq("tempSrc/dash", null, Reading.tempSource(new String[]{"111", "120", "8.0", "-", "-", "-"}));
+        eq("tempSrc/unknown_label", null,
+                Reading.tempSource(new String[]{"111", "120", "8.0", "-", "45", "SKIN"}));
+        eq("tempSrc/null_token", null, Reading.tempSource(new String[]{"111", "120", "8.0", "-", "45", null}));
     }
 
     /**

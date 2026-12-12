@@ -77,7 +77,20 @@ final class Reading {
     }
 
     /**
-     * 第 5 列：电池温度（℃）。采集侧已经滤过一遍（1–120℃），这里再判一次，
+     * 第 6 列：温度来源（BAT / SOC / CPU）。老脚本只有五列，缺列时返回 null——那时采集侧
+     * 只认电池节点，第 5 列必然是电池温度，所以 null 按 BAT 显示。认不出来的写法同样按 null。
+     */
+    static String tempSource(String[] p) {
+        if (p.length < 6) return null;
+        String s = p[5] == null ? "" : p[5].trim();
+        if ("SOC".equalsIgnoreCase(s)) return "SOC";
+        if ("CPU".equalsIgnoreCase(s)) return "CPU";
+        if ("BAT".equalsIgnoreCase(s)) return "BAT";
+        return null;
+    }
+
+    /**
+     * 第 5 列：温度（℃）。采集侧已经滤过一遍（1–120℃），这里再判一次，
      * 因为老脚本没有这一列、手工改过的文件也可能塞进 0 / -273。
      */
     static String tempC(String[] p) {
