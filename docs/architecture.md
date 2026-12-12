@@ -128,6 +128,8 @@ App 每 500ms 读一次，**按更新时间挑新鲜的那份**：
 
 同样的问题也出现在**切屏**上（对局中切出去回个消息再切回来）：切开那段时间脚本不采样，切回来的第一份读数帧差跨了整个离开时间，算出来必然是假的低帧率与大卡顿。所以切走那一刻补一条 `leave`（只标记时刻与包名），切回后的第一份读数 `note` 记 `resume`、`interval_p95` 写 `-`、`jank` 留空，统计卡顿率时按 note 把这一拍排除（1.7.3 起）。前台探针每 10 秒才 dump 一次，**短切屏可能整段落在两次探针之间**（探不到 `leave`），所以任何间隔超过 3 秒的读数也按 `resume` 处理（1.7.5 起，`stall` 除外——那是"在前台却不出帧"的真凭据）。两处合起来，`stall` 只剩"确实在游戏前台却不出帧"这一种来源。
 
+**换游戏**是另一条边界，和切屏不是一回事：`TARGET_PKG` 写了多个包、A 玩着直接切到 B 时，前台判断一直报"在游戏里"，`leave` / `exit_game` 都不会出现，帧差却已经换了一条累计曲线（另一款游戏的 SurfaceView 是另一个图层）。1.7.7 起采集侧用 `cur_pkg` 记"这一局采的是谁"，发现变了就写一条 `switch`、清差分基线与 TimeStats、按 10 秒节拍的下一次复检重新起基线；历史侧同时按 `switch` 与 `pkg` 列变化切局——**两层各管一半**：标记给出准确的边界时刻，`pkg` 变化兜住"标记没写出来、包名列晚几拍才变"的情况（探针 10 秒一拍，最长会滞后 3 拍左右；换图层时会主动把复检提前到下一拍）。
+
 ## 6. 悬浮窗
 
 ```java
@@ -245,7 +247,7 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
 | external files 被 FUSE 挡住 App 读取 | 读数再镜像一份到 `/data/local/tmp`（0644），App 按 mtime 取新的那份 |
 | 温度值本身就是垃圾 | 0、`-273000`（传感器未接）、vbat 的 mV 都会被范围与量级两道过滤挡掉，写 `-` 而不是 `0℃` |
 | 换游戏 | 包名只在部署时写一次（`TARGET_PKG=` 那一行，`start-mobile.ps1 -Package` 负责替换）；图层按 `SurfaceView[pkg/Activity]#id` 的包名边界匹配，GL 与 Vulkan 都是这条路。渲染不走 SurfaceView 的应用取不到图层，会退化成 `--` |
-| 一台机器同时玩两个游戏 | `TARGET_PKG` 可以是空格分隔的多个包（`start-mobile.ps1 -Package "com.a.game com.b.game"`）：前台判定逐个试 `oom_score_adj` / `topResumedActivity`，`timestats.awk` 把多个包名拼成一条边界正则，同一时刻只有前台那个在出帧，剩下的被帧差筛掉；CSV 的 `pkg` 列写这一拍命中的包 |
+| 一台机器同时玩两个游戏 | `TARGET_PKG` 可以是空格分隔的多个包（`start-mobile.ps1 -Package "com.a.game com.b.game"`）：前台判定逐个试 `oom_score_adj` / `topResumedActivity`，`timestats.awk` 把多个包名拼成一条边界正则，同一时刻只有前台那个在出帧，剩下的被帧差筛掉；CSV 的 `pkg` 列写这一拍命中的包。**从 A 直接切到 B** 时写一条 `switch` 并重建基线（1.7.7 起，见第 5 节末），历史侧据此切局 |
 
 换机型的验证顺序：`start-mobile.ps1 -Serial <序列号>` 部署 → `verify-device.ps1` 过 9 条 → 进游戏看一眼第五列是否有合理温度（40℃ 左右而不是 0 或 `-`）。
 

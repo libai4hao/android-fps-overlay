@@ -45,7 +45,7 @@ Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、�
 
 ## 覆盖的用例
 
-shell 侧（167 条，全部不需要网络）：
+shell 侧（177 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）
@@ -66,13 +66,14 @@ shell 侧（167 条，全部不需要网络）：
 - 离开与切回：离开那一刻写且只写一条 `leave`（不带读数，只有 `pkg`）；切回游戏后的第一份读数 `note` 为 `resume`、`jank` 留空、`interval_p95` 写 `-`（帧差跨了整个离开时间，不可信），之后恢复正常 `ok`，全程不出现假 `stall`
 - 探针看不到的短切屏：让采集循环自己被挂住 4 秒（`SLOW_AT` 让假 `sleep` 多走 4 秒，前台一直报游戏）——不得写 `leave`，但那一拍照样记 `resume`、`interval_p95` 写 `-`（4 秒里攒的帧数除出来的低帧率不能进卡顿率），其余拍照常 `ok`
 - CSV 十列：跨午夜新建文件第一行是新表头，所有数据行（含 `exit_game`）宽度都是 10、第十列是目标包名；窗口满 3 拍后 `interval_p95`/`latency_p95` 出数；`dropped` 按同图层累计值差分；`jank` 缺字段时留空；连续 30 拍后 `fpsd-hist.txt` 只有 10 行
-- 文件权限：在 `umask 077` 下新建的 `history/` 与 CSV 仍是 `2775` / `664`——App 与脚本不是同一个 uid，`660` 会让 App 读不到历史（真机 1.7.3 的实际表现是浮层正常、历史页永远空）
+- 文件权限：在 `umask 077` 下新建的 `history/` 与 CSV 仍是 `2775` / `664`——App 与脚本不是同一个 uid，`660` 会让 App 读不到历史（真机 1.7.3 的实际表现是浮层正常、历史页永远空）；**存量** `2770` / `660` 的目录与 CSV 在启动时被 `perm_fix()` 修成 `2775` / `664`（这段逻辑以前只在脚本顶层，除了整跑一遍模拟采集没法单独验证）；权限改不动（目录不存在、只读挂载）时静默返回成功，采集与镜像读数不受影响。Windows 的 Git Bash 把 `chmod` 退化成只读位、`stat` 永远反出 `700` / `600`，这两条在那里打 `SKIP`（仍计入通过数），CI（Linux）与真机照旧真跑
 - 历史双写（`files/history/`）：与 Download 同表头、行宽十列、第十列是当前 `TARGET_PKG`；`history` 目录建不出来时 Download 照常出数、采集不停（两路各自判失败）
 - 单文件 2MB 换号：超限文件（保留当前表头）被改名成 `-2.csv`，新文件从十列表头重新开始
 - 相似包名：`com.example.game.beta` / `com.example.game2` 不得命中 `com.example.game`（图层解析与前台判断各一条）；前台被相似包名占住时不采样、浮层读到 `--`
-- 换游戏：部署时把 `TARGET_PKG=` 换成 `com.example.other`（`start-mobile.ps1 -Package` 做的就是这一行替换），采集照常出读数、CSV 第十列跟着换
+- 换游戏：部署时把 `TARGET_PKG=` 换成 `com.example.other`（`start-mobile.ps1 -Package` 做的就是这一行替换），采集照常出读数、CSV 第十列跟着换；换图层时前台探针会被提前到下一拍（`fg_checked_at=0`），不用等 10 秒的周期
 - 多包名（1.6.2）：`TARGET_PKG` 写成两个包时，第二个包名在解析层也能命中、相似包名（`...dfm.beta`）仍不算；前台是列表里的第二个包时照常出读数且 CSV 的 `pkg` 列写它；前台换成列表外的应用（桌面）时不采样
-- 温度列（第 5 列）：白名单命中 `battery`（27900 → 27）、低温不放大（8500 → 8，旧版会算成 85）、白名单全没命中时退到 `batt_therm`（31500 → 31）、`0` 与 `-273000` 写 `-`；一个 thermal 节点都没有时退 `dumpsys battery`（279 → 27）、它给 0 时写 `-` 且仍是五列。假 sysfs 通过 `TEMP_ROOT` 注入，假 `dumpsys battery` 通过 `batt_temp` 文件设值，都不依赖跑测试那台机器
+- 换游戏的第二种形态（1.7.7）：A 玩着直接切到 B（假 `dumpsys` 在 `SWITCH_PKG_AT` 之后改报第二个包、图层 id 也换）——`switch` 标记恰好一条、标记里的 `pkg` 是离开的那个包、标记之前的 `ok` 行标旧包而之后标新包、切换时 `-clear` 一次（加上进入那一次共 2 次）、切换后基线重建并照常出数、日志里有"切换目标"一行
+- 温度列（第 5 列）：白名单命中 `battery`（27900 → 27）、低温不放大（8500 → 8，旧版会算成 85）、白名单全没命中时退到 `batt_therm`（31500 → 31）、**只有 `cpuss-0` / `skin-msm-therm` 这类 SoC/CPU/皮肤节点时不拿它们顶电池温度**（退 `dumpsys battery` 的 31；兜底也给不出就写 `-`）、`0` 与 `-273000` 写 `-`；一个 thermal 节点都没有时退 `dumpsys battery`（279 → 27）、它给 0 时写 `-` 且仍是五列。假 sysfs 通过 `TEMP_ROOT` 注入，假 `dumpsys battery` 通过 `batt_temp` 文件设值，都不依赖跑测试那台机器
 - TimeStats 清理时机：假 `dumpsys` 记录每次调用，离开游戏的一次运行里 `-clear` 恰好两次（进入一次、退出一次）；全程停在游戏前台的运行里只有一次（开头那次），对局中途为 0
 - 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志
 - 跨午夜（假 `date` 按模拟时钟出日期）：00:00 之后新建的 CSV 第一行必须是表头
@@ -103,7 +104,7 @@ Pester 侧（73 条）：
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
 - `overlay.state` 解析（`ConvertFrom-OverlayState`）：完整五行；关闭中（`stopping=1`、`attached=0`、`retry=7`）；末尾换行、缺 `pos` 时 `Pos` 为空串；缺 `beat` 或 `beat` 非整数时返回 `$null`（那是"没有状态"，不能当成心跳 0 去比较）
 
-Java 侧（133 条，不需要设备与 `android.jar`）：
+Java 侧（142 条，不需要设备与 `android.jar`）：
 
 - `Reading.frameTime` 的边界：三列正常值四舍五入到一位（`16.06` → `16.1`）、整数 `16` → `16.0`；两列（`-- 0`，游戏不在前台）、第三列 `-` / 空串 / `null` / `0` / 负数一律不显示；`1000` 保留、`1000.4` 拒绝；非数字返回 `null`；多余列被忽略
 - `Reading.displayMode`（1.7.0）：`minimal` / `standard` / `chart` 三个合法值原样返回、大小写与首尾空白都能认、1.6.x 的 `compact` 折成 `standard`；空串 / `null` / 认不出来的值一律退到 `minimal`（默认档不能因为文件写坏变成"什么都不显示"）
@@ -112,7 +113,7 @@ Java 侧（133 条，不需要设备与 `android.jar`）：
 - `Reading.dirOr`：`getExternalFilesDir()` 有值就用它，返回 `null` 时退回 `/sdcard/Android/data/<包名>/files`（App 与服务必须落到同一个目录）
 - `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`；带文件名重载（`mode.txt`）走同一套流程、不碰 `pos.txt`
 - `HistoryStore.parse`：十列表头按列名定位（不是硬编码下标）、九列老文件把 `pkg` 当空串、`exit_game` 行留名不留帧、坏行（列不够 / 时间非法 / 既无 fps 又不是 exit_game）跳过、按当天秒排序、相邻重复行只留一条、同秒回拨不制造断档
-- `HistoryStore.sessions`：`exit_game` 收尾、相邻样本差 &gt; 30 秒断局、正好 30 秒不断、只有 exit_game 的空片段不生成局、`-2.csv` 与 `-v1.csv` 合并后同一局不被切开
+- `HistoryStore.sessions`：`exit_game` 收尾、相邻样本差 &gt; 30 秒断局、正好 30 秒不断、只有 exit_game 的空片段不生成局、`-2.csv` 与 `-v1.csv` 合并后同一局不被切开；**`pkg` 变化切局**（A→B 两局、A→B→A 三局）、`switch` 标记切局、老文件 `pkg` 为空串时不参与判断（一整天只有一局）
 - `HistoryStore.build` / 低帧口径：低帧线是每局自适应的 `lowTh = clamp(round(0.75 × 本局 P90), 20, 45)`（锁 30 帧的局线落在 23，120Hz 的局落回 45）；`isLow` 是 `fps &lt; lowTh`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ lowTh`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
 - 导出：明细只出有效帧行（不含 `exit_game`）、`lowOnly` 收窄到段内、汇总每局一行且表头 12 列、文件名带日期 / 包名短名 / `-low` 后缀
 

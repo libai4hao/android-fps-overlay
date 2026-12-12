@@ -10,9 +10,12 @@
 
     这个脚本把这条路径做成一步：
       1. adb install -r 直接成功 → 什么都不动，数据保留；
-      2. 报签名不一致 → 读出 files/pos.txt 的值 → 卸载 → 安装 → 用命令入口让 App 把位置
-         重新写回去（`am start --es pos <位置>`，属主/权限由 App 自己给，adb push 会留下
-         shell 属主的文件，之后 App 改名写回会被 FUSE 拦）；
+      2. 报签名不一致 → 备份 files/ 里的用户数据 → 卸载 → 安装 → 恢复：
+           pos.txt      用命令入口让 App 自己写回去（`am start --es pos <位置>`），
+                        属主/权限由 App 给；adb push 会留下 shell 属主的文件
+           history/     整个目录 push 回去（App 历史页只读这一份），权限补到 2775 / 664
+           mode.txt     显示形态，只能 push（没有命令入口），App 下次保存时会覆盖
+           overlay.state / fps.txt 过程文件，不恢复，进程起来就重写
       3. 报版本更低 → 提示加 -AllowDowngrade（会带 -d 重装，仍保留数据）；
       4. 其它失败 → 原样抛出，不猜。
 
@@ -21,7 +24,9 @@
     进程会被单实例自检让位，现场表现是"旧版点得开但没有数"。默认只提示，要连带卸载
     得显式加 -UninstallLegacy（卸载会清掉旧版的历史与悬浮窗授权，不替用户做这个决定）。
 
-    overlay.state 与 fps.txt 不恢复：都是过程文件，Service 与采集脚本起来就会重写。
+    换签名这条路从 1.7.3 起就是常规路径了（那一版换过发布签名，旧 keystore 口令找不回来），
+    所以"卸载重装"不能再当成偶发情况：history/ 与 mode.txt 必须跟着恢复，否则用户升一次
+    就丢一整个 App 历史页和显示形态。
 
     安装一律带 --no-incremental：真机（Android 17 / 一加）实测，卸载后紧接着做
     增量安装会卡在 "Performing Incremental Install" 不返回，关掉增量即恢复。
@@ -157,15 +162,42 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backup = Join-Path ([System.IO.Path]::GetTempPath()) "fps-apk-backup-$stamp"
 New-Item -ItemType Directory -Path $backup -Force | Out-Null
 
+# 备份清单：卸载会连 /sdcard/Android/data/<pkg>/files 一起清掉，所以这里列的是
+# "卸载后拿不回来、App 也不会自己重建"的东西。分三类：
+#   pos.txt / mode.txt     用户自己的选择（浮层位置、显示形态），必须原样恢复；
+#   history/               App 历史页的数据源，脚本双写进来的持续 CSV。Download/DFM-FPS
+#                          那份不会被卸载清掉，但 App 历史页只读这一份，不会从那边自愈；
+#   overlay.state / fps.txt 过程文件：Service 与采集脚本起来就重写，备份只为留档，不恢复。
 $ls = Invoke-Adb @('shell', "ls $dataDir 2>/dev/null")
 $hasData = ($ls.Ok -and $ls.Text -match '\S')
+$histDir = Join-Path $backup 'history'
+$histFiles = 0
 if ($hasData) {
-    foreach ($name in @('pos.txt', 'overlay.state', 'fps.txt')) {
+    foreach ($name in @('pos.txt', 'mode.txt', 'overlay.state', 'fps.txt')) {
         if ($ls.Text -match [regex]::Escape($name)) {
             $pull = Invoke-Adb @('pull', "$dataDir/$name", (Join-Path $backup $name))
             if (-not $pull.Ok) { throw "备份 $name 失败：$($pull.Text)" }
             Write-Step "已备份 $name"
         }
+    }
+    # 历史目录整个拉下来：一天一个 CSV，换号时还有 -2 / -v1 后缀，逐个枚举容易漏。
+    # 目标路径必须不存在——adb pull 对"已经存在的目录"是"拷进这个目录里"，会多套一层 history/。
+    if ($ls.Text -match '(?m)^history\s*$') {
+        $pull = Invoke-Adb @('pull', "$dataDir/history", $histDir)
+        if (-not $pull.Ok) { throw "备份 history/ 失败：$($pull.Text)" }
+        if (-not (Test-Path -LiteralPath $histDir)) {
+            # 个别老 platform-tools 对目录 pull 的处理是"平铺到目标路径"：退回按文件名逐个拉
+            New-Item -ItemType Directory -Path $histDir -Force | Out-Null
+            $names = @((Invoke-Adb @('shell', "ls $dataDir/history 2>/dev/null")).Text -split "`r?`n" |
+                       ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            foreach ($n in $names) {
+                $p = Invoke-Adb @('pull', "$dataDir/history/$n", (Join-Path $histDir $n))
+                if (-not $p.Ok) { throw "备份 history/$n 失败：$($p.Text)" }
+            }
+        }
+        $histFiles = @(Get-ChildItem -LiteralPath $histDir -File -ErrorAction SilentlyContinue).Count
+        Write-Step "已备份 history/（$histFiles 个文件）"
+        if ($histFiles -eq 0) { Write-Host '   history/ 里没有文件，跳过恢复' -ForegroundColor Yellow }
     }
 } else {
     Write-Step '手机上还没有 files/ 数据，跳过备份'
@@ -180,6 +212,7 @@ $r2 = Invoke-Adb $installArgs
 if (-not $r2.Ok -or $r2.Text -match 'Failure') { throw "安装失败：$($r2.Text)" }
 
 $restored = 0
+$histBack = 0
 if ($hasData) {
     # 只恢复 pos.txt 的"值"，而且交给 App 自己去写：adb push 过去的文件属主是 shell、
     # 权限 666，App 之后改名写回时会被 FUSE 的属主检查拦掉（真机实测：能读不能改）。
@@ -206,10 +239,53 @@ if ($hasData) {
     } elseif ($posVal) {
         Write-Host "   备份里的位置值不认识（[$posVal]），跳过恢复" -ForegroundColor Yellow
     }
+
+    # history/：App 历史页只读这一份（HistorySource 直接读 CSV），而 Download/DFM-FPS 那份
+    # 卸载不会动也不会被 App 自动找回来。所以必须原样 push 回去。
+    # 属主落成 shell 正好与采集侧一致（日常追加是脚本以 uid 2000 做的），App 只需要读；
+    # 权限仍按 1.7.4 的口径放开到 2775 / 664，否则 ColorOS / Android 17 上 App 进不去目录。
+    if ($histFiles -gt 0) {
+        Invoke-Adb @('shell', "mkdir -p $dataDir/history") | Out-Null
+        foreach ($f in Get-ChildItem -LiteralPath $histDir -File) {
+            $p = Invoke-Adb @('push', $f.FullName, "$dataDir/history/$($f.Name)")
+            if ($p.Ok) {
+                $histBack++
+            } else {
+                Write-Host "   history/$($f.Name) 恢复失败：$($p.Text)" -ForegroundColor Yellow
+            }
+        }
+        Invoke-Adb @('shell', "chmod 2775 $dataDir/history 2>/dev/null; chmod 664 $dataDir/history/*.csv 2>/dev/null") | Out-Null
+        if ($histBack -gt 0) { Write-Step "已恢复历史 CSV：$histBack / $histFiles 个" }
+    }
+
+    # mode.txt：显示形态没有命令入口（SettingsActivity 只能手点），只能 push。属主是 shell，
+    # 但 App 下次保存走的是"临时文件 + 改名（失败再删了改名）"，只需要目录写权限，能覆盖。
+    $modeVal = ''
+    $modeFile = Join-Path $backup 'mode.txt'
+    if (Test-Path -LiteralPath $modeFile) { $modeVal = ((Get-Content -LiteralPath $modeFile -TotalCount 1) + '').Trim().ToLowerInvariant() }
+    $modeValid = @('minimal', 'standard', 'chart')
+    if ($modeVal -and ($modeValid -contains $modeVal)) {
+        $mk = Invoke-Adb @('shell', "mkdir -p $dataDir")
+        $p = Invoke-Adb @('push', $modeFile, "$dataDir/mode.txt")
+        if ($p.Ok) {
+            Invoke-Adb @('shell', "chmod 664 $dataDir/mode.txt") | Out-Null
+            $back = (Invoke-Adb @('shell', "cat $dataDir/mode.txt 2>/dev/null")).Text.Trim()
+            if ($back -eq $modeVal) {
+                $restored++
+                Write-Step "已恢复显示形态：$modeVal"
+            } else {
+                Write-Host "   显示形态恢复没生效（当前读到 [$back]），在设置页再点一次即可" -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "   显示形态恢复失败：$($p.Text)" -ForegroundColor Yellow
+        }
+    } elseif ($modeVal) {
+        Write-Host "   备份里的显示形态不认识（[$modeVal]），跳过恢复" -ForegroundColor Yellow
+    }
 }
 
 Write-Host ''
-Write-Host "完成：换签名安装，恢复数据 $restored 项（备份留在 $backup）。" -ForegroundColor Green
+Write-Host "完成：换签名安装，恢复数据 $restored 项 + 历史 CSV $histBack 个（备份留在 $backup）。" -ForegroundColor Green
 Write-Host '注意：卸载会清掉悬浮窗权限，且 Android 17 上 adb 授不了（appops 被拒），需要在手机上手动重开：' -ForegroundColor Yellow
 Write-Host '      设置 → 应用 → 特殊应用权限 → 悬浮窗 → 帧率浮层 → 打开' -ForegroundColor Yellow
 # 显式 exit 0：被别的脚本用 & 调用时，不写会保留上一条外部命令的 $LASTEXITCODE

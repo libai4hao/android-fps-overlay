@@ -241,6 +241,46 @@ public final class Tests {
                 HistoryStore.HEADER, "12:00:00,,,,exit_game,,,,,")));
         eq("history/exit_only_no_session", 0, ss.size());
 
+        // 多包名：A 玩着直接切到 B（前台判断一直是"在游戏里"，没有 exit_game 也没有 leave）。
+        // 旧实现只按 exit_game 与断档切局，这一段会被合成一局、包名记成 A——历史页按游戏
+        // 筛选与局详情就都串了（2026-12-12 复核的最小复现）。
+        ss = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "14:00:00,118,120,120.0,ok,0,0,16,20,com.a.game",
+                "14:00:01,119,120,120.0,ok,0,0,16,20,com.a.game",
+                "14:00:02,117,120,120.0,ok,0,0,16,20,com.b.game",
+                "14:00:03,118,120,120.0,ok,0,0,16,20,com.b.game")));
+        eq("history/pkg_change_splits", 2, ss.size());
+        eq("history/pkg_change_first_pkg", "com.a.game", ss.get(0).pkg);
+        eq("history/pkg_change_first_frames", 2, ss.get(0).frames);
+        eq("history/pkg_change_second_pkg", "com.b.game", ss.get(1).pkg);
+        eq("history/pkg_change_second_frames", 2, ss.get(1).frames);
+
+        // A → B → A：切回来的 A 是新的一局，不能并回第一段
+        ss = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "15:00:00,118,120,120.0,ok,0,0,16,20,com.a.game",
+                "15:00:01,117,120,120.0,ok,0,0,16,20,com.b.game",
+                "15:00:02,119,120,120.0,ok,0,0,16,20,com.a.game")));
+        eq("history/pkg_change_back_splits", 3, ss.size());
+
+        // 采集侧写的 switch 标记同样切局：探针 10 秒才拍一次，包名列可能晚几拍才变，
+        // 而标记的时刻就是"真的换了"的那一刻
+        ss = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "16:00:00,118,120,120.0,ok,0,0,16,20,com.a.game",
+                "16:00:01,,,,switch,,,,,com.a.game",
+                "16:00:02,118,120,120.0,ok,0,0,16,20,com.a.game")));
+        eq("history/switch_splits", 2, ss.size());
+        eq("history/switch_first_frames", 1, ss.get(0).frames);
+
+        // 老文件没有 pkg 列（空串）不参与判断：不能因为"空"被当成换游戏而切碎
+        ss = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "17:00:00,118,120,120.0,ok,0,0,16,20,",
+                "17:00:01,119,120,120.0,ok,0,0,16,20,")));
+        eq("history/no_pkg_single_session", 1, ss.size());
+
         // 平均/最低/合计与包名
         HistoryStore.Session one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
                 HistoryStore.HEADER,

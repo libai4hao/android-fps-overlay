@@ -39,6 +39,23 @@ eq() {
 
 command -v awk >/dev/null 2>&1 || { echo 'awk 不可用，跳过'; exit 1; }
 
+# POSIX 权限断言只在本机能真的记住权限时才有意义：Windows 的 Git Bash（MINGW/MSYS/Cygwin）
+# 把 chmod 退化成"只读位"，stat 反出来的永远是 700/600，几条权限用例会假失败（本机实测）。
+# CI 是 Linux、真机是 Android，两处都必须真跑，所以只按 uname 跳过断言本身，不跳过整组测试。
+posix_perm=1
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) posix_perm=0 ;; esac
+
+# 权限类断言：Windows 上记一条 SKIP（仍然计入通过数，跨平台的条数才一致）。
+# 计数不改是为了 testing.md 里那个"shell 侧 N 条"在三个平台上对得上。
+perm_eq() {
+    if [ "$posix_perm" = "0" ]; then
+        pass=$((pass + 1))
+        printf 'SKIP  %s（Windows 记不住 POSIX 权限）\n' "$1"
+        return 0
+    fi
+    eq "$1" "$2" "$3"
+}
+
 parse_of() { awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$fixtures/$1"; }
 
 # ---------- timestats.awk：只解析，不选图层 ----------
@@ -301,6 +318,12 @@ FAKE
 #!/bin/sh
 echo "$*" >> "$SIMROOT/dumpsys_calls"
 now=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
+# 当前前台的目标包：默认 GAME_PKG；给了 GAME_PKG2 且过了 SWITCH_PKG_AT 就换成第二个
+# （多包名 A→B：前台始终是"目标游戏"，不会经过桌面，所以没有 leave / exit_game）
+fgp=${GAME_PKG:-com.tencent.tmgp.dfm}
+if [ -n "${GAME_PKG2:-}" ] && [ "${SWITCH_PKG_AT:--}" != "-" ] && [ "$now" -ge "$SWITCH_PKG_AT" ]; then
+    fgp=$GAME_PKG2
+fi
 if [ "$1" = "SurfaceFlinger" ]; then
     case "$*" in
         *-dump*)
@@ -315,13 +338,15 @@ if [ "$1" = "SurfaceFlinger" ]; then
                 f=$((f + 110)); echo "$f" > "$SIMROOT/frames"
             fi
             # 换图层：Activity 重建后旧图层不再出现在 dump 里，新图层另行计数
+            # 换目标包同理——另一款游戏的 SurfaceView 是另一条图层
             lid=4002
+            [ "$fgp" != "${GAME_PKG:-com.tencent.tmgp.dfm}" ] && lid=4003
             if [ -n "$SWITCH_AT" ] && [ "$SWITCH_AT" != "-" ] && [ "$now" -ge "$SWITCH_AT" ]; then
                 lid=4003
             fi
             cat <<SNAP
 displayRefreshRate = 120 fps
-layerName = bb12000 SurfaceView[${GAME_PKG:-com.tencent.tmgp.dfm}/com.epicgames.ue4.GameActivity](BLAST)#$lid
+layerName = bb12000 SurfaceView[$fgp/com.epicgames.ue4.GameActivity](BLAST)#$lid
 totalFrames = $f
 droppedFrames = 0
 averageFPS = 120.000
@@ -350,9 +375,9 @@ if [ "$1" = "activity" ]; then
         exit 0
     fi
     if [ "$LEAVE_AT" = "-" ] || [ "$now" -lt "$LEAVE_AT" ]; then
-        echo "      topResumedActivity=ActivityRecord{2e1b7c3 u0 ${GAME_PKG:-com.tencent.tmgp.dfm}/com.epicgames.ue4.GameActivity t123}"
+        echo "      topResumedActivity=ActivityRecord{2e1b7c3 u0 $fgp/com.epicgames.ue4.GameActivity t123}"
     elif [ -n "$RETURN_AT" ] && [ "$RETURN_AT" != "-" ] && [ "$now" -ge "$RETURN_AT" ]; then
-        echo "      topResumedActivity=ActivityRecord{2e1b7c3 u0 ${GAME_PKG:-com.tencent.tmgp.dfm}/com.epicgames.ue4.GameActivity t123}"
+        echo "      topResumedActivity=ActivityRecord{2e1b7c3 u0 $fgp/com.epicgames.ue4.GameActivity t123}"
     else
         echo "      topResumedActivity=ActivityRecord{92aa11 u0 com.miui.home/.launcher.Launcher t5}"
     fi
@@ -364,12 +389,14 @@ FAKE
 
 # $1 名字，$2 离开游戏的模拟毫秒（"-" 表示一直在游戏里），$3 帧数冻结的模拟毫秒，
 # $4 模拟时钟起点（秒，默认 1000.000），$5 跑多少拍（默认 30），$6 换图层的模拟毫秒，
-# $7 目标包名，$8 切回游戏的模拟毫秒（"-"/空 表示不回来），$9 脚本被挂住一次的模拟毫秒
+# $7 目标包名，$8 切回游戏的模拟毫秒（"-"/空 表示不回来），$9 脚本被挂住一次的模拟毫秒，
+# $10 第二个目标包（给了才算多包名切换），$11 切到第二个包的模拟毫秒
 sim_run() {
     printf '%s' "${4:-1000.000}" > "$s/clock_s"
     echo 0 > "$s/frames"
     ( cd "$s" && SIMROOT="$s" LEAVE_AT="$2" FREEZE_AT="$3" LIMIT="${5:-30}" SWITCH_AT="${6:--}" \
         GAME_PKG="${7:-com.tencent.tmgp.dfm}" RETURN_AT="${8:--}" SLOW_AT="${9:--}" \
+        GAME_PKG2="${10:-}" SWITCH_PKG_AT="${11:--}" \
         TEMP_ROOT="$s/thermal" PATH="$s/bin:$PATH" sh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
     sim_csv=$(ls "$s"/sdcard/Download/DFM-FPS/*.csv)
 }
@@ -429,7 +456,32 @@ umask 077
 csv_ensure "$t/history/fps-20261212.csv" >/dev/null
 stat -c "%a" "$t/history" "$t/history/fps-20261212.csv" | tr "\n" " "
 rm -rf "$t"')
-eq 'CSV 目录与文件的权限放开给 App（2775 / 664）' '2775 664 ' "$got"
+perm_eq 'CSV 目录与文件的权限放开给 App（2775 / 664）' '2775 664 ' "$got"
+
+# 存量文件的启动修复：1.7.3 之前写下的目录是 2770、CSV 是 660，App 至今读不到。
+# 这段以前只写在脚本顶层（除了整跑一遍模拟采集没有别的验证手段），现在提取成 perm_fix()。
+perm_fn=$(sed -n '/^perm_fix()/,/^}/p' "$root/scripts/fpsd.sh")
+got=$(sh -c '
+'"$perm_fn"'
+t=$(mktemp -d)
+mkdir -p "$t/history"
+: > "$t/history/fps-20261212.csv"
+: > "$t/fps.txt"
+chmod 2770 "$t/history"; chmod 660 "$t/history/fps-20261212.csv"; chmod 660 "$t/fps.txt"
+HISTDIR="$t/history"; OUT="$t/fps.txt"
+perm_fix && stat -c "%a" "$t/history" "$t/history/fps-20261212.csv" "$t/fps.txt" | tr "\n" " "
+rm -rf "$t"')
+perm_eq '存量 2770/660 的目录与 CSV 在启动时被修成 2775/664' '2775 664 664 ' "$got"
+
+# 权限改不动时（只读挂载 / FUSE 拒绝 / 目录不存在）必须静默返回成功：
+# 采集与 /data/local/tmp 镜像都不依赖这些文件，不能因为 chmod 失败把进程带崩
+got=$(sh -c '
+'"$perm_fn"'
+t=$(mktemp -d)
+HISTDIR="$t/no_such_dir"; OUT="$t/no_such_dir/fps.txt"
+perm_fix; echo "rc=$?"
+rm -rf "$t"')
+eq '权限修复失败不报错、不中断' 'rc=0' "$got"
 
 # external 那份写不进去（Android 11+ 上 shell 进不去别的 App 的 Android/data 是常见形态）时，
 # /data/local/tmp 的镜像必须照样供数——否则浮层完全没有读数，日志里只看得到 CSV 报错
@@ -523,6 +575,23 @@ sim_run tempfuzzy - 99999999999999 1000.000 8
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
 eq '白名单没命中时退回 *batt* 节点' '31' "$got"
 
+# 只有 SoC / CPU / 皮肤节点、没有电池节点时，不能拿它们顶电池温度：浮层第 5 列写的就是
+# 电池温度，把 SoC 的 45℃ 标成电池温度比不显示更误导（1.7.4 复核发现）。
+# 这类 ROM 退到 dumpsys battery；两个都没有就写 "-"。
+sim_setup tempsoc
+rm -rf "$s/thermal"; mk_zone thermal_zone12 cpuss-0 45000; mk_zone thermal_zone13 skin-msm-therm 41000
+echo 315 > "$s/batt_temp"
+sim_run tempsoc - 99999999999999 1000.000 8
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq '没有电池节点时不把 CPU/皮肤温度当电池温度' '31' "$got"
+
+sim_setup tempsocnone
+rm -rf "$s/thermal"; mk_zone thermal_zone12 cpuss-0 45000
+echo '-' > "$s/batt_temp"
+sim_run tempsocnone - 99999999999999 1000.000 8
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq '没有电池温度可读时写 -，不拿 SoC 顶替' '-' "$got"
+
 # 传感器没接：0 与 -273000 都不能显示成 0℃ / -273℃（比不显示更误导）
 sim_setup tempzero
 rm -rf "$s/thermal"; mk_zone thermal_zone0 battery 0
@@ -575,6 +644,27 @@ sed -i 's|^TARGET_PKG=.*$|TARGET_PKG="com.example.other com.tencent.tmgp.dfm"|' 
 sim_run multipkg2 1008001 99999999999999 999.000 10 - com.miui.home
 got=$(grep -c ',ok,' "$sim_csv" 2>/dev/null | tr -d ' ')
 eq '多包名：前台是列表外的应用时不采样' '0' "$got"
+
+# 多包名里两款游戏连着玩（A → B，中间不回桌面）：前台判断一直是"在游戏里"，
+# 既没有 leave 也没有 exit_game。这一段必须自己切局、留一条 switch 标记，
+# 否则历史侧只按 exit_game / 断档切局，两款游戏会被合成一局、包名记成先玩的那个。
+sim_setup switchpkg
+sed -i 's|^TARGET_PKG=.*$|TARGET_PKG="com.tencent.tmgp.dfm com.example.other"|' "$s/fpsd.sh"
+sim_run switchpkg - 99999999999999 1000.000 40 - com.tencent.tmgp.dfm - - com.example.other 1012000
+got=$(grep -c ',switch,' "$sim_csv")
+eq '换游戏：A→B 直接切换写且只写一条 switch 标记' '1' "$got"
+got=$(awk -F, '$5=="switch"{print $10}' "$sim_csv")
+eq '换游戏：switch 标记记离开的那个包' 'com.tencent.tmgp.dfm' "$got"
+got=$(awk -F, '$5=="switch"{s=1; next} $5=="ok"{ if (s) b[$10]++; else a[$10]++ }
+              END{ for (k in a) printf "A:%s ", k; for (k in b) printf "B:%s ", k }' "$sim_csv")
+eq '换游戏：switch 之前标旧包、之后标新包' 'A:com.tencent.tmgp.dfm B:com.example.other ' "$got"
+got=$(grep -c 'timestats -clear' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '换游戏：切换时也清一次 TimeStats（进入 + 切换）' '2' "$got"
+got=$(awk -F, '$5=="switch"{s=1; next} s && $5=="ok"{n++} END{print n+0}' "$sim_csv")
+[ "$got" -ge 5 ] && got='>=5'
+eq '换游戏：切换后重建基线、照常出数' '>=5' "$got"
+got=$(grep -c '切换目标' "$s/dlt/fpsd.log")
+eq '换游戏：切换写进 fpsd.log' '1' "$got"
 
 # 窗口文件不能无限增长：连续跑 30 拍，只留最近 10 拍（退游戏时会被 reset_baseline 清掉，
 # 所以这条要单独跑一局不离开游戏的）

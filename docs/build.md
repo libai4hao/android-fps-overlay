@@ -116,6 +116,8 @@ pwsh -File tools\update.ps1 -Force   # 同版本也强装（改完脚本要重�
 | --- | --- | --- |
 | 悬浮窗权限 | 只有卸载重装才丢 | 一律走 `update.ps1` / `install-apk.ps1`，除了 1.7.5 换包名那一次（见本节末），永不手工 `adb uninstall` |
 | 浮层位置（`pos.txt`） | 同上 | 同上；真要走卸载路径时脚本会读出位置再让 App 写回 |
+| 历史 CSV（`files/history/`） | 同上 | 同上；走卸载路径时整个目录备份后 push 回去（1.7.7 起，之前会静默丢） |
+| 显示形态（`mode.txt`） | 同上 | 同上；走卸载路径时 push 回去（1.7.7 起，之前会退回极简） |
 | 电池/后台白名单等系统设置 | 同上 | 同上 |
 
 只有两种情况仍然需要手机上点一次：**首次安装**，以及**换过签名**（比如中途装过本地调试包）。`update.ps1` 检测到权限不是 `allow` 会自动把系统的悬浮窗权限页打开，点一下「允许」即可，不用再找入口。
@@ -139,12 +141,21 @@ pwsh -File tools\install-apk.ps1 app.apk -AllowDowngrade # versionCode 更低又
 pwsh -File tools\install-apk.ps1 build\app.apk -UninstallLegacy  # 顺手卸掉换包名前的旧版
 ```
 
-它先试 `adb install -r`；只有输出里出现签名不一致时才走「读出 `pos.txt` 的位置 → 卸载 → 安装 → 用 `am start --es pos <位置>` 让 App 自己把位置写回去」。位置必须由 App 写：`adb push` 过去的 `pos.txt` 属主是 shell、权限 666，App 之后改名覆盖会被 FUSE 的属主检查拦掉（真机实测能读不能改）。`overlay.state` 与 `fps.txt` 是过程文件，不恢复——Service 和采集脚本起来就会重写。结束时它会提示哪些东西没法用 adb 恢复（Android 17 上 `appops` / `pm grant` 都会以缺权限被拒，悬浮窗权限必须在手机上手动重开）。备份留在 `%TEMP%\fps-apk-backup-<时间戳>`，要回滚可以直接拿。
+它先试 `adb install -r`；只有输出里出现签名不一致时才走「备份 → 卸载 → 安装 → 恢复」。备份清单就三样，都是"卸载会清、App 也不会自己重建"的：
+
+| 数据 | 处理 | 为什么 |
+| --- | --- | --- |
+| `pos.txt`（浮层位置） | 读出值 → `am start --es pos <位置>` 让 App 自己写回 | 位置必须由 App 写：`adb push` 过去的 `pos.txt` 属主是 shell、权限 666，App 之后改名覆盖会被 FUSE 的属主检查拦掉（真机实测能读不能改） |
+| `files/history/`（历史 CSV） | 整个目录 `adb pull` 下来，装完 `adb push` 回去，权限补到 `2775` / `664` | App 历史页只读这一份；`Download/DFM-FPS/` 那份卸载不会删，但 App 不会从那边自愈，不备份就等于升一次丢一整个历史页 |
+| `mode.txt`（显示形态） | `adb push` 回去（没有命令入口，只能这样写） | 属主是 shell，但 App 下次保存走"临时文件 + 改名（失败再删了改名）"，只需要目录写权限，能覆盖 |
+| `overlay.state` / `fps.txt` | 只备份留档，**不恢复** | 过程文件，Service 和采集脚本起来就重写 |
+
+结束时它会提示哪些东西没法用 adb 恢复（Android 17 上 `appops` / `pm grant` 都会以缺权限被拒，悬浮窗权限必须在手机上手动重开）。备份留在 `%TEMP%\fps-apk-backup-<时间戳>`，要回滚可以直接拿。
 
 **一次性注意（两条）**：
 
 - **包名换过一次**：1.7.5 起是 `com.libai4hao.fpsoverlay`，1.7.4 及更早是 `com.doubao.fpsoverlay`。这是两个互不相干的 App，从旧包升级必须 `adb uninstall com.doubao.fpsoverlay` 再装新鲜包。不卸载其实也能装上，但两版共用 `/data/local/tmp` 下的 `fpsd.sh`、`fpsd.pid`、`fpsd.beat`、`fps.txt`：后起的采集进程会被单实例自检让位，旧版浮层念的是自己目录里的旧文件，现场表现是"旧版点得开但没有数"，很容易被当成新版的 bug。`install-apk.ps1` 会先探旧包再决定是否提示，要连带卸载就加 `-UninstallLegacy`。
-- **签名换过一次**：v1.2 及更早的发布包是 CI 当场生成的调试签名，与现在的固定签名不匹配，从那些版本升级到固定签名的首个版本，需要卸载一次再装（`adb uninstall com.libai4hao.fpsoverlay`）。之后同签名的版本都能直接覆盖安装。
+- **签名换过两次**：v1.2 及更早的发布包是 CI 当场生成的调试签名；**1.7.3 又换过一次**（旧 keystore 的口令确认找不回来，`keytool` 直接报 `keystore password was incorrect`）。所以 1.7.2 及更早 → 1.7.3 及以后，必须卸载一次再装。`install-apk.ps1` 会自动认出这条路径并备份/恢复 `pos.txt`、`history/`、`mode.txt`（见上表）——但**1.7.3 当时还没有这层备份**，如果是从那个版本升上来的，历史 CSV 已经随卸载清掉了。之后同签名的版本都能直接覆盖安装；新 keystore 与口令务必离线存两份（`D:\keys` 一份、离线介质或密码管理器一份），**别再换第三次**。
 
 CI 发布（`release.yml`）从仓库 secret 里取同一把 keystore，需要配置四项：
 

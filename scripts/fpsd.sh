@@ -36,14 +36,18 @@ AWK_PCT=/data/local/tmp/frame_pct.awk
 # 温度：按 thermal_zone 的 type 匹配，顺序即优先级，只在 1–120℃ 之间认。
 # 真机（PKG110 / Android 17）有 100+ 个 zone，读数里混着 0 和 -273000（传感器未接）。
 # 名字因厂商而异：高通常见 battery / cpuss-0 / skin-msm-therm，MTK 常见 mtktsbattery /
-# mtktscpu，三星常见 battery。这里只写"电池优先"的几个精确名，其余靠下面的 *batt* 兜底。
+# mtktscpu，三星常见 battery。这里只写"电池温度"的几个精确名，其余靠下面的 *batt* 兜底。
+#
+# 只认电池：浮层显示的第 5 列就是电池温度，把 socd / cpuss-0 / skin-msm-therm 放进白名单，
+# 等于在没有电池节点的 ROM 上把 SoC / CPU / 皮肤温度标成电池温度（1.7.4 复核发现）。
+# 那些节点确实不是电池的，宁可退到 dumpsys battery（真实电池温度），没有就写 "-"。
 #
 # 单位只按 milli-degree 解释（÷1000），不再按量级猜：
 #   27900 → 27℃   8500 → 8℃   33500 → 33℃
 # 旧版按量级猜（>=1000 就当百分之一度），8.5℃ 会算成 85℃——冬天、空调房、室外导航
 # 整屏假高温。真正的 mV 节点（如 vbat 4185）本来就不在这份白名单里，不需要为它猜单位。
 # 白名单与 *batt* 兜底都没命中时，再问 dumpsys battery（0.1℃ 口径，见 read_temp_dumpsys）。
-TEMP_TYPES="battery mtktsbattery battery_therm socd cpuss-0 skin-msm-therm"
+TEMP_TYPES="battery battery_therm mtktsbattery"
 # thermal 根目录：真机是 /sys/class/thermal，单测用假目录注入（导出即可覆盖）
 TEMP_ROOT=${TEMP_ROOT:-/sys/class/thermal}
 # 每 5 拍读一次：温度是慢变量，1 秒一次只是白开 5 倍的 cat
@@ -132,11 +136,20 @@ reset_baseline() {
 }
 
 mkdir -p "$D" "$LOGDIR" "$HISTDIR" 2>/dev/null
+
 # 存量文件一次性放开权限：脚本是 shell（uid 2000）、App 是另一个 uid，而在 ColorOS /
 # Android 17 上 /sdcard/Android/data 走 unix 权限（不看包名）。历史目录与文件若是 2770/660，
 # App 进不去也读不了，历史页会一直空着（1.7.3 真机踩过）。新建的文件在 csv_ensure 里处理。
-chmod 2775 "$HISTDIR" 2>/dev/null
-chmod 664 "$HISTDIR"/*.csv "$OUT" 2>/dev/null
+# 单独成函数是为了能在单测里直接喂一个"存量 2770/660"的目录（见 tests/shell）：
+# 这段以前只出现在脚本顶层，除了整跑一遍模拟采集没有别的验证方法。
+# 失败一律吞掉：权限改不动（只读挂载、FUSE 拒绝）时采集与镜像读数都必须照常，
+# 那两条路径本来就不依赖这些文件。
+perm_fix() {
+  chmod 2775 "$HISTDIR" 2>/dev/null
+  chmod 664 "$HISTDIR"/*.csv "$OUT" 2>/dev/null
+  return 0
+}
+perm_fix
 renice 10 $$ >/dev/null 2>&1
 
 # 解析器缺失时直接退出，避免每秒钟静默空转
@@ -258,6 +271,23 @@ next_stamp() {
       printf "%02d:%02d:%02d", int(cur / 3600) % 24, int(cur / 60) % 60, cur % 60
     }')
   last_stamp=$stamp_now
+}
+
+# 换到另一款目标游戏（A → B，中间没经过桌面）：这不是"切屏回来"，而是新的一局。
+# 三件事缺一不可，否则历史会串、切换后第一拍读数也会串：
+#   1) 写一行 switch 标记（只有时刻和包名，不带读数），历史侧据此切局；
+#   2) 清差分基线：两局的累计帧数不是同一条曲线，直方图窗口也要一起清；
+#   3) 清 TimeStats 累计记录，把上一款的旧图层丢掉——与进入游戏时同一条理由
+#      （真机 dump 能到 1MB / 223 条，每拍解析 0.3s）。
+switch_target() {
+  echo "$(date +%T) 切换目标 $1 → $2，重置基线并清理 TimeStats（-clear）" >> "$SLOG"
+  next_stamp
+  csv_append "$stamp_now,,,,switch,,,,,$1"
+  reset_baseline
+  exit_cleared=0
+  idle_published=0
+  timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+  timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
 }
 
 # 追加一行：表头跟着文件走。
@@ -441,6 +471,9 @@ stallprobe=0
 # 最近一次在游戏里采到过读数（只当"这一局有没有出过数"的标志，值本身不用）。
 # last_pkg 单独留一份：fg_pkg 在判到"不在前台"时会被清空，leave 那一行还要写包名。
 last_fps=""; last_pkg=""
+# 当前这一局采的是哪个目标包。fg_pkg 变它就变，两者不同就是"从 A 直接切到 B"
+# （前台判断一直是"在游戏里"，不会走进入/退出分支，也就没有 leave / exit_game）。
+cur_pkg=""
 # 刚从别的应用/后台切回游戏：下一拍标 resume。那一拍的帧差跨了整个离开时间，
 # 算出来必然是假的低帧率和大卡顿，帧间隔与卡顿两项一律写 "-"（不知道 ≠ 没卡）。
 just_resumed=0
@@ -522,9 +555,21 @@ while true; do
         # 压到"这一局自己碰过的图层"。进入时基线本来就要重建（prevt=0），清不丢读数。
         exit_cleared=0
         idle_published=0
+        cur_pkg=${fg_pkg:-$PKG_DEFAULT}
         timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
         timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
         echo "$(date +%T) 进入 ${fg_pkg:-$PKG_DEFAULT}，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
+      elif [ "$fg" = "1" ] && [ "$cur_pkg" != "${fg_pkg:-$PKG_DEFAULT}" ]; then
+        # A → B 直接切换（两个都是目标包名）：前台一直是"在游戏里"，走不到上面的进入分支。
+        # 不处理的话，历史侧只按 exit_game / 断档切局，两款游戏会被合成一局、包名记成先玩的那个。
+        # cur_pkg 为空只出现在"首轮探测失败、按前台试采样"之后，直接认下来，不算切换。
+        if [ -z "$cur_pkg" ]; then
+          cur_pkg=${fg_pkg:-$PKG_DEFAULT}
+        else
+          switch_old=$cur_pkg
+          cur_pkg=${fg_pkg:-$PKG_DEFAULT}
+          switch_target "$switch_old" "$cur_pkg"
+        fi
       fi
     else
       # 探不到（dumpsys 被限流 / 超时，或 pid/adj 读不到）：不能当成"退到后台"——那会让浮层
@@ -656,6 +701,9 @@ while true; do
       if [ -n "$id" ] && [ "$id" != "$hist_id" ]; then
         rm -f "$HIST" 2>/dev/null
         hist_id=$id
+        # 换图层通常意味着换了前台（另一款游戏、或 Activity 重建）：下一拍立刻复检前台，
+        # 别等 10 秒的周期——否则最多 10 秒的样本会挂在"上一个包名"上，切局点跟着偏。
+        fg_checked_at=0
       fi
       ip95="-"; lp95="-"
       if [ -n "$cp2p" ] && [ "$cp2p" != "-" ]; then

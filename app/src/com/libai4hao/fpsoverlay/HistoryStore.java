@@ -38,7 +38,7 @@ final class HistoryStore {
     static final String SUMMARY_HEADER =
             "date,start,end,pkg,frames,avg_fps,min_fps,jank,dropped,low_segments,low_seconds,max_interval_p95";
 
-    /** 一行样本；`exit_game` 这类没有帧率的行 sample() 为 false */
+    /** 一行样本；`exit_game` / `switch` 这类没有帧率的行 sample() 为 false */
     static final class Row {
         final String raw;
         final String time;
@@ -209,7 +209,7 @@ final class HistoryStore {
         int fps = intOf(field(p, c.fps), -1);
         int hz = Math.max(0, intOf(field(p, c.hz), 0));
         String note = field(p, c.note);
-        if (fps < 0 && !"exit_game".equals(note)) return null;
+        if (fps < 0 && !isBoundary(note)) return null;
         return new Row(s, time, tod, fps, hz, note,
                 intOf(field(p, c.dropped), -1), intOf(field(p, c.jank), -1),
                 intOf(field(p, c.ip95), -1), field(p, c.pkg));
@@ -240,29 +240,48 @@ final class HistoryStore {
         }
     }
 
+    /** 没有帧率、但表示"这一局到此为止"的标记行 */
+    static boolean isBoundary(String note) {
+        return "exit_game".equals(note) || "switch".equals(note);
+    }
+
     /**
-     * 切局：`exit_game` 收尾；相邻有效样本差 &gt; 30 秒断开。
-     * 只有 exit_game、没有任何有效帧的片段不生成局。
+     * 切局：`exit_game` / `switch` 收尾；相邻有效样本差 &gt; 30 秒断开；
+     * 样本的 pkg 变了也断开（多包名时两款游戏连着玩，中间没有 exit_game）。
+     *
+     * 为什么 pkg 变化必须切：`build()` 取段里第一个非空 pkg 当整局的包名，采集侧又只把
+     * "当前前台是哪个"写进 pkg 列。A 玩着直接切到 B 时，前台探针一直报"在游戏里"，
+     * 不写 exit_game 也不写 leave，于是这一段会合成一局、包名记成 A，历史页按游戏筛选
+     * 与局详情就都串了（2026-12-12 复核发现）。老文件没有 pkg 列（空串）不参与判断。
+     *
+     * 只有 exit_game / switch、没有任何有效帧的片段不生成局。
      */
     static List<Session> sessions(String date, List<Row> rows) {
         List<Session> out = new ArrayList<Session>();
         List<Row> cur = new ArrayList<Row>();
         int prevSec = -1;
+        String curPkg = "";
         for (Row r : rows) {
             if (!r.sample()) {
-                if ("exit_game".equals(r.note) && !cur.isEmpty()) {
+                if (isBoundary(r.note) && !cur.isEmpty()) {
                     out.add(build(date, cur));
                     cur = new ArrayList<Row>();
                     prevSec = -1;
+                    curPkg = "";
                 }
                 continue;
             }
-            if (!cur.isEmpty() && prevSec >= 0 && r.sec - prevSec > GAP_SEC) {
-                out.add(build(date, cur));
+            boolean pkgChanged = curPkg.length() > 0 && r.pkg != null && r.pkg.length() > 0
+                    && !r.pkg.equals(curPkg);
+            boolean gap = !cur.isEmpty() && prevSec >= 0 && r.sec - prevSec > GAP_SEC;
+            if (pkgChanged || gap) {
+                if (!cur.isEmpty()) out.add(build(date, cur));
                 cur = new ArrayList<Row>();
                 prevSec = -1;
+                curPkg = "";
             }
             cur.add(r);
+            if (curPkg.length() == 0 && r.pkg != null && r.pkg.length() > 0) curPkg = r.pkg;
             prevSec = r.sec;
         }
         if (!cur.isEmpty()) out.add(build(date, cur));
