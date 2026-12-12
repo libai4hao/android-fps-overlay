@@ -28,12 +28,13 @@ TARGET_PKG=com.tencent.tmgp.dfm
 PKG_DEFAULT=${TARGET_PKG%% *}
 # 浮层 App 包名，同时决定共享文件目录
 APP_PKG=com.libai4hao.fpsoverlay
-# 五个解析器（与脚本一起推到 /data/local/tmp）
+# 六个解析器（与脚本一起推到 /data/local/tmp）
 AWK_PARSE=/data/local/tmp/timestats.awk
 AWK_SEL=/data/local/tmp/select_layer.awk
 AWK_FPS=/data/local/tmp/fps_delta.awk
 AWK_ACT=/data/local/tmp/top_activity.awk
 AWK_PCT=/data/local/tmp/frame_pct.awk
+AWK_JANK=/data/local/tmp/jank_delta.awk
 # 温度：按 thermal_zone 的 type 匹配，顺序即优先级，只在 1–120℃ 之间认。
 # 真机（PKG110 / Android 17）有 100+ 个 zone，读数里混着 0 和 -273000（传感器未接）。
 # 名字因厂商而异：高通常见 battery / cpuss-0 / skin-msm-therm，MTK 常见 mtktsbattery /
@@ -68,6 +69,18 @@ TEMP_EVERY=5
 # =====================
 
 D=/sdcard/Android/data/$APP_PKG/files
+# 包名也可以不改脚本：files/target.txt 里写一行"包名[ 包名…]"，启动时覆盖上面的默认值。
+# 这样 Shizuku 把包内默认脚本释放过来时，不会把电脑端 start-mobile -Package 设的包名冲掉。
+TARGET_FILE="$D/target.txt"
+if [ -f "$TARGET_FILE" ]; then
+  tp=$(tr -d '\r' < "$TARGET_FILE" 2>/dev/null | head -n 1)
+  # 只接受包名字符（字母数字、点、下划线、空格）：空行、注释、路径一律忽略
+  tp_bad=$(printf '%s' "$tp" | tr -d 'A-Za-z0-9_. ')
+  if [ -n "$tp" ] && [ -z "$tp_bad" ]; then
+    TARGET_PKG=$tp
+    PKG_DEFAULT=${TARGET_PKG%% *}
+  fi
+fi
 OUT="$D/fps.txt"
 TMP="$D/fps.txt.tmp"
 # 外部目录里的文件属主是 shell（0660），部分 ROM 的 FUSE/SELinux 会挡住 App 读取，
@@ -90,6 +103,9 @@ HIST=/data/local/tmp/fpsd-hist.txt
 HIST_MAX=10
 # 单实例自检用的 pid 文件
 PIDF=/data/local/tmp/fpsd.pid
+# 采集开关（App 设置页写）：off = 停止采集并关掉 TimeStats，on / 不存在 = 正常采集。
+# 和 pos.txt（只隐藏浮层、采集照常）是两个独立开关，见 docs/architecture.md。
+COLLECT="$D/collect.txt"
 # 上一拍的解析结果（每个图层一行），用来算帧差、挑这一秒在出帧的图层
 SNAP=/data/local/tmp/fpsd-snap.txt
 SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
@@ -149,6 +165,10 @@ reset_baseline() {
 }
 
 mkdir -p "$D" "$LOGDIR" "$HISTDIR" 2>/dev/null
+
+# pidof 可用时，"查不到进程"就是"目标应用没在跑"，可以直接判不在前台、不必 dump activity。
+PIDOF_OK=0
+command -v pidof >/dev/null 2>&1 && PIDOF_OK=1
 
 # 存量文件一次性放开权限：脚本是 shell（uid 2000）、App 是另一个 uid，而在 ColorOS /
 # Android 17 上 /sdcard/Android/data 走 unix 权限（不看包名）。历史目录与文件若是 2770/660，
@@ -484,13 +504,17 @@ is_target_fg() {
 # 前台判断（返回 0 = 判断成功，fg 已更新；1 = 探不到，调用方保持上一次判断）。
 # 优先读 /proc/<pid>/oom_score_adj：一次文件读，不碰 AM/WM 的锁。真机实测（PKG110 / Android 17）：
 # 对局中游戏进程 = 0，后台的 com.tencent.mm = 455，TOP 应用恒为 0。
-# 读不到（游戏没跑、ROM 限制 /proc、pidof 不可用）时回退 dumpsys activity，与旧版行为一致。
+# 进程查到但读不到 oom_score_adj（ROM 限制 /proc）时回退 dumpsys activity；
+# 进程根本没起（pidof 一条都没给）时直接判"不在游戏"，不再 dump——否则游戏没开的整段时间
+# 会每 10 秒 dump 一次 activity，和文档里"不在桌面空转"相反（1.7.9 修）。
 probe_fg() {
   any=""
   top=""
+  found=""
   for p in $TARGET_PKG; do
     pids=$(pidof "$p" 2>/dev/null)
     [ -n "$pids" ] || continue
+    found=1
     # shellcheck disable=SC2086  # pidof 可能给出多个 pid，只要第一个
     set -- $pids
     adj=$(tr -d ' \r\n' < "/proc/$1/oom_score_adj" 2>/dev/null)
@@ -501,6 +525,11 @@ probe_fg() {
     # 0 = 前台 TOP。负值是系统进程/持久化白名单，同样算在前台
     if [ "$adj" -le 0 ]; then top=$p; break; fi
   done
+  if [ -z "$any" ] && [ -z "$found" ] && [ "$PIDOF_OK" = "1" ]; then
+    [ -n "$fg_pkg" ] && last_pkg=$fg_pkg; fg=0; fg_pkg=""
+    fg_checked_at=$now
+    return 0
+  fi
   if [ -n "$any" ]; then
     if [ -n "$top" ]; then fg=1; fg_pkg=$top
     else [ -n "$fg_pkg" ] && last_pkg=$fg_pkg; fg=0; fg_pkg=""
@@ -531,6 +560,8 @@ exit_cleared=0
 # 只是白刷 mtime：App 只看份新鲜度和内容，读到 "--" 就隐藏，慢半拍不会有肉眼差别。
 idle_published=0
 fg_checked_at=0
+# 上次看 collect.txt 的时刻（0 = 首拍就看）
+collect_checked_at=0
 fg=-1
 lastidle=0
 zeros=0
@@ -607,6 +638,19 @@ while true; do
 
   # 心跳先写：这一拍活着的证据，与发布成败无关
   date +%s > "$BEAT" 2>/dev/null
+
+  # 用户点了「停止采集」（App 设置页写 collect.txt=off）：先发布一次 "-- 0" 让浮层隐藏，
+  # 关掉 TimeStats 再退出；守护脚本看到 off 也不会再拉起。5 秒看一次，不每秒 fork 一次 cat。
+  if [ $((now - collect_checked_at)) -ge 5000 ]; then
+    collect_checked_at=$now
+    if [ "$(cat "$COLLECT" 2>/dev/null)" = "off" ]; then
+      printf -- "-- 0\n" > "$TMP" 2>/dev/null
+      publish "-- 0"
+      echo "$(date +%T) collect=off，停止采集并关闭 TimeStats" >> "$SLOG"
+      timeout 5 dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
+      exit 0
+    fi
+  fi
 
   # 温度是慢变量：每 TEMP_EVERY 拍读一次（首拍就读），其余拍沿用上一次的值
   tickn=$((tickn + 1))
@@ -705,10 +749,10 @@ while true; do
   dump_at=$(now_ms)
 
   # id / 总帧数 / 刷新率分桶 / 合并 averageFPS / droppedFrames / 与上一拍的帧差 /
-  # 该图层上一拍的分桶 / 卡顿帧（p2p 直方图自算，累计）/ 上一拍 dropped / 上一拍卡顿帧 /
-  # 本拍两条直方图（第 5、8 列只进 CSV 不进计算；第 6 列为 - 表示上一拍没有这个图层，基线待建）
+  # 该图层上一拍的分桶 / 该图层上一拍的 dropped / 本拍两条直方图
+  # （第 5 列只进 CSV 不进计算；第 6 列为 - 表示上一拍没有这个图层，基线待建）
   id=""; bk=""; avg=""; df=""; pb=""
-  dropped=""; jank=""; pdropped=""; pjank=""; cp2p=""; cd2p=""
+  dropped=""; pdropped=""; cp2p=""; cd2p=""
   if [ -n "$snap" ]; then
     printf '%s\n' "$snap" > "$SNAPT"
     # 第一拍没有上一份快照，别把不存在的路径丢给 awk（有的 awk 会往 stderr 抱怨）
@@ -720,7 +764,7 @@ while true; do
       set -- $res
       id=$1; bk=$3; avg=$4; dropped=$5; df=$6; pb=$7
       # 两位数位置参数必须带花括号：$10 在 sh 里是"$1 后面跟 0"
-      jank=$8; pdropped=$9; pjank=${10}; cp2p=${11}; cd2p=${12}
+      pdropped=$8; cp2p=$9; cd2p=${10}
     fi
   fi
 
@@ -753,15 +797,12 @@ while true; do
           fi
         fi
       fi
-      # 丢帧 / 卡顿：timestats 给的是自统计起的累计值，这里与上一拍同图层相减。
+      # 丢帧：timestats 给的是自统计起的累计值，这里与上一拍同图层相减。
       # 取不到上一拍（换层、-clear、老 ROM 没这个字段）就留空，不能写 0——
-      # 0 是"这一秒确实没丢帧"，和"不知道"是两回事。
+      # 0 是"这一秒确实没丢帧"，和"不知道"是两回事。卡顿帧不在这里算（见下面的直方图差）。
       dcol=""; jcol=""
       if [ -n "$pdropped" ] && [ "$pdropped" != "-" ] && [ -n "$dropped" ]; then
         dcol=$((dropped - pdropped)); [ "$dcol" -lt 0 ] && dcol=0
-      fi
-      if [ -n "$pjank" ] && [ "$pjank" != "-" ] && [ -n "$jank" ] && [ "$jank" != "-" ]; then
-        jcol=$((jank - pjank)); [ "$jcol" -lt 0 ] && jcol=0
       fi
 
       # 帧间隔 / 上屏延迟的 P95：维护最近 10 拍的直方图窗口，首末两拍差分。
@@ -787,10 +828,18 @@ while true; do
           # shellcheck disable=SC2086  # 故意按空格分词：两个字段
           set -- $pr; ip95=$1; lp95=$2
         fi
+        # 卡顿帧：先对相邻两拍的 p2p 直方图求差，再对这一秒的增量套阈值（1.5×这一秒的中位数）。
+        # 不能像 1.7.6–1.7.8 那样拿"累计直方图 + 累计 averageFPS 推的阈值"再相减：阈值漂过
+        # 桶边界时整桶历史帧一次性进出，会凭空冒出几十个卡顿帧（30fps 锁帧实测 133%）。
+        jr=$(awk -v id="$id" -f "$AWK_JANK" "$HIST" 2>/dev/null)
+        if [ -n "$jr" ]; then
+          # shellcheck disable=SC2086  # 故意按空格分词：卡顿帧 / 新增帧数 / 基准
+          set -- $jr
+          [ "$1" != "-" ] && jcol=$1
+        fi
       fi
 
-      # 卡顿占比：这一秒新增的 jankyFrames / 这一秒新增的总帧数。两个数本拍已经算好
-      # （jcol / df），不需要动 frame_pct.awk —— 它管的是 10 秒窗口的 P95，掺 1 秒口径会串味。
+      # 卡顿占比：这一秒新增的卡顿帧 / 这一秒新增的总帧数（jcol / df）。
       # 取不到上一拍（换层、-clear）时 jcol 为空，这里给 "-" 而不是 0：0 是"这一秒真没卡"。
       jpct="-"
       if [ -n "$jcol" ] && [ -n "$df" ]; then

@@ -27,6 +27,9 @@ LOG=/data/local/tmp/fpsd.log
 FPSFILE=/sdcard/Android/data/$APP_PKG/files/fps.txt
 FPSFILE2=/data/local/tmp/fps.txt
 POSFILE=/sdcard/Android/data/$APP_PKG/files/pos.txt
+# 采集开关：off = 用户在设置页点了「停止采集」，采集进程已退出，guard 不能再拉起它
+# （否则 20 秒后自己复活，和"停了"的语义相反）。pos.txt 只管浮层显隐，两者互不替代。
+COLLECTFILE=/sdcard/Android/data/$APP_PKG/files/collect.txt
 # 浮层 Service 的健康状态：App 侧每 2 秒覆盖写一次。pidof 只能证明"进程还在"，
 # 证明不了 Service 还在——addView 重试到上限后 OverlayService 会 stopSelf()，
 # 进程留着、服务已经停了，只按 pidof 判活会把这种情况当成"已恢复"。
@@ -56,6 +59,8 @@ FILES_DIR=/sdcard/Android/data/$APP_PKG/files
 HISTDIR="$FILES_DIR/history"
 CSV_DIR=/sdcard/Download/DFM-FPS
 prune_at=0
+# 上一轮的采集开关值（"" = 还没判过），用来只在状态变化时记日志
+collect_last=""
 last_note=""
 # 上一次尝试恢复浮层 Service 的时刻（epoch 秒），用来给"权限一直没给"的情况退避
 svc_retry_at=0
@@ -299,6 +304,21 @@ while true; do
   rotate_log
   # 历史文件按小时清一次 30 天前的（内部有时间闸门，不是每轮都 find）
   prune_history
+
+  # 采集开关：用户点了「停止采集」就什么都不做——既不拉起采集，也不去唤醒浮层。
+  # 采集侧已经发布过 "-- 0"，浮层会按 6 秒新鲜度自己隐藏。
+  # 只在状态变化时记一条：每 20 秒记一次会把只有 1MB 的日志刷满。
+  collect=$(cat "$COLLECTFILE" 2>/dev/null)
+  if [ "$collect" = "off" ]; then
+    [ "$collect_last" = "off" ] || note "guard: collect=off，不拉起采集（等 App 写回 on）"
+    collect_last=off
+    sleep 20
+    continue
+  fi
+  if [ "$collect_last" != "on" ]; then
+    [ "$collect_last" = "off" ] && note "guard: collect=on，恢复巡检"
+    collect_last=on
+  fi
 
   # 用 list_daemons 而不是裸 pgrep：要排掉采集进程自己的管道子 shell（见上面的说明）
   n=$(list_daemons | wc -l)

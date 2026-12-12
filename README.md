@@ -50,7 +50,7 @@ dumpsys SurfaceFlinger --timestats -dump        （每秒一次）
         │
         ▼
    fpsd.sh（在 adb shell 里跑，uid 2000）
-        ├─ 写 fps.txt：external files + /data/local/tmp（0644），内容 "<fps> <hz> <帧间隔P95> <卡顿%> <电池℃>"
+        ├─ 写 fps.txt：external files + /data/local/tmp（0644），内容 "<fps> <hz> <帧间隔P95> <卡顿%> <温度℃> <温度来源>"
         │      └─► Overlay App 每 500ms 按更新时间择优读，按档位显示（极简 / 标准 / 图表）
         ├─ 写 fpsd.beat：采集心跳，给守卫判活（不经过上面的落盘）
         ├─ 写 fpsd.log：采集与守卫共用的运行日志，超过 1MB 就挪成 fpsd.log.1（只留一份）
@@ -75,7 +75,7 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
 3. **给悬浮窗权限**：设置 → 应用 → 特殊应用权限 → 悬浮窗 → 找到「帧率浮层」并打开
    （这一步多数 ROM 无法用 adb 授予，必须手动点一次）
 4. **一键部署**：双击 `tools/start-mobile.cmd`
-   脚本会自动找到 adb 和设备，推送 7 个设备端文件（2 个 shell 脚本 + 5 个 awk 解析器）、起守护、拉起浮层并自检
+   脚本会自动找到 adb 和设备，推送 8 个设备端文件（2 个 shell 脚本 + 6 个 awk 解析器）、起守护、拉起浮层并自检
    自检不只看"东西在不在"：读数还要格式合法、6 秒内更新过；连更新时间都取不到时按"未知"处理，同样不算通过。失败会以退出码 1 指出卡在哪一项
 5. **进游戏**：屏幕左上角出现小数字；退到桌面或读数失效（超过 6 秒没更新）浮层自动隐藏
 
@@ -113,6 +113,7 @@ CSV 共十列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,p
 - **采集精度约 ±1 帧**：1 秒窗口的固有误差；需要更细粒度可自行把窗口改长或加平滑
 - **画面长时间完全冻结时日志有空档**：连续 3 秒零帧会重建基线，因此只保证记下开头几条 `stall`，之后到重新出帧前可能没有样本行
 - **点了「关闭浮层」就不会自己回来**：位置记在 `files/pos.txt`，写成 `off` 后守护脚本也不再拉起；想恢复改回 `top_left` 或重跑 `start-mobile.cmd`
+- **想彻底不记录要另外点「停止采集」**：`pos.txt` 只管藏浮层，采集与 CSV 照常；设置页的「停止采集」写 `files/collect.txt=off`，采集侧 5 秒内清显示、关 TimeStats 后退出，守护脚本也不再拉起（1.7.9 起）
 - **`hz` 是窗口内的最高刷新率**：同一秒里从 120Hz 切到 60Hz 时，只有真正出现过新增帧的档位才计入；整窗口零帧记 `0`
 - **P95 有约 10 秒的滞后**：帧间隔/上屏延迟的 P95 是 10 秒滑动窗口的统计（1 秒窗口帧数太少、百分位不稳）。看"刚刚这一下卡不卡"用 `fps`/`note`，看整体手感用 `interval_p95`/`latency_p95`
 - **通知被关掉不影响浮层**：Android 13 起通知是运行时权限，首次打开会申请一次；拒绝后前台服务与浮层照常工作，只是通知栏没有常驻条目。通知栏那条带一个「关闭浮层」按钮（1.4.9 起），点它等于在菜单里选「关闭浮层」，`pos.txt` 一起写成 `off`，看护脚本不会再把浮层拉起来
@@ -133,6 +134,7 @@ scripts/        推到手机 /data/local/tmp 后常驻
   timestats.awk   解析一次 timestats 快照，取出所有候选 SurfaceView 图层的计数与直方图
   select_layer.awk 用两拍之间的帧差挑出当前出帧的图层
   fps_delta.awk   由帧差与耗时算速率，做区间过滤与钳制
+  jank_delta.awk  两拍直方图先求差、再对增量套阈值，算这一秒的卡顿帧
   frame_pct.awk   窗口首末两拍直方图差分，算帧间隔 / 上屏延迟的 P95
   top_activity.awk 从 dumpsys activity 里取前台 Activity（topResumedActivity 优先）
 tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）

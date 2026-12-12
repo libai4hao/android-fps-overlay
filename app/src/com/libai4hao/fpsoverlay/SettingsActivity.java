@@ -56,6 +56,8 @@ public class SettingsActivity extends Activity {
     private LinearLayout grid;
     private LinearLayout modeRow;
     private LinearLayout statusBox;
+    /** 「停止采集 / 恢复采集」按钮：文案随 collect.txt 变 */
+    private TextView collectBtn;
     private String curPos = "";
     private String curMode = "";
     /** 上一轮后台取到的 Shizuku 状态；null = 还没取到（首帧显示"检测中…"） */
@@ -188,6 +190,35 @@ public class SettingsActivity extends Activity {
         olp.bottomMargin = dp(2);
         body.addView(off, olp);
 
+        // ---- 采集开关：与「关闭浮层」分开。关浮层只是不显示，采集照常跑（CSV 继续记）；
+        // 想彻底停下来——不 dump TimeStats、不写 CSV、守护脚本也不再拉起——用这个。
+        body.addView(section("采集"));
+        LinearLayout colCard = card();
+        TextView cdesc = tv("「关闭浮层」只是把浮层藏起来，采集照常跑、CSV 照常记。"
+                + "这里停掉后，采集进程 5 秒内退出并关掉 TimeStats，守护脚本也不再拉起；"
+                + "想恢复点同一个按钮，最多 20 秒自己回来。",
+                12, C_DIM, false);
+        cdesc.setPadding(0, 0, 0, dp(8));
+        colCard.addView(cdesc);
+        collectBtn = btn("停止采集", C_DANGER, 0x2AFF7B72, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean wasOff = "off".equals(readCollect());
+                String next = wasOff ? "on" : "off";
+                if (PosFile.save(OverlayService.dataDir(SettingsActivity.this), "collect.txt", next)
+                        != PosFile.Result.OK) {
+                    Toast.makeText(SettingsActivity.this, "collect.txt 没写成功，采集状态没变",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Toast.makeText(SettingsActivity.this, wasOff
+                        ? "已恢复采集：采集进程最多 20 秒后自己回来"
+                        : "已停止采集：5 秒内退出并关掉 TimeStats", Toast.LENGTH_LONG).show();
+                refresh();
+            }
+        });
+        colCard.addView(collectBtn);
+        body.addView(colCard);
+
         // ---- 免电脑启动：脚本随 APK 带，Shizuku 负责把它放到 /data/local/tmp 并起守护
         body.addView(section("免电脑启动（Shizuku）"));
         LinearLayout shz = card();
@@ -231,6 +262,7 @@ public class SettingsActivity extends Activity {
 
     private void refresh() {
         curPos = readPos();
+        refreshCollect();
         grid.removeAllViews();
         LinearLayout row = null;
         for (int i = 0; i < items.length; i++) {
@@ -388,6 +420,34 @@ public class SettingsActivity extends Activity {
         addStatus("最新数据", newest > 0
                 ? new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(newest))
                 : "还没有数据", newest > 0 ? C_TEXT : C_WARN, null);
+    }
+
+    /** collect.txt：off = 用户停掉了采集；其余（含文件不存在）都按 on */
+    private String readCollect() {
+        File f = new File(OverlayService.dataDir(this), "collect.txt");
+        BufferedReader r = null;
+        try {
+            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+            String s = r.readLine();
+            return "off".equalsIgnoreCase(s == null ? "" : s.trim()) ? "off" : "on";
+        } catch (Throwable t) {
+            return "on";
+        } finally {
+            if (r != null) {
+                try { r.close(); } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    private void refreshCollect() {
+        if (collectBtn == null) return;
+        boolean off = "off".equals(readCollect());
+        collectBtn.setText(off ? "恢复采集" : "停止采集");
+        collectBtn.setTextColor(off ? C_TEXT : C_DANGER);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(off ? 0x227BD88F : 0x2AFF7B72);
+        g.setCornerRadius(dp(10));
+        collectBtn.setBackground(g);
     }
 
     /** mode.txt：minimal（默认，读不到时也按它）/ standard / chart；老值 compact 折成 standard */

@@ -16,7 +16,7 @@ adb shell cat /sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt   # �
 | 检查 | 命令 | 判断 |
 | --- | --- | --- |
 | 采集进程在不在 | `adb shell "pgrep -f '^sh /data/local/tmp/fpsd\.sh$'"` | 没有就是没启动，重跑 `start-mobile.cmd` |
-| 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（7 个文件都要在：2 个 .sh + 5 个 .awk） |
+| 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（8 个文件都要在：2 个 .sh + 6 个 .awk） |
 | 游戏是不是前台 | `adb shell "dumpsys activity activities" \| awk -f scripts/top_activity.awk`（脚本内部就是这么判的；手边没有仓库时可以退回 `grep -m1 topResumedActivity`，部分 ROM 只有 `mResumedActivity`） | 不是前台时脚本故意写 `-- 0`，浮层也就隐藏 |
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
 | 是否自己关掉了 | `adb shell "cat /sdcard/Android/data/com.libai4hao.fpsoverlay/files/pos.txt"` | 是 `off` 就一直不显示，点浮层 App 里的角标重新选位置即可 |
@@ -170,6 +170,22 @@ adb shell 'echo top_left > /sdcard/Android/data/com.libai4hao.fpsoverlay/files/p
 ```
 
 再跑一次 `tools/start-mobile.cmd` 也会把位置恢复成左上角。
+
+## 点了「停止采集」还是有 CSV / 采集没停
+
+「停止采集」写的是 `files/collect.txt=off`（1.7.9 起），和浮层位置是两个开关。采集侧 5 秒看一次这个文件：看到 `off` 就先写一次 `-- 0`、关 TimeStats、退出，守护脚本也不再拉起。排查顺序：
+
+```bash
+adb shell cat /sdcard/Android/data/com.libai4hao.fpsoverlay/files/collect.txt   # 期望 off
+adb shell "pgrep -f '^sh /data/local/tmp/fpsd\.sh$'"                            # 期望没有输出（≤5 秒）
+adb shell 'cat /data/local/tmp/fpsd.log' | tail -5                              # 期望一条 collect=off
+```
+
+- 文件是 `on` 或不存在：那就是没停机（不存在按"照常采集"处理），在设置页点一次「停止采集」
+- 文件已经是 `off`、进程却还在：多半是用了旧脚本（守护或采集是 1.7.8 之前的），重跑 `start-mobile.cmd` 或 App 里点一次 Shizuku 启动
+- 想恢复采集：设置页点「恢复采集」（写 `on`，20 秒内守护拉起），或直接 `adb shell 'echo on > …/files/collect.txt'`
+
+`pos.txt=off` 只藏浮层、采集照常，所以"关了浮层还有 CSV"是设计如此；要彻底不记录用 `collect.txt`。
 
 ## 数字被游戏画面挡住看不见
 

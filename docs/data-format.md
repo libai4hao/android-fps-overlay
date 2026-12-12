@@ -21,7 +21,9 @@
 | `/data/local/tmp/fpsd.beat` | 采集心跳：内容是本拍开始时设备的 epoch 秒，每拍覆盖写一次；守护脚本看它的 mtime 判活 |
 | `/data/local/tmp/fpsd-hist.txt` | 直方图滑动窗口：最近 10 拍各一行 `<图层id> <p2p> <d2p>`，用来算 P95；换层/退后台时清空 |
 | `/data/local/tmp/fpsd.pid` | 当前采集进程 pid，启动时自检"是否已有实例在跑" |
-| `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层 |
+| `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层（**只隐藏浮层，采集照常**） |
+| `/sdcard/Android/data/<app>/files/collect.txt` | 采集开关（1.7.9 起）：`off` 时采集脚本先写一次 `-- 0`、`SurfaceFlinger --timestats -disable` 再退出，看护脚本也不再拉起；`on` 或文件不存在都按"照常采集"。与 `pos.txt` 独立，互不影响 |
+| `/sdcard/Android/data/<app>/files/target.txt` | 目标包名（1.7.9 起），一行，可用空格分隔多个包；采集脚本启动时读它覆盖脚本里的 `TARGET_PKG=` 默认值。电脑端 `start-mobile.ps1 -Package` 与 App 的 Shizuku 启动写同一份 |
 | `/sdcard/Android/data/<app>/files/mode.txt` | 显示形态：`minimal`（默认，只有帧率）/ `standard`（加帧间隔·卡顿·温度）/ `chart`（再加 40 拍折线）。1.6.x 的 `compact` 等同于 `standard`；读不到、写坏都按 `minimal`。App 的读线程与 `pos.txt` 同一条通路读，读到就切，不需要额外命令通道 |
 | `/sdcard/Android/data/<app>/files/overlay.state` | App 的服务健康状态：`beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`，读线程每 2 秒覆盖写一次；看护脚本据此区分"进程在"和"Service 在跑" |
 
@@ -30,7 +32,7 @@
 读数的内容是 `<fps> <hz> <帧间隔P95> <卡顿%> <温度℃> <温度来源>`：
 
 - 第 3 列是 10 秒窗口算出的 P95（ms），窗口还没算出来时是 `-`；
-- 第 4 列（1.6.0 起）是**这一秒**的卡顿帧占比 = 本拍「卡顿帧」增量 ÷ 本拍新增帧数，`0.0` 表示这一秒确实没卡，`-` 表示取不到（换层、刚启动、没有上一拍）。「卡顿帧」在 1.7.6 起由 `present2present` 直方图自算（间隔 > 1.5 × 实际帧周期的帧数），不再读 SurfaceFlinger 的 `jankyFrames`——ColorOS + Vulkan 的游戏 SurfaceView 层那个字段恒为 0；
+- 第 4 列（1.6.0 起）是**这一秒**的卡顿帧占比 = 本拍「卡顿帧」增量 ÷ 本拍新增帧数，`0.0` 表示这一秒确实没卡，`-` 表示取不到（换层、刚启动、没有上一拍）。「卡顿帧」在 1.7.6 起就不读 SurfaceFlinger 的 `jankyFrames`（ColorOS + Vulkan 的游戏 SurfaceView 层那个字段恒为 0），改由 `present2present` 直方图自算；1.7.9 起口径是**先差后套阈值**（见下面 `jank` 列与「卡顿帧」一节）——1.7.6–1.7.8 是"累计直方图套漂移阈值再两拍相减"，阈值跨过桶边界时会把整桶历史帧一次性算进某一拍；
 - 第 5 列（1.6.0 起）是温度（℃，整数，毫摄氏度 ÷1000 向下取整）。采集侧按三层取，优先级从高到低：`battery` / `battery_therm` / `mtktsbattery` 的电池白名单 → type 里带 `*batt*` 的第一个 zone（不同厂商命名不一样）→ `dumpsys battery` 的 `temperature`（Android 官方 0.1℃ 口径，`279` → 27.9℃ → 27，与 thermal 同一套向下取整）。内核 thermal 的 `temp` 一律按**毫摄氏度**解释（`27900` → 27℃、`8500` → 8℃），÷1000 后只认 1–120℃，读不到或者越界都是 `-`——**不按量级猜单位**，否则 8.5℃ 会被猜成 85℃；
 - 第 6 列（1.7.7 起）是温度来源：`BAT` / `SOC` / `CPU`，第 5 列为 `-` 时这里也是 `-`。电池三层读不到、ROM 里只有 SoC / CPU 节点时，才退到 SoC / CPU 节点（先认 `socd` / `soc_therm` / `cpuss-0` / `cpu-therm` 这些精确名，都没命中的 ROM 再按名字里带 `soc` / `cpu` 兜一层），并**如实标出来源**——浮层据此显示 `SoC45℃` / `CPU45℃`，而不是把 SoC 温度冒充成电池温度（那是 1.7.4 复核发现的问题）。皮肤温度 `skin-msm-therm` 既不是电池也不是 SoC/CPU，三层都不认，写 `-`；
 - 游戏不在前台时整行是 `-- 0`。
@@ -51,7 +53,7 @@ App 不认固定优先级：两份都看，**按 `lastModified` 取最新的那�
 | `sf_avg` | `122.8` | SurfaceFlinger 自报的 `averageFPS`，按块用帧数加权后合并，仍是自上次基线起的累计均值，反应比逐秒值慢 |
 | `note` | `ok` | `ok` 正常；`clamp` 超过刷新率被钳制；`stall` 本窗口只有 0–4 帧；`leave` 刚检测到游戏不在前台（只标记时刻）；`resume` 切回游戏后的第一份读数；`exit_game` 检测到游戏退到后台；`switch` 从一款目标游戏直接切到另一款（只标记时刻与离开的那个包，1.7.7 起） |
 | `dropped` | `2` | 这一秒新增的 `droppedFrames`（累计值差分，负数按 0） |
-| `jank` | `1` | 这一秒新增的**卡顿帧**（累计值差分，负数按 0）。1.7.6 起由 `present2present` 直方图自算：间隔超过 1.5 × 该图层实际帧周期的帧数。旧版读的是 SurfaceFlinger 的 `jankyFrames`，在本机（ColorOS + Vulkan 游戏层）恒为 0。 |
+| `jank` | `1` | 这一秒新增的**卡顿帧**。1.7.6 起由 `present2present` 直方图自算，1.7.9 起口径是"先把相邻两拍的累计直方图求差，再对这一秒的增量套阈值"：基准取这一秒自己的加权中位数（帧数 < 3 时退回 10 秒窗口的中位数），间隔 > 1.5 × 基准的桶加起来。旧版读的是 SurfaceFlinger 的 `jankyFrames`，在本机（ColorOS + Vulkan 游戏层）恒为 0。 |
 | `interval_p95` | `33` | 最近 10 拍窗口内**帧间隔**（`present2present`）的 P95，单位 ms：16≈60fps、33=掉一帧、50 以上肉眼可见卡 |
 | `latency_p95` | `26` | 同一窗口内**上屏延迟**（`desired2present`）的 P95，单位 ms，更接近"手感" |
 | `pkg` | `com.tencent.tmgp.dfm` | 这一行的目标包名（1.5.0 起）。`TARGET_PKG` 只有一个包时它就等于那个包；写了多个包（空格分隔，1.6.2 起）时，这里是**这一拍前台命中的那个**。`exit_game` 行这一列一直是空的（与 1.5.0 起的行为一致，它只是一个"这局结束"的标记） |
@@ -77,7 +79,11 @@ App 不认固定优先级：两份都看，**按 `lastModified` 取最新的那�
 `timestats` 的 `droppedFrames` 与 `present2present` / `desired2present` 直方图都是**自统计开始起的累计值**，直接用会得到"从开机到现在"的分布，所以都要差分：
 
 - 丢帧：每秒与同一图层的上一拍 `droppedFrames` 相减，得到这一秒的增量；
-- 卡顿帧（1.7.6 起）：`timestats.awk` 在每个图层的 `present2present` 直方图上，把**间隔 > 1.5 × 实际帧周期**的桶累加成一个累计值，`fpsd.sh` 再与上一拍相减。基准取该层合并后的 `averageFPS`（不是屏幕刷新率）：60Hz 屏上游戏自己锁 30 帧时每帧都是 33ms，按刷新率算会把整局都判成卡顿；
+- 卡顿帧（1.7.6 起，1.7.9 改口径）：`scripts/jank_delta.awk` 拿 `/data/local/tmp/fpsd-hist.txt` 的最后两行（同一图层的累计 `present2present` 直方图）**求差**，得到这一秒新增帧在各桶上的分布，再把**间隔 > 1.5 × 基准**的桶加起来。基准取这一秒自己的加权中位数（帧数 < 3 时退回窗口分布的中位数）。
+  - 为什么不先用累计直方图套阈值再相减（1.7.6–1.7.8 的做法）：那个阈值是从累计 `averageFPS` 反推的，本身每拍都在漂。一旦漂过某个桶的边界，整桶历史帧会在这一拍一次性被算进来或踢出去，卡顿率凭空跳变——30fps 锁帧、每秒只新增 30 个正常 33ms 帧的场景，实测会报出"这一拍卡顿 66.7%"甚至 133%，而实际一帧没卡。局打得越久，跳得越大。
+  - 为什么基准不用屏幕刷新率：60Hz 屏上游戏自己锁 30 帧时每帧都是 33ms，按刷新率算会把整局都判成卡顿；
+  - 为什么基准不用 10 秒窗口：窗口里混着 120Hz 与 60Hz（系统切刷新率、或换到结算界面）时，换挡那一秒的正常 16ms 帧会被整秒判成卡顿。这一秒自己数不出中位数（< 3 帧）时才退回窗口；
+  - 换层、计数器被 `-clear`、帧数为负增量时输出 `-`（"判不出"），不写 0；
 - P95：`fpsd.sh` 把最近 10 拍的直方图（`<图层id> <p2p> <d2p>`）存进 `/data/local/tmp/fpsd-hist.txt`，`frame_pct.awk` 拿首末两拍相减，按帧数累计到 95% 落在哪个 1ms 桶。窗口不足 3 拍、窗口内换过图层、计数器被重置时不出数（`-`）。
 
 为什么是 10 秒：1 秒窗口只有 30–120 帧，第 95 帧随一帧抖动就换桶；10 秒窗口有几百到上千帧才稳定。代价是数值反应慢 10 秒左右——**看瞬时卡顿用 `fps`/`note`，看整体手感用 P95**。

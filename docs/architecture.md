@@ -92,7 +92,7 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 
 协议是一行 `"<fps> <hz> <帧间隔P95> <卡顿%> <温度℃> <温度来源>"`（1.6.0 起五列、1.7.7 起六列；P95 还没算出来时第三列是 `-`，卡顿占比与温度取不到时也是 `-`，老版本采集脚本只有前三列），游戏不在前台时写 `"-- 0"`。退出游戏之后那一支每 2 秒还会跑，但 `-- 0` **只在这次退出时写一次**（`idle_published` 标记，回到游戏时复位）：内容不变，重复 `cp/chmod/mv` 只是白刷 mtime，而 App 读到 `--` 就隐藏，慢半拍看不出差别。
 
-第 4 列用本拍已有的 `jankyFrames` 增量 ÷ 新增帧数，是"这一秒"的口径；第 3 列是 10 秒窗口的分布，两者刻意不混。第 5 列按 `battery` → `mtktsbattery` → `battery_therm` → `*batt*` → `dumpsys battery` 的顺序认电池温度，全都没有才退 SoC / CPU 节点（精确名优先，其次名字里带 `soc` / `cpu` 的，如 `cpu-0-0-0`），并把这个来源写进第 6 列（`BAT` / `SOC` / `CPU`）——没有来源标签时，浮层会把 SoC 的 45℃ 写成电池温度。皮肤温度 `skin-msm-therm` 不认。内核 thermal 的 `temp` 一律按**毫摄氏度**解释（`battery` 给 `27900` → 27℃，`8500` → 8℃），÷1000 后只认 1–120℃，读不到写 `-`。
+第 4 列是这一秒的卡顿帧（`scripts/jank_delta.awk` 算的直方图差）÷ 这一秒新增帧数，是"这一秒"的口径；第 3 列是 10 秒窗口的分布，两者刻意不混。卡顿帧的阈值取"这一秒自己的加权中位数 × 1.5"（1.7.9 起），换 60/120Hz 的那一秒不会被整秒判成卡顿。第 5 列按 `battery` → `mtktsbattery` → `battery_therm` → `*batt*` → `dumpsys battery` 的顺序认电池温度，全都没有才退 SoC / CPU 节点（精确名优先，其次名字里带 `soc` / `cpu` 的，如 `cpu-0-0-0`），并把这个来源写进第 6 列（`BAT` / `SOC` / `CPU`）——没有来源标签时，浮层会把 SoC 的 45℃ 写成电池温度。皮肤温度 `skin-msm-therm` 不认。内核 thermal 的 `temp` 一律按**毫摄氏度**解释（`battery` 给 `27900` → 27℃，`8500` → 8℃），÷1000 后只认 1–120℃，读不到写 `-`。
 
 这里刻意**不再按量级猜单位**。旧版为了兼容"百分之一度"的节点（把 `vbat` 的 4185 mV 误当成温度），在 `1000 ≤ v < 10000` 时按 ÷100 处理，结果电池真实温度 1–12℃（raw 1000–12000 的毫摄氏度）全部放大 10 倍——冬天、空调房、室外导航会整屏 50–120℃ 假高温。白名单里的节点本来就是 milli-degree，`4185 mV` 那种值根本不在白名单里，没有为它猜单位的必要；越界就写 `-`，宁可不说也不说错。
 
@@ -112,7 +112,9 @@ App 每 500ms 读一次，**按更新时间挑新鲜的那份**：
 
 首选是**不调 dumpsys**：`pidof <pkg>` 拿到游戏主进程，读 `/proc/<pid>/oom_score_adj`，`0` 就是前台 TOP（负值属于系统进程，同样算前台）。一次文件读，不碰 ActivityManager / WindowManager 的锁。2026-12-10 真机（PKG110 / Android 17）实测：对局中游戏进程 `0`，后台的 `com.tencent.mm` `455`，判据分得开。
 
-拿不到 pid 或读不到 adj（游戏没跑、ROM 限制 `/proc`、`pidof` 不可用）时才回退 `dumpsys activity activities`，每 10 秒只 dump 一次，交给 `scripts/top_activity.awk` 取前台行：先找 `topResumedActivity`，没有（或为 `null`）才依次退回 `mResumedActivity:` / `ResumedActivity:` 等写法；**连一条 resumed 行都没有**的 dump（少数精简 / 魔改 ROM 会裁掉它们）最后才退回 `mCurrentFocus` / `mFocusedApp`。命中目标包名才开始采样，这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。
+拿不到 pid 或读不到 adj（ROM 限制 `/proc`、`pidof` 不可用）时才回退 `dumpsys activity activities`，每 10 秒只 dump 一次，交给 `scripts/top_activity.awk` 取前台行：先找 `topResumedActivity`，没有（或为 `null`）才依次退回 `mResumedActivity:` / `ResumedActivity:` 等写法；**连一条 resumed 行都没有**的 dump（少数精简 / 魔改 ROM 会裁掉它们）最后才退回 `mCurrentFocus` / `mFocusedApp`。命中目标包名才开始采样，这样游戏退出后浮层自动变成 `--`，也不会在桌面上空转 dumpsys 浪费电。
+
+`pidof` 能用却**一个 pid 都没给**时，直接判"不在游戏"、不再 dump（1.7.9 起）：那已经确定进程没起，回退只是白花一次 AM/WM 锁。以前这条会落到 `dumpsys activity`，于是游戏没开的整段时间也每 10 秒 dump 一次，与上面"不在桌面空转"相反。只有"查到进程、但读不到 `oom_score_adj`"才回退 dumpsys。
 
 焦点字段为什么排在最后一档：输入法、权限对话框、系统弹窗都会抢走窗口焦点，而游戏进程此时仍是 resumed。拿它抢优先级，弹一个系统对话框就会让浮层误判"游戏退到后台"；只在没有 resumed 行时兜底，才是它的唯一用处。
 
@@ -153,6 +155,15 @@ alpha = 0.8f;
 第二行三项都带前缀（`帧16.7ms`、`卡0.0%`），因为浮层离游戏 HUD 很近：单写 `16.7ms` 会被当成网络延时——两者量级接近、都在两位数，这是 1.6.x 收到过的真实误读。帧间隔 P95 是"这段时间 95% 的帧间隔不超过多少 ms"，与网络无关。
 
 开关不挂在浮层手势上——窗口带 `FLAG_NOT_TOUCHABLE`，改成可点就会吃掉悬浮窗区域的游戏触摸，而"不拦截触摸"是硬约束。所以显示形态走 `files/mode.txt`（`minimal` / `standard` / `chart`，1.6.x 的 `compact` 折成 `standard`），由设置页写，读线程和 `pos.txt` 用同一条通路取，不新增命令通道。
+
+**隐藏浮层和停止采集是两个开关**（1.7.9 起分家，以前只有 `pos.txt`，点「关闭浮层」之后采集照旧每秒 dump、每秒写两份 CSV，手机上再没有别的出口）：
+
+| 文件 | 值 | 效果 |
+| --- | --- | --- |
+| `files/pos.txt` | `off` | 只隐藏浮层：读线程退出、guard 不再拉起窗口；采集与 CSV 照常 |
+| `files/collect.txt` | `off` | 真停：`fpsd.sh` 下一次看开关时（≤5 秒）先写一次 `-- 0`、清掉基线、`SurfaceFlinger --timestats -disable`、退出；guard 读到 `off` 也不再拉起采集 |
+
+`collect.txt` 不存在或不是 `off` 都按"照常采集"处理，所以老部署不用补文件。改回采集：设置页点「恢复采集」写 `on`，guard 下一轮（≤20 秒）拉起 `fpsd.sh`；`ShizukuBridge` 启动采集时也会先写一次 `on`。两个开关彼此独立：`pos=off` + `collect=on` 是"不显示但在记录"，`collect=off` 无论 `pos` 是什么都不采样。
 
 ## 7. 自愈
 
@@ -206,7 +217,7 @@ guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`�
 默认链路是电脑端 `start-mobile.ps1` 经 adb push。装了 Shizuku 之后可以在手机上做同样的事：Shizuku 的进程跑在 shell（uid 2000）下，`dumpsys` 与 `setsid` 都能用，正好是采集需要的那点权限。
 
 ```
-APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
+APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
   └─ App 释放 ─► files/scripts/          external files，shell 可读（采集脚本本来就在写同一目录）
         └─ Shizuku 跑一条 sh：cp 到 /data/local/tmp + chmod 755/644 + setsid 起 guard
               └─ /data/local/tmp/fpsd_guard.sh（路径与电脑端部署完全一致）
@@ -217,6 +228,8 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
 1. **不放 App 私有目录**。私有目录是 0700 + app uid，shell 连穿越都不行（真机 `ls -ld` 直接 Permission denied），SELinux 的 `app_data_file` 也不对 shell 域开放。external files 是双方都通的唯一位置，而脚本本来就在往里写 `fps.txt`。
 2. **落到 `/data/local/tmp` 而不是改脚本里的路径**。`fpsd.sh` 的 `AWK_*` / `BEAT` / pid 文件都是绝对路径，`fpsd_guard.sh` 的 `DAEMON_RE` 锚定 `^sh /data/local/tmp/fpsd\.sh$` 做单实例自检；换目录要同时改两处，还会让电脑端部署与手机端部署互相看不见。复制过去之后脚本一个字节都不用改。
 3. **成功与否看心跳，不看退出码**。`sh -c "… &"` 永远返回 0。`ShizukuBridge.start()` 起完守护后轮询 `fpsd.beat` 的 mtime（最多 6 秒），拿不到就报"命令执行了但没心跳"。
+
+**启动时要把旧采集进程一起收掉**（1.7.9 修）：以前只 `pkill` 旧 guard，`fpsd.sh` 还在跑，新 guard 见采集进程活着就不重启——于是脚本更新了却仍按老代码采样，界面还因为旧进程的心跳报"已启动"。现在两条都杀，再 `setsid` 起新的。包名也不再依赖脚本里的 `TARGET_PKG=` 那一行：`start-mobile.ps1 -Package` 与 App 都写 `files/target.txt`，`fpsd.sh` 启动时读它覆盖默认值，所以 Shizuku 释放包内默认脚本不会把自定义包名冲掉。启动时还会写一次 `files/collect.txt=on`，否则上一轮点过「停止采集」的话，新 guard 第一轮就会看到 `off` 又退出。
 
 用的是 `IShizukuService#newProcess(String[], String[], String)`，不是 `Shizuku.newProcess`——后者在 13.1.5 已被删除（`javap` 全量方法表里没有），`ShizukuRemoteProcess` 也没有公开构造函数。依赖是从 AAR 里取出的四个 `classes.jar`（来源与哈希见 `libs/README.md`），因为本项目没有 Gradle，也刻意不引 androidx。
 
@@ -243,10 +256,10 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
 | --- | --- |
 | thermal 节点命名、单位 | 白名单 `battery / battery_therm / mtktsbattery`，全没命中再取带 `*batt*` 的第一个，再没有就退 `dumpsys battery`（0.1℃）；这三层都以 `BAT` 记。它们全读不到时才退 SoC / CPU（精确名 `socd` / `soc_therm` / `cpuss-0` / `cpu-therm`，再兜名字里带 `soc` / `cpu` 的，如 `cpu-0-0-0`），并标 `SOC` / `CPU`；`skin-msm-therm` 不认。`temp` 一律按毫摄氏度（÷1000）后只认 1–120℃，不猜单位。`TEMP_ROOT` 可覆盖根目录，单测用它注入假 sysfs |
 | 冻结状态在 cgroup 里的布局 | Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`，更早是 `uid_<uid>/pid_<pid>/`；`fpsd_guard.sh` 与 `tools/verify-device.ps1` 两处都试 |
-| `pidof` / `/proc/<pid>/oom_score_adj` 不可用 | 回退 `dumpsys activity activities`，再用 `top_activity.awk` 兼容 `topResumedActivity=` / `mResumedActivity:` / `ResumedActivity:` 三种写法 |
+| `pidof` / `/proc/<pid>/oom_score_adj` 不可用 | 回退 `dumpsys activity activities`，再用 `top_activity.awk` 兼容 `topResumedActivity=` / `mResumedActivity:` / `ResumedActivity:` 三种写法。但 `pidof` 能用、只是**一个 pid 都没给**时直接判"不在游戏"，不回退（1.7.9 起）：进程确实没起，dump 只是白花一次 AM/WM 锁 |
 | external files 被 FUSE 挡住 App 读取 | 读数再镜像一份到 `/data/local/tmp`（0644），App 按 mtime 取新的那份 |
 | 温度值本身就是垃圾 | 0、`-273000`（传感器未接）、vbat 的 mV 都会被范围与量级两道过滤挡掉，写 `-` 而不是 `0℃` |
-| 换游戏 | 包名只在部署时写一次（`TARGET_PKG=` 那一行，`start-mobile.ps1 -Package` 负责替换）；图层按 `SurfaceView[pkg/Activity]#id` 的包名边界匹配，GL 与 Vulkan 都是这条路。渲染不走 SurfaceView 的应用取不到图层，会退化成 `--` |
+| 换游戏 | 包名写一次就够：`start-mobile.ps1 -Package` 写 `files/target.txt`（1.7.9 起，脚本里的 `TARGET_PKG=` 仍是默认值，`target.txt` 优先级更高），App 的 Shizuku 启动不会覆盖它；图层按 `SurfaceView[pkg/Activity]#id` 的包名边界匹配，GL 与 Vulkan 都是这条路。渲染不走 SurfaceView 的应用取不到图层，会退化成 `--` |
 | 一台机器同时玩两个游戏 | `TARGET_PKG` 可以是空格分隔的多个包（`start-mobile.ps1 -Package "com.a.game com.b.game"`）：前台判定逐个试 `oom_score_adj` / `topResumedActivity`，`timestats.awk` 把多个包名拼成一条边界正则，同一时刻只有前台那个在出帧，剩下的被帧差筛掉；CSV 的 `pkg` 列写这一拍命中的包。**从 A 直接切到 B** 时写一条 `switch` 并重建基线（1.7.7 起，见第 5 节末），历史侧据此切局 |
 
 换机型的验证顺序：`start-mobile.ps1 -Serial <序列号>` 部署 → `verify-device.ps1` 过 9 条 → 进游戏看一眼第五列是否有合理温度（40℃ 左右而不是 0 或 `-`），第 6 列在正常机型上应是 `BAT`。
@@ -269,7 +282,9 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
 
 `timestats` 每个图层除了 `totalFrames`，还给 `droppedFrames`、`jankyFrames` 和七条 1ms 分桶的累计直方图（`present2present` / `desired2present` / `latch2present` / `acquire2present` / `post2present` / `post2acquire` / `present2presentDelta`）。**没有现成的百分位**，也全是累计值，所以只能差分。
 
-- 丢帧/卡顿：`timestats.awk` 连同 `droppedFrames`、`jankyFrames` 一起报出，`select_layer.awk` 把选中图层的上一拍这两个值一起带出，`fpsd.sh` 相减写进 CSV 的 `dropped`/`jank`。取不到上一拍（换层、`-clear`、老 ROM 缺字段）时留空而不是 0。
+- 丢帧：`timestats.awk` 连同 `droppedFrames` 一起报出，`select_layer.awk` 把选中图层的上一拍这个值带出，`fpsd.sh` 相减写进 CSV 的 `dropped`。取不到上一拍（换层、`-clear`、老 ROM 缺字段）时留空而不是 0。
+- 卡顿帧：**先差再套阈值**（1.7.9 起）。`fpsd.sh` 每拍把 `<图层id> <p2p> <d2p>` 追加进同一个 10 行窗口，然后交给 `scripts/jank_delta.awk`：它取最后两行相减，得到"这一秒新增的帧"在各桶上的分布，再以这一秒自己的加权中位数为基准，把间隔 > 1.5 × 基准的桶加起来。以前是"累计直方图套一个由累计 averageFPS 推出来的阈值、再两拍相减"，阈值一旦漂过桶边界，那个桶里整局的历史帧会一次性算进来或踢出去——30fps 锁帧、每秒只新增 30 个正常帧的场景下实测会报出 `jank 40 / 30 帧 = 133%`，而实际一帧没卡（1.7.6–1.7.8 的数据不能拿来下结论）。
+- 基准为什么用"这一秒自己的中位数"而不是 10 秒窗口的：窗口里混着 120Hz 和 60Hz（系统在对局中切刷新率、或换到结算界面）时，拿窗口基准去判换挡那一秒，会把整整一秒的正常 16ms 帧全判成卡顿。这一秒帧数少于 3 帧（判断不出中位数）时才退回窗口分布的中位数。
 - P95：`timestats.awk` 把两条必需直方图压成"只含非零桶"的稀疏串（`16:2692,33:22437`），`select_layer.awk` 原样透传。`fpsd.sh` 每拍追加一行 `<图层id> <p2p> <d2p>` 到 `/data/local/tmp/fpsd-hist.txt`，只留 10 行；`frame_pct.awk` 拿首末两拍相减，按帧数累计到 95% 落在哪个桶，写进 `interval_p95`/`latency_p95`。
 
 直方图必须**按桶累加**，和 `totalFrames` 一个口径。同一图层会按刷新率切块（120Hz 一块、60Hz 一块），每块各带一份直方图；如果逐块解析时后一块覆盖前一块，真机上最后那块往往是个几乎不出帧的 60Hz 块（累计 4 帧），窗口里只剩 4 个永不变化的桶，差分恒为 0 → 帧数不够 20 → P95 永远 `- -`（2026-12-10 真机遇到，测试用 `timestats_blocks.txt` 复刻）。
@@ -317,6 +332,8 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 5 个 .awk）
 
 常驻通知除了 `IMPORTANCE_MIN` 的标题与「正在显示」，还带一个「关闭浮层」按钮（点通知本体也是同一件事）。按钮不直接 `stopSelf()`：`pos.txt` 还停在旧位置时，`fpsd_guard.sh` 下一轮就会把浮层重新拉起来。它走的是 `MainActivity` 的 `--es pos off` 命令入口——先写 `pos.txt` 再送给服务，与用户在菜单里点「关闭浮层」完全同一条路径；命令模式下 `MainActivity` 不建界面，点完立刻结束。
 
+通知里只有「关闭浮层」，没有「停止采集」：通知栏的按钮是给"对局中随手藏一下"用的，而彻底停采集是"这一段时间都不记录了"，放进设置页由用户明确点一次（1.7.9 起，见第 6 节的两个开关表）。
+
 ## 11. 图标、资源与第三方依赖
 
 `res/` 里只有图标（1.6.0 起 `assets/` 里多了随包的设备端脚本）：
@@ -337,7 +354,7 @@ app/res/values/colors.xml       ic_launcher_background = #10151B
 
 构建侧因此多了一步 `aapt2 compile --dir app\res -o build\res.zip`，link 时把 `res.zip` 与清单一起传进去（没有 `res/` 时退化为只打清单，与 1.4.8 及更早一致）。图标都是位图，不需要 `aapt2` 生成 `R` 类，Java 侧也没有引用资源 id 的地方。
 
-**assets 与依赖（1.6.0）**：`scripts/` 里的 2 个 shell + 5 个 awk 在构建时复制到 `build/assets/`，`aapt2 link` 追加 `-A`。仓库里只有 `scripts/` 一份真值，避免"手机跑的是哪一版脚本"说不清。
+**assets 与依赖（1.6.0）**：`scripts/` 里的 2 个 shell + 6 个 awk 在构建时复制到 `build/assets/`，`aapt2 link` 追加 `-A`。仓库里只有 `scripts/` 一份真值，避免"手机跑的是哪一版脚本"说不清。
 
 资产刻意**平铺在 assets 根下**：Windows 版 aapt2 会用反斜杠拼子目录，打出 `assets/scripts\fpsd.sh` 这种条目名，`AssetManager.open("scripts/fpsd.sh")` 打不开，而 Linux/CI 上又是正斜杠——两边包内容还不一致。平铺之后没有分隔符可拼，两个平台同名。
 
@@ -353,7 +370,8 @@ MainActivity      透明入口，只做分发：--es pos / --ez silent 处理完
 HistoryActivity   历史列表：时间（今天 / 昨天 / 近 7 天 / 选日期…）、游戏（≥2 个包名才出现）、
                   只看低帧开关；底部两个导出按钮（明细 / 汇总）
 SessionActivity   单局详情：摘要 + 低帧段列表，可只导出这一局
-SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭浮层、免电脑启动（Shizuku）、
+SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭浮层、停止/恢复采集、
+                  免电脑启动（Shizuku）、
                   状态自检（悬浮窗/通知权限、浮层服务、采集脚本、Shizuku 四态、
                   历史文件数与体积、最新数据时间）
 ```

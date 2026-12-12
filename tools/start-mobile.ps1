@@ -58,8 +58,8 @@ $appPkg = 'com.libai4hao.fpsoverlay'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $fpsTxt = "/sdcard/Android/data/$appPkg/files/fps.txt"
 $fpsTxtAlt = '/data/local/tmp/fps.txt'
-$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk', 'frame_pct.awk')
-$remoteAwks = @('timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk', 'frame_pct.awk')
+$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk', 'frame_pct.awk', 'jank_delta.awk')
+$remoteAwks = @('timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk', 'frame_pct.awk', 'jank_delta.awk')
 
 Write-Host '1) 查找 adb 与设备...'
 $adb = Resolve-AdbPath -Given $Adb
@@ -102,6 +102,14 @@ try {
 
     $awkList = ($remoteAwks | ForEach-Object { "/data/local/tmp/$_" }) -join ' '
     Invoke-AdbChecked -Arguments @('shell', "chmod 644 $awkList; chmod 755 /data/local/tmp/fpsd.sh /data/local/tmp/fpsd_guard.sh") -Action '设置设备端权限'
+
+    # 目标包名再写一份到 files/target.txt：脚本启动时以它为准，Shizuku 释放包内默认脚本
+    # 时就不会把 -Package 设的包名冲掉（1.7.9）。目录可能还不存在（新装、清过数据）。
+    $filesDir = "/sdcard/Android/data/$appPkg/files"
+    Invoke-AdbChecked -Arguments @('shell', "mkdir -p '$filesDir'; echo on > '$filesDir/collect.txt'") -Action '恢复采集开关'
+    $targetTmp = Join-Path $tmpDir 'target.txt'
+    [System.IO.File]::WriteAllText($targetTmp, ($pkgSpec + "`n"), $utf8NoBom)
+    Invoke-AdbChecked -Arguments @('push', $targetTmp, "$filesDir/target.txt") -Action '写入目标包名'
 
     Write-Host '3) 重启采集与看护（先清旧进程）...'
     # pkill 没有匹配进程时返回 1，后面跟一条 true 兜住，不让它算部署失败

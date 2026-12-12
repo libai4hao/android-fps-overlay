@@ -16,6 +16,7 @@ sel="$root/scripts/select_layer.awk"
 fpsawk="$root/scripts/fps_delta.awk"
 actawk="$root/scripts/top_activity.awk"
 pctawk="$root/scripts/frame_pct.awk"
+jankawk="$root/scripts/jank_delta.awk"
 fixtures="$root/tests/fixtures"
 
 pass=0
@@ -61,14 +62,13 @@ parse_of() { awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$fixtures/$1"; }
 # ---------- timestats.awk：只解析，不选图层 ----------
 
 got=$(parse_of timestats_a.txt)
-eq '真机样本：两个刷新率桶累加' '5564 1636 120:1588,60:48 111.8 0 - - -' "$got"
+eq '真机样本：两个刷新率桶累加' '5564 1636 120:1588,60:48 111.8 0 - -' "$got"
 
-# 卡顿帧由两条直方图自算：直方图压成"只含非零桶"的稀疏串，紧跟标题行的 80 个桶。
-# 卡顿帧 = p2p 直方图里间隔 > 1.5×实际帧周期 的累计帧数（60.0fps → 25ms，
-# 所以 16ms 桶不算，33ms/50ms 两桶 95+5=100）。
+# 卡顿帧不在这里算：累计直方图 + 漂移阈值会让整桶历史帧进出（1.7.9 修），
+# 改由 fpsd.sh 用两拍直方图求差后调用 jank_delta.awk。这里只验直方图原样透传。
 got=$(parse_of timestats_hist.txt)
-eq '卡顿帧按 p2p 直方图自算、桶值原样保留' \
-   '4100 1000 120:1000 60.0 5 100 16:900,33:95,50:5 10:500,20:450,40:50' "$got"
+eq '直方图原样透传、不再输出累计卡顿帧' \
+   '4100 1000 120:1000 60.0 5 16:900,33:95,50:5 10:500,20:450,40:50' "$got"
 
 # 行首时间戳：wall clock 被校时往回拨一下时，同一秒会落两行（2026-12-10 真机单进程也出现），
 # 而中间那一秒反而空着。next_stamp 保证时间列唯一且递增，顺带处理 23:59:59 进位。
@@ -83,7 +83,7 @@ done')
 eq '时间戳单调：重复的秒顺延，跨零点进位' '02:03:49 02:03:50 02:03:52 23:59:59 00:00:00 ' "$got"
 
 # 没有直方图的图层（老 ROM / 夹具裁剪）输出 -，不能被当成"空分布"参与差分
-got=$(awk -v pkg=com.tencent.tmgp.dfm -f "$parse" "$fixtures/timestats_two_layers.txt" | cut -d' ' -f7,8 | tr '\n' ' ')
+got=$(awk -v pkg=com.tencent.tmgp.dfm -f "$parse" "$fixtures/timestats_two_layers.txt" | cut -d' ' -f6,7 | tr '\n' ' ')
 eq '缺直方图时两列都是 -' '- - - - ' "$got"
 
 # 同一图层按刷新率切块：直方图必须逐块累加。真机 2026-12-10 上最后一块是几乎不出帧的
@@ -91,7 +91,7 @@ eq '缺直方图时两列都是 -' '- - - - ' "$got"
 # 直方图覆盖后连帧数都对不上。
 got=$(parse_of timestats_blocks.txt)
 eq '分块直方图按桶累加' \
-   '4200 1230 120:1200,60:30 117.1 1 110 8:1120,16:8,17:60,33:42 12:910,20:5,31:315' "$got"
+   '4200 1230 120:1200,60:30 117.1 1 8:1120,16:8,17:60,33:42 12:910,20:5,31:315' "$got"
 
 # 同一刷新率会因 renderRate 不同拆成多块：必须按刷新率合并成一个桶，否则 fps_delta.awk
 # 按刷新率建索引时后块覆盖前块，只有 60Hz 在涨也会被判成 120Hz。
@@ -101,7 +101,7 @@ got=$(awk -v d=60 -v t=1000 -v pb='120:1618,60:48' -v cb='120:1618,60:108' -f "$
 eq '只有 60Hz 在涨时 hz 记 60' '60 ok 60' "$got"
 # 老 ROM 没有 displayRefreshRate：刷新率记 0，列数不能少
 got=$(parse_of timestats_no_hz.txt | awk '{print NF, $3}')
-eq '缺 displayRefreshRate 时分桶列非空' '8 0:1000' "$got"
+eq '缺 displayRefreshRate 时分桶列非空' '7 0:1000' "$got"
 
 got=$(sed 's/$/\r/' "$fixtures/timestats_a.txt" | awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" | cut -d' ' -f2)
 eq 'CRLF 输入也能解析' '1636' "$got"
@@ -132,30 +132,30 @@ eq '窗口层（不带 SurfaceView）不进候选' '0' "$got"
 # 包名按边界匹配：com.example.game 不能命中 com.example.game.beta（前缀相同）与
 # com.example.game2（后缀加字符），否则同机装了相似包名的应用就会采到别人家的 SurfaceView
 got=$(awk -v pkg='com.example.game' -f "$parse" "$fixtures/timestats_pkg_boundary.txt")
-eq '相似包名（前缀/后缀）不命中，只认完整包名' '4010 60 120:60 120.0 0 - - -' "$got"
+eq '相似包名（前缀/后缀）不命中，只认完整包名' '4010 60 120:60 120.0 0 - -' "$got"
 
 # ---------- select_layer.awk：按帧差挑活跃图层 ----------
 
 got=$(awk -v prev="$fixtures/timestats_two_layers_prev.txt" -v last=4001 -f "$sel" "$tmp/two.txt")
-eq '双图层：选本秒出帧的新图层，而不是累计帧数最多的旧图层' '4002 180 120:180 120.0 0 120 120:60 - 0 0 - -' "$got"
+eq '双图层：选本秒出帧的新图层，而不是累计帧数最多的旧图层' '4002 180 120:180 120.0 0 120 120:60 0 - -' "$got"
 
-got=$(awk -v prev="$fixtures/timestats_two_layers_prev.txt" -v last=4001 -f "$sel" "$tmp/two.txt" | cut -d' ' -f9,10)
-eq '上一拍 dropped/jank 随选中图层一起带出（供算增量）' '0 0' "$got"
+got=$(awk -v prev="$fixtures/timestats_two_layers_prev.txt" -v last=4001 -f "$sel" "$tmp/two.txt" | cut -d' ' -f5,8)
+eq '上一拍 dropped 随选中图层一起带出（供算增量）' '0 0' "$got"
 
 got=$(awk -v prev="$fixtures/timestats_old_only_prev.txt" -f "$sel" "$tmp/two.txt")
-eq '新图层未出现在上一拍：选中它且帧差记 -' '4002 180 120:180 120.0 0 - - - - - - -' "$got"
+eq '新图层未出现在上一拍：选中它且帧差记 -' '4002 180 120:180 120.0 0 - - - - -' "$got"
 
 got=$(awk -v prev='' -f "$sel" "$tmp/two.txt")
-eq '首拍无基线：退回累计帧数最多的图层（只为建基线）' '4001 50000 120:50000 121.0 7 - - - - - - -' "$got"
+eq '首拍无基线：退回累计帧数最多的图层（只为建基线）' '4001 50000 120:50000 121.0 7 - - - - -' "$got"
 
 # 计数器被 -clear 重置（帧数为负差）：按基线待建处理，输出 - 而不是负数
 got=$(awk -v prev="$fixtures/timestats_reset_prev.txt" -f "$sel" "$tmp/two.txt")
-eq '帧数为负差时不出读数（帧差记 -）' '4002 180 120:180 120.0 0 - - - - - - -' "$got"
+eq '帧数为负差时不出读数（帧差记 -）' '4002 180 120:180 120.0 0 - - - - -' "$got"
 
-# 老格式快照（没有 jank 列）：不能把"字段缺失"读成 0（0 是"确实没丢帧"）
-printf '4002 60 120:60 60.0 0\n' > "$tmp/prev_old.txt"
-got=$(awk -v prev="$tmp/prev_old.txt" -f "$sel" "$tmp/two.txt" | cut -d' ' -f9,10)
-eq '老格式快照缺 jank 列时输出 - 而不是 0' '0 -' "$got"
+# 老格式快照（上一拍只有四列，没有 dropped）：不能把"字段缺失"读成 0（0 是"确实没丢帧"）
+printf '4002 60 120:60 60.0\n' > "$tmp/prev_old.txt"
+got=$(awk -v prev="$tmp/prev_old.txt" -f "$sel" "$tmp/two.txt" | cut -d' ' -f5,8)
+eq '老格式快照缺 dropped 列时输出 - 而不是 0' '0 -' "$got"
 
 # ---------- fps_delta.awk ----------
 
@@ -206,6 +206,36 @@ eq '计数器重置后旧桶整体消失：窗口无效（不是拿新桶算 P95
 # 反向：窗口里冒出新桶、旧桶还在且只增不减，这是正常的累计曲线，照常出数
 eq '窗口内新增分桶不影响差分' '33 10' \
    "$(win '4100 16:800 10:400' '4100 16:1700,33:100 10:900' '4100 16:1700,33:100 10:900')"
+
+# ---------- jank_delta.awk：先差后套阈值 ----------
+#
+# 1.7.6–1.7.8 的算法是"累计直方图套阈值、再两拍相减"。阈值来自累计 averageFPS，
+# 一旦漂过桶边界，整桶历史帧会一次性进/出，凭空冒出几十个卡顿帧。下面第一条就是
+# 那个复现场景（30fps 锁帧，两拍各新增 30 帧，avg 29.9 -> 30.1）。
+
+jank() { printf '%s\n' "$@" | awk -v id=42 -f "$jankawk"; }
+
+eq 'avg 跨阈值不跳变：30fps 锁帧两拍全正常 -> 0 帧卡顿' '0 30 50.0' \
+   "$(jank '42 33:980,50:20 10:1000' '42 33:990,50:40 10:1030')"
+
+eq '120fps 正常出帧 -> 0 帧卡顿' '0 120 8.0' \
+   "$(jank '42 8:1000 10:1000' '42 8:1120 10:1120')"
+
+# 30 个 8ms 帧里 5 帧掉到 100ms：中位数仍是 8，阈值 12，只有那 5 帧算卡顿
+eq '偶发掉帧按这一秒自己的中位数判' '5 35 8.0' \
+   "$(jank '42 8:1000 10:1000' '42 8:1030,100:5 10:1035')"
+
+eq '只差一拍（没有上一拍）输出 -' '-' "$(jank '42 8:1000 10:1000')"
+
+eq '两拍图层不同（换过层）输出 -' '-' \
+   "$(jank '42 8:1000 10:1000' '43 8:1100 10:1100')"
+
+# 计数被 -clear 重置：增量为负，判不出就输出 -
+eq '计数器重置后不硬算（输出 -）' '-' "$(jank '42 8:1100 10:1100' '42 8:100 10:100')"
+
+# 这一秒只有 2 帧（太少，估不出基准）：退回窗口里剩余帧的中位数（8ms -> 阈值 12）
+eq '这一秒帧数太少时退回窗口基准' '1 2 8.0' \
+   "$(jank '42 8:1000 10:1000' '42 8:1100 10:1100' '42 8:1101,100:1 10:1101')"
 
 # ---------- 端到端：三拍快照 -> 选图层 -> 帧差 -> 一次读数 ----------
 
@@ -289,7 +319,7 @@ sim_setup() {
     mk_zone thermal_zone0 battery 27900
     cp "$root"/scripts/timestats.awk "$root"/scripts/select_layer.awk \
        "$root"/scripts/fps_delta.awk "$root"/scripts/top_activity.awk \
-       "$root"/scripts/frame_pct.awk "$s/dlt/"
+       "$root"/scripts/frame_pct.awk "$root"/scripts/jank_delta.awk "$s/dlt/"
     sed -e "s#/data/local/tmp#$s/dlt#g" -e "s#/sdcard#$s/sdcard#g" \
         -e "s#/proc/uptime#$s/clock_s#g" "$root/scripts/fpsd.sh" > "$s/fpsd.sh"
 
@@ -298,6 +328,14 @@ sim_setup() {
 shift
 exec "$@"
 FAKE
+    # 模拟真机这条路：pidof 查得到进程，但 ROM 挡住 /proc/<pid>/oom_score_adj
+    # （PKG110 / Android 17 实测就是这条），probe_fg 回退 dumpsys activity，前台靠假 dumpsys 决定。
+    # 这里的 pid 必然读不到 oom_score_adj，所以 any 为空、found 非空，走回退分支。
+    cat > "$s/bin/pidof" <<'FAKE'
+#!/bin/sh
+[ -n "$1" ] && echo 999999
+FAKE
+    chmod +x "$s/bin/pidof"
     cat > "$s/bin/sleep" <<'FAKE'
 #!/bin/sh
 n=$(cat "$SIMROOT/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$SIMROOT/n"
@@ -434,6 +472,41 @@ eq '数据行宽度与表头一致（十列）' '10 ' "$got"
 got=$(grep -c ',16,20,com.tencent.tmgp.dfm$' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '帧间隔/上屏延迟 P95 从滑动窗口算出' '>=3' "$got"
+
+# ---------- 停止采集（collect.txt=off）与「游戏没起」不再空转 ----------
+# 这两组各自重跑一次模拟并换掉 $sim_csv，所以必须排在 leave 那轮的断言之后。
+
+# pos=off 只隐藏浮层、采集照常；collect=off 才是"真的停"：清显示、关 TimeStats、退出，
+# 守护脚本也不会再拉起（1.7.9 修：此前点「关闭浮层」后仍每秒 dump、每秒写两份 CSV）。
+sim_setup collectoff
+mkdir -p "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
+printf 'off\n' > "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/collect.txt"
+sim_run collectoff - 999999999
+got=$(head -1 "$s/dlt/fps.txt")
+eq 'collect=off：先把浮层显示清成 --' '-- 0' "$got"
+got=$(grep -c 'timestats -disable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq 'collect=off：关掉 TimeStats' '1' "$got"
+got=$(grep -c 'timestats -dump' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq 'collect=off：一拍 SurfaceFlinger 都不 dump' '0' "$got"
+got=$(grep -c 'collect=off' "$s/dlt/fpsd.log" 2>/dev/null | tr -d ' ')
+eq 'collect=off：日志里留一条停止记录' '1' "$got"
+got=$(cat "$s/n" 2>/dev/null || echo 0)
+[ "$got" -le 2 ] && got='<=2'
+eq 'collect=off：首拍就收摊（不是跑满 LIMIT 拍）' '<=2' "$got"
+
+# 游戏没起时 pidof 一条都不给：直接判"不在游戏"，不能再回退 dumpsys activity，
+# 否则手机醒着的整段时间每 10 秒 dump 一次（1.7.9 修，与文档"不在桌面空转"对齐）。
+sim_setup nogame
+cat > "$s/bin/pidof" <<'FAKE'
+#!/bin/sh
+exit 0
+FAKE
+chmod +x "$s/bin/pidof"
+sim_run nogame - 999999999
+got=$(grep -c 'activity activities' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '游戏没起：不再 dump activity' '0' "$got"
+got=$(head -1 "$s/dlt/fps.txt")
+eq '游戏没起：浮层仍是 --（不是空白）' '-- 0' "$got"
 
 # 目录被系统清掉（换签名重装后 App 只重建 files/，history/ 没人建）时，
 # csv_ensure 必须自己把目录补出来，否则每拍都写不出 CSV、日志刷屏
@@ -723,13 +796,19 @@ eq '直方图窗口只保留 10 拍' '10' "$got"
 got=$(grep -c 'timestats -clear' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
 eq '全程在游戏里时只在开头清理一次' '1' "$got"
 
-# 丢帧/卡顿列：假 dump 的 droppedFrames 恒定，增量应为 0；jank 字段缺失时留空
-got=$(awk -F, 'NR>1 && $6 != "" {print $6}' "$sim_csv" | sort -u | tr '\n' ' ')
+# 丢帧列：假 dump 的 droppedFrames 恒定，增量应为 0
+got=$(awk -F, 'NR>1 && $5=="ok" && $6 != "" {print $6}' "$sim_csv" | sort -u | tr '\n' ' ')
 eq '丢帧增量按同图层累计值差分' '0 ' "$got"
-# 卡顿列：不再读 SF 的 jankyFrames（ColorOS 游戏层恒 0），改成按 p2p 直方图自算。
-# 每拍都得是非负整数，而且假 dump 的直方图里确实有超周期桶，不能又是全 0。
-got=$(awk -F, 'NR>1{ if ($7 !~ /^[0-9]+$/) bad++; if ($7 + 0 > mx) mx = $7 + 0 } END{ printf "%s %s", (bad ? "有非法" : "全数字"), (mx > 0 ? "有卡顿" : "全零") }' "$sim_csv")
-eq '卡顿帧按直方图自算而不是恒 0' '全数字 有卡顿' "$got"
+# 卡顿列（1.7.9 起改成"两拍直方图差 + 这一秒自己的中位数阈值"）：给假 dump 的 p2p 直方图
+# 加一个每拍涨几帧、远超 1.5×16ms 的 50ms 桶，端到端必须算出非 0 的卡顿帧。
+# 只看最后三条 ok：前两条 HIST 还没攒够两行，按设计留空（"不知道"不能写 0）。
+sim_setup janky
+sed -i 's|16ms=$f 33ms=0|16ms=$f 33ms=0 50ms=$((f / 40))|' "$s/bin/dumpsys"
+sim_run janky - 99999999999999
+got=$(awk -F, '$5=="ok" && $7!=""{n++; v[n]=$7}
+              END{ bad=0; mx=0; for(i=n-2;i<=n;i++){ if(v[i] !~ /^[0-9]+$/) bad=1; if(v[i]+0>mx) mx=v[i]+0 }
+                   printf "%s %s", (bad ? "有非法" : "全数字"), (mx > 0 ? "有卡顿" : "全零") }' "$sim_csv")
+eq '卡顿帧按直方图差算（整数、确实非 0）' '全数字 有卡顿' "$got"
 
 # 升级到十列的第一天：当天文件还是五列表头。不能直接往后追加十列行（同名文件两种宽度，
 # Excel/pandas 会错位），旧文件改名留档，新文件从十列表头重新开始。

@@ -53,7 +53,8 @@ final class ShizukuBridge {
      */
     static final String[] SCRIPTS = {
             "fpsd.sh", "fpsd_guard.sh",
-            "timestats.awk", "select_layer.awk", "fps_delta.awk", "top_activity.awk", "frame_pct.awk"
+            "timestats.awk", "select_layer.awk", "fps_delta.awk", "top_activity.awk", "frame_pct.awk",
+            "jank_delta.awk"
     };
 
     private ShizukuBridge() { }
@@ -181,6 +182,9 @@ final class ShizukuBridge {
         }
 
         String src = dir.getAbsolutePath();
+        // 用户是主动点「启动采集」：先把 collect.txt 置回 on，否则新 guard 看到 off
+        // 会在第一轮就自己退出，界面上"启动成功"但采集没起来。
+        PosFile.save(OverlayService.dataDir(ctx), "collect.txt", "on");
         StringBuilder sb = new StringBuilder();
         sb.append("cd ").append(TMP_DIR).append(" || exit 9; ");
         for (String name : SCRIPTS) {
@@ -188,12 +192,14 @@ final class ShizukuBridge {
         }
         // sh 要可执行；awk 只被 -f 读，但 644 更接近 pc 端 push 的结果
         sb.append("chmod 755 fpsd.sh fpsd_guard.sh || exit 3; ");
-        sb.append("chmod 644 timestats.awk select_layer.awk fps_delta.awk top_activity.awk frame_pct.awk || exit 4; ");
-        // 先收掉可能残留的旧 guard，避免两代 guard 各自巡检（fpsd.sh 自己有单实例自检，
-        // 这里只是把"旧 guard 继续跑"这种更隐蔽的重叠收掉）。
-        // 必须锚定整行：`sh -c "<这一整条命令>"` 的 argv 里就带着 fpsd_guard.sh 这个串，
+        sb.append("chmod 644 timestats.awk select_layer.awk fps_delta.awk top_activity.awk frame_pct.awk jank_delta.awk || exit 4; ");
+        // 先收掉可能残留的旧 guard 和旧采集进程：只杀 guard 的话，旧 fpsd 还在跑，
+        // 新 guard 见"采集进程在"就不重启，界面上心跳照跳、看着像"已启动"，
+        // 实际跑的还是上一代脚本（包名/算法全是旧的）。1.7.9 修。
+        // 必须锚定整行：`sh -c "<这一整条命令>"` 的 argv 里就带着脚本名这个串，
         // 用宽匹配会把执行这条命令的自己一起杀掉（退出码 -15，guard 根本起不来）。
         sb.append("pkill -f '^sh /data/local/tmp/fpsd_guard\\.sh$' 2>/dev/null; ");
+        sb.append("pkill -f '^sh /data/local/tmp/fpsd\\.sh$' 2>/dev/null; ");
         sb.append("setsid sh /data/local/tmp/fpsd_guard.sh >/dev/null 2>&1 & ");
         sb.append("exit 0");
 
