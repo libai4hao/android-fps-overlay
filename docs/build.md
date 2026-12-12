@@ -157,6 +157,24 @@ pwsh -File tools\install-apk.ps1 build\app.apk -UninstallLegacy  # 顺手卸掉�
 - **包名换过一次**：1.7.5 起是 `com.libai4hao.fpsoverlay`，1.7.4 及更早是 `com.doubao.fpsoverlay`。这是两个互不相干的 App，从旧包升级必须 `adb uninstall com.doubao.fpsoverlay` 再装新鲜包。不卸载其实也能装上，但两版共用 `/data/local/tmp` 下的 `fpsd.sh`、`fpsd.pid`、`fpsd.beat`、`fps.txt`：后起的采集进程会被单实例自检让位，旧版浮层念的是自己目录里的旧文件，现场表现是"旧版点得开但没有数"，很容易被当成新版的 bug。`install-apk.ps1` 会先探旧包再决定是否提示，要连带卸载就加 `-UninstallLegacy`。
 - **签名换过两次**：v1.2 及更早的发布包是 CI 当场生成的调试签名；**1.7.3 又换过一次**（旧 keystore 的口令确认找不回来，`keytool` 直接报 `keystore password was incorrect`）。所以 1.7.2 及更早 → 1.7.3 及以后，必须卸载一次再装。`install-apk.ps1` 会自动认出这条路径并备份/恢复 `pos.txt`、`history/`、`mode.txt`（见上表）——但**1.7.3 当时还没有这层备份**，如果是从那个版本升上来的，历史 CSV 已经随卸载清掉了。之后同签名的版本都能直接覆盖安装；新 keystore 与口令务必离线存两份（`D:\keys` 一份、离线介质或密码管理器一份），**别再换第三次**。
 
+### 补齐历史页（`tools/migrate-history.ps1`）
+
+换包名、换签名卸载重装之后，App 的 `files/history/` 是从零开始的，历史页只剩重装之后的对局。数据其实没丢：采集脚本一直双写到 `Download/DFM-FPS/`，那份不受卸载影响。一条命令搬回去：
+
+```powershell
+pwsh -File tools\migrate-history.ps1 -DryRun          # 先看计划：哪些文件、每天多少行是新的
+pwsh -File tools\migrate-history.ps1                  # 正式导入
+pwsh -File tools\migrate-history.ps1 -IncludeLegacy   # 旧包还没卸载时，连它的 history/ 一起并
+```
+
+- 一律写成 `files/history/fps-YYYYMMDD-import.csv`（占用就 `-import-2`），**不碰**采集侧正在写的 `fps-YYYYMMDD.csv`，也不占用它的 `-v1` / `-2` 后缀（那两个是"老表头留档"和"2MB 换号"专用的，混用会让采集侧算错下一个可用序号）
+- 按"同一拍"去重：key 是前五列 `time,fps,hz,sf_avg,note`，九列老文件和十列新文件的同一拍会得到同一个 key，所以两个目录重叠的那段时间不会写两遍，**重复跑不会越导越多**
+- 九列的老文件（`-v1.csv`）原样保留表头，App 按表头解析，老对局的 `pkg` 列就是空的（历史页显示 `unknown`）
+- 只读源目录、只往 App 的 `history/` 里加文件，不删任何东西；权限补到 `2775` / `664`（App 与脚本是两个 uid）
+- 旧包目录只能在卸载前读到（卸载会连 `/sdcard/Android/data/<pkg>` 一起删），`install-apk.ps1 -UninstallLegacy` 会先数一下旧包还有几个 CSV 再提醒
+
+真机实测（PKG110 / Android 17，1.7.6）：4 天、6 个文件、23546 行导入后，历史页"近 7 天"从 16 局变成 53 局，最早的 12-08 00:04 那局也在。
+
 CI 发布（`release.yml`）从仓库 secret 里取同一把 keystore，需要配置四项：
 
 | Secret | 内容 |

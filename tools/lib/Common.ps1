@@ -711,3 +711,127 @@ function Resolve-SigningConfig {
         KeyPass   = $keyPw
     }
 }
+
+# ---- 历史 CSV 迁移（tools/migrate-history.ps1）----
+# 这三个函数只处理"名字与行文本"，不碰 adb 与文件系统，单测可以直接喂字符串。
+
+function Get-HistoryCsvDate {
+    <#
+    .SYNOPSIS 从历史 CSV 文件名里取日期（YYYYMMDD）；不是历史文件返回 $null。
+    .DESCRIPTION
+        规则与 App 侧 HistorySource.dateOf 一致：`fps-` 开头、紧跟 8 位数字、`.csv` 结尾。
+        后缀不限制是有意的——`-2.csv`（2MB 换号）、`-v1.csv`（老表头留档）、`-import.csv`
+        （迁移导入）都得被 App 读懂，否则导入进来的文件它根本不会扫到。
+    #>
+    [CmdletBinding()]
+    param([string]$Name)
+    if ([string]::IsNullOrEmpty($Name)) { return $null }
+    if (-not $Name.StartsWith('fps-')) { return $null }
+    if (-not $Name.EndsWith('.csv')) { return $null }
+    if ($Name.Length -lt 12) { return $null }
+    $d = $Name.Substring(4, 8)
+    if ($d -notmatch '^\d{8}$') { return $null }
+    return $d
+}
+
+function Get-HistoryImportName {
+    <#
+    .SYNOPSIS 给导入文件挑一个不撞车的名字：`fps-YYYYMMDD-import.csv`，占用就 `-import-2`、`-import-3`。
+    .DESCRIPTION
+        不用 `-v1` / `-2` 这两个后缀：`-v1` 是采集侧"老表头留档"专用的，`-2` 是 2MB 换号
+        专用，混用会让 csv_ensure 的下一个可用序号算错，也可能被当成老格式再挪一次。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Date,
+        [string[]]$Taken = @()
+    )
+    $base = "fps-$Date-import"
+    $name = "$base.csv"
+    $n = 2
+    while ($Taken -contains $name) {
+        $name = "$base-$n.csv"
+        $n++
+    }
+    return $name
+}
+
+function Get-HistoryImportPlan {
+    <#
+    .SYNOPSIS 源文件清单 → 每个历史文件该 push 成什么名字（非历史文件直接跳过）。
+    .PARAMETER Files
+        源目录里的文件，元素带 Name 与 Size（Size 只用于打印，不参与决策）。
+    .PARAMETER ExistingNames
+        App 历史目录里已有的文件名，只用来避开重名。
+    .DESCRIPTION
+        不做"同名就跳过"：同一天的两份文件内容并不相同（旧包那份是迁移前写下的，
+        App 那份是装完之后写的），跳过就等于丢数据。统一改名成 `-import.csv` 之后，
+        多出来的重复行由 Select-HistoryFreshLines 按"同一拍"剔掉，所以重复跑也不会写重。
+    #>
+    [CmdletBinding()]
+    param(
+        [object[]]$Files = @(),
+        [string[]]$ExistingNames = @()
+    )
+    $plan = @()
+    $taken = @($ExistingNames)
+    foreach ($f in $Files) {
+        $date = Get-HistoryCsvDate -Name $f.Name
+        if (-not $date) { continue }
+        $target = Get-HistoryImportName -Date $date -Taken $taken
+        $taken += $target
+        $plan += [pscustomobject]@{ Source = $f.Name; Target = $target; Date = $date; Size = $f.Size }
+    }
+    return $plan
+}
+
+function Get-HistoryLineKey {
+    <#
+    .SYNOPSIS 一行 CSV 的"同一拍"标识：前五列（time,fps,hz,sf_avg,note）拼起来。
+    .DESCRIPTION
+        前五列在九列老文件与十列新文件里位置完全一样，所以两种格式的同一拍会得到同一个
+        key —— 迁移时用它去重，格式不同也能对上。表头行、空行、列数不够的行返回 $null。
+    #>
+    [CmdletBinding()]
+    param([string]$Line)
+    if ([string]::IsNullOrWhiteSpace($Line)) { return $null }
+    $s = $Line.Trim()
+    if ($s.StartsWith('time,')) { return $null }
+    $p = $s.Split(',')
+    if ($p.Length -lt 5) { return $null }
+    return ($p[0..4] -join '|')
+}
+
+function Select-HistoryFreshLines {
+    <#
+    .SYNOPSIS 从源文件里挑出目标目录"还没有"的行，表头另带。
+    .DESCRIPTION
+        两条去重：与目标目录已有行比（同一天其它文件全算），以及源文件内部自比。
+        所以重复跑同一个导入不会写出第二份数据，上一轮导了一半的文件也能自愈。
+    .OUTPUTS
+        Header（源文件表头，可能为 $null）、Lines（新行）、Dropped（被去重/丢弃的行数）。
+    #>
+    [CmdletBinding()]
+    param(
+        [string[]]$Lines = @(),
+        [string[]]$ExistingLines = @()
+    )
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($l in $ExistingLines) {
+        $k = Get-HistoryLineKey -Line $l
+        if ($k) { [void]$seen.Add($k) }
+    }
+    $out = New-Object 'System.Collections.Generic.List[string]'
+    $header = $null
+    $dropped = 0
+    foreach ($l in $Lines) {
+        if ([string]::IsNullOrWhiteSpace($l)) { continue }
+        $s = $l.Trim()
+        if ($s.StartsWith('time,')) { if (-not $header) { $header = $s }; continue }
+        $k = Get-HistoryLineKey -Line $s
+        if (-not $k) { $dropped++; continue }
+        if (-not $seen.Add($k)) { $dropped++; continue }
+        [void]$out.Add($s)
+    }
+    return [pscustomobject]@{ Header = $header; Lines = $out.ToArray(); Dropped = $dropped }
+}

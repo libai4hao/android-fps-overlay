@@ -90,6 +90,7 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
 | 手机 `Download/DFM-FPS/fps-YYYYMMDD.csv` | 每秒一行，直接可用文件管理查看或分享 |
 | 手机 `files/history/fps-YYYYMMDD.csv` | 同一份数据的另一写（1.5.0 起），给 App 的历史页读；两边都保留 30 天，单文件满 2MB 换号成 `-2.csv` |
 | 电脑 `tools/export-logs.cmd` | 拉到本地 `logs/` 并输出平均值、低帧时段清单、丢帧合计与 P95 |
+| 电脑 `tools/migrate-history.ps1` | 把 `Download/DFM-FPS`（以及旧包的 `files/history`）并进 App 的历史目录：App 那份起点晚（换包名 / 换签名重装）时，历史页能补齐到更早的对局。按"同一拍"去重，重复跑不会写重（1.7.7 起） |
 
 CSV 共十列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg`。前五列与 1.3 及更早版本一致；`dropped`/`jank`/`interval_p95`/`latency_p95` 是这一秒的丢帧/卡顿增量与 10 秒窗口的 P95（1.4.0 起）；`pkg` 是目标包名（1.5.0 起）。字段、切局与低帧口径见 [docs/data-format.md](docs/data-format.md)。
 

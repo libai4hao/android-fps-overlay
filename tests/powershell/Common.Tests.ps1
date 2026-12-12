@@ -584,3 +584,112 @@ Describe 'ConvertFrom-OverlayState' {
         ConvertFrom-OverlayState -Text $null | Should -BeNullOrEmpty
     }
 }
+
+Describe 'Get-HistoryCsvDate' {
+    It '认 fps- + 8 位数字 + .csv，后缀不限' {
+        Get-HistoryCsvDate -Name 'fps-20261212.csv' | Should -Be '20261212'
+        Get-HistoryCsvDate -Name 'fps-20261212-2.csv' | Should -Be '20261212'
+        Get-HistoryCsvDate -Name 'fps-20261212-v1.csv' | Should -Be '20261212'
+        Get-HistoryCsvDate -Name 'fps-20261212-v1-2.csv' | Should -Be '20261212'
+        Get-HistoryCsvDate -Name 'fps-20261212-import.csv' | Should -Be '20261212'
+        Get-HistoryCsvDate -Name 'fps-20261212-import-2.csv' | Should -Be '20261212'
+    }
+
+    It '不是历史文件的一律 $null（不能靠名字猜日期）' {
+        Get-HistoryCsvDate -Name 'fps-2026.csv' | Should -BeNullOrEmpty
+        Get-HistoryCsvDate -Name 'fps-2026121.csv' | Should -BeNullOrEmpty
+        Get-HistoryCsvDate -Name 'fps-20261212.txt' | Should -BeNullOrEmpty
+        Get-HistoryCsvDate -Name 'notes-fps-20261212.csv' | Should -BeNullOrEmpty
+        Get-HistoryCsvDate -Name 'fps-2026121x.csv' | Should -BeNullOrEmpty
+        Get-HistoryCsvDate -Name '' | Should -BeNullOrEmpty
+        Get-HistoryCsvDate -Name $null | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Get-HistoryImportName' {
+    It '默认 fps-YYYYMMDD-import.csv' {
+        Get-HistoryImportName -Date '20261212' | Should -Be 'fps-20261212-import.csv'
+    }
+
+    It '占用就顺延 -import-2、-import-3' {
+        $taken = @('fps-20261212-import.csv', 'fps-20261212-import-2.csv')
+        Get-HistoryImportName -Date '20261212' -Taken $taken | Should -Be 'fps-20261212-import-3.csv'
+    }
+
+    It '不占用采集侧的 -v1 / -2 后缀' {
+        $taken = @('fps-20261212.csv', 'fps-20261212-v1.csv', 'fps-20261212-2.csv')
+        Get-HistoryImportName -Date '20261212' -Taken $taken | Should -Be 'fps-20261212-import.csv'
+    }
+}
+
+Describe 'Get-HistoryImportPlan' {
+    It '每天一个导入名，跳过非历史文件' {
+        $files = @(
+            [pscustomobject]@{ Name = 'fps-20261210.csv'; Size = 100 },
+            [pscustomobject]@{ Name = 'fps-20261210-v1.csv'; Size = 50 },
+            [pscustomobject]@{ Name = 'readme.txt'; Size = 1 }
+        )
+        $p = Get-HistoryImportPlan -Files $files -ExistingNames @()
+        $p.Count | Should -Be 2
+        $p[0].Target | Should -Be 'fps-20261210-import.csv'
+        $p[1].Target | Should -Be 'fps-20261210-import-2.csv'
+        $p[1].Date | Should -Be '20261210'
+    }
+
+    It '目标里已有的名字不重用' {
+        $files = @([pscustomobject]@{ Name = 'fps-20261212.csv'; Size = 10 })
+        $p = Get-HistoryImportPlan -Files $files -ExistingNames @('fps-20261212-import.csv')
+        $p[0].Target | Should -Be 'fps-20261212-import-2.csv'
+    }
+}
+
+Describe 'Get-HistoryLineKey' {
+    It '前五列拼 key：九列老文件与十列新文件的同一拍得到同一个 key' {
+        $v1 = Get-HistoryLineKey -Line '12:00:00,118,120,120.0,ok'
+        $v3 = Get-HistoryLineKey -Line '12:00:00,118,120,120.0,ok,0,0,16,20,com.a.game'
+        $v1 | Should -Be '12:00:00|118|120|120.0|ok'
+        $v3 | Should -Be $v1
+    }
+
+    It '表头、空行、列数不够返回 $null' {
+        Get-HistoryLineKey -Line 'time,fps,hz,sf_avg,note' | Should -BeNullOrEmpty
+        Get-HistoryLineKey -Line '   ' | Should -BeNullOrEmpty
+        Get-HistoryLineKey -Line '12:00:00,118' | Should -BeNullOrEmpty
+        Get-HistoryLineKey -Line $null | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Select-HistoryFreshLines' {
+    It '剔除目标目录已有的拍，保留表头' {
+        $src = @(
+            'time,fps,hz,sf_avg,note',
+            '12:00:00,118,120,120.0,ok',
+            '12:00:01,119,120,120.0,ok'
+        )
+        $exist = @('12:00:01,119,120,120.0,ok,,,,,com.a.game')
+        $r = Select-HistoryFreshLines -Lines $src -ExistingLines $exist
+        $r.Header | Should -Be 'time,fps,hz,sf_avg,note'
+        @($r.Lines).Count | Should -Be 1
+        $r.Lines[0] | Should -Be '12:00:00,118,120,120.0,ok'
+        $r.Dropped | Should -Be 1
+    }
+
+    It '源文件内部重复也去重（同一拍写了两遍只留一条）' {
+        $src = @('12:00:00,118,120,120.0,ok', '12:00:00,118,120,120.0,ok')
+        $r = Select-HistoryFreshLines -Lines $src -ExistingLines @()
+        @($r.Lines).Count | Should -Be 1
+        $r.Dropped | Should -Be 1
+    }
+
+    It '全都已存在时返回 0 行（重复跑导入不会写重）' {
+        $src = @('12:00:00,118,120,120.0,ok')
+        $r = Select-HistoryFreshLines -Lines $src -ExistingLines $src
+        @($r.Lines).Count | Should -Be 0
+    }
+
+    It '坏行（列不够）丢掉，不算新数据' {
+        $r = Select-HistoryFreshLines -Lines @('12:00:00,118') -ExistingLines @()
+        @($r.Lines).Count | Should -Be 0
+        $r.Dropped | Should -Be 1
+    }
+}

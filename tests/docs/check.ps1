@@ -283,11 +283,12 @@ foreach ($root in @('app', 'scripts', 'tools', 'tests', '.github')) {
         if ($textExt -notcontains $f.Extension.ToLower()) { continue }
         if ($f.Length -gt 4MB) { continue }
         $rel = $f.FullName.Substring($repoRoot.Length + 1) -replace '\\', '/'
-        # 两个文件合法地写着旧包名，跳过：
-        #   tests/docs/check.ps1  —— 本规则自己的正则里就有旧名
-        #   tools/install-apk.ps1 —— -LegacyPkg 的默认值 + 帮助文本，它要拿这个名字去探手机
+        # 三个文件合法地写着旧包名，跳过：
+        #   tests/docs/check.ps1     —— 本规则自己的正则里就有旧名
+        #   tools/install-apk.ps1    —— -LegacyPkg 的默认值 + 帮助文本，它要拿这个名字去探手机
+        #   tools/migrate-history.ps1 —— -IncludeLegacy 的默认源目录，迁移就是去读旧包的 files/history
         # docs 与 CHANGELOG 不在扫描范围，它们本来就要讲这段迁移
-        if ($rel -eq 'tests/docs/check.ps1' -or $rel -eq 'tools/install-apk.ps1') { continue }
+        if ($rel -eq 'tests/docs/check.ps1' -or $rel -eq 'tools/install-apk.ps1' -or $rel -eq 'tools/migrate-history.ps1') { continue }
         if ([System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8) -match 'com\.doubao|com/doubao|com\\doubao') {
             $legacy += $rel
         }

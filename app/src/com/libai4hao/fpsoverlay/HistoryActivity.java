@@ -260,18 +260,21 @@ public class HistoryActivity extends Activity {
                 .setTitle("时间范围")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
-                        if (which == 0) { mode = MODE_TODAY; range(HistorySource.today(), 0); }
-                        else if (which == 1) { mode = MODE_YESTERDAY; range(HistorySource.today(), -1); }
-                        else if (which == 2) { mode = MODE_WEEK; range(HistorySource.today(), -6); }
+                        if (which == 0) { mode = MODE_TODAY; range(HistorySource.today(), 0, 0); }
+                        // "昨天"就是昨天这一天。range 的第二个参数往回数、第三个往回数给 to 用：
+                        // 只写 from=yesterday、to=今天的话，今天的对局会混进来——1.7.7 复核时
+                        // 真机上"昨天"显示 22 局（昨天 6 + 今天 16），标题写着昨天、列表里全是今天的。
+                        else if (which == 1) { mode = MODE_YESTERDAY; range(HistorySource.today(), -1, -1); }
+                        else if (which == 2) { mode = MODE_WEEK; range(HistorySource.today(), -6, 0); }
                         else { mode = MODE_PICK; pickDay(); }
                     }
                 })
                 .show();
     }
 
-    private void range(String anchor, int back) {
+    private void range(String anchor, int back, int toBack) {
         from = HistorySource.shift(anchor, back);
-        to = anchor;
+        to = HistorySource.shift(anchor, toBack);
         reload();
     }
 

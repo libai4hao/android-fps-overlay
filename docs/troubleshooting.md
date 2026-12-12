@@ -267,6 +267,27 @@ adb shell "dumpsys SurfaceFlinger --timestats -clear"
 不要用 `-maxlayers` 去压体积：它按记录顺序截，真机上给 64 也只留下 15/33 条游戏切片，而我们
 按图层 id 累加帧数，少一条就少算帧，读数会偏低。
 
+## 历史页只有最近几天 / 重装之后以前的对局没了
+
+先分清是"数据没采到"还是"App 那份没了"。采集脚本一直双写：
+
+| 位置 | 卸载 App / 换包名会怎样 |
+| --- | --- |
+| `/sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv` | **不受影响**，公共目录 |
+| `/sdcard/Android/data/<包名>/files/history/` | 跟着卸载一起清掉（换包名同理，新包从零起） |
+
+所以历史页缺的那段大概率还在 `Download/DFM-FPS/` 里，搬回去就行：
+
+```powershell
+pwsh -File tools\migrate-history.ps1 -DryRun   # 看计划
+pwsh -File tools\migrate-history.ps1           # 导入
+```
+
+导入是幂等的（按前五列"同一拍"去重），重复跑不会写重；写的是 `-import.csv` 新文件，不动采集侧
+正在写的 `fps-YYYYMMDD.csv`。老对局的 `pkg` 为空，列表里显示 `unknown`，属于预期。
+
+两个目录都空，才真的是没采到：去看 `fpsd.log` 那几节的排查顺序。
+
 ## 浮层不显示、CSV 没数据、日志里也什么都没有
 
 `dumpsys SurfaceFlinger --timestats` 处于关闭状态时，dump 里一个图层都没有：快照恒空、

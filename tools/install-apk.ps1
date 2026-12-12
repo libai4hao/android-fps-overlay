@@ -100,6 +100,19 @@ Write-Step "包 $apkFull（$size KB，sha256 $hash）"
 $legacy = Invoke-Adb @('shell', "pm list packages $LegacyPkg 2>/dev/null")
 if ($legacy.Ok -and $legacy.Text -match [regex]::Escape("package:$LegacyPkg")) {
     if ($UninstallLegacy) {
+        # 旧包的 history/ 只能在"还没卸载"时读到（卸载会连 /sdcard/Android/data/<pkg> 一起删），
+        # 所以先看一眼：有数据就提醒先跑迁移，别让卸载把旧历史一起带走。
+        $lh = Invoke-Adb @('shell', "ls /sdcard/Android/data/$LegacyPkg/files/history 2>/dev/null | wc -l")
+        $lhN = 0
+        if ($lh.Ok) { $lhN = [int](($lh.Text -split "`r?`n")[0].Trim()) }
+        if ($lhN -gt 0) {
+            Write-Host ''
+            Write-Host "注意：旧包 $LegacyPkg 的 history/ 里还有 $lhN 个 CSV，卸载会把它们一起删掉。" -ForegroundColor Yellow
+            Write-Host '      要留下这份历史，先按 Ctrl+C 退出，跑一次迁移再回来：' -ForegroundColor Yellow
+            Write-Host '        pwsh -File tools\migrate-history.ps1 -IncludeLegacy' -ForegroundColor Yellow
+            Write-Host '      （迁移只读旧目录、只往新包的 history/ 里加文件，不删任何东西）' -ForegroundColor Yellow
+            Write-Host ''
+        }
         Write-Step "手机里还装着旧包 $LegacyPkg，按 -UninstallLegacy 先卸载"
         $lu = Invoke-Adb @('uninstall', $LegacyPkg)
         if (-not $lu.Ok -or $lu.Text -match 'Failure') { throw "卸载旧包失败：$($lu.Text)" }
@@ -109,6 +122,8 @@ if ($legacy.Ok -and $legacy.Text -match [regex]::Escape("package:$LegacyPkg")) {
         Write-Host "注意：手机里还装着换包名之前的旧包 $LegacyPkg。" -ForegroundColor Yellow
         Write-Host '      两版共用 /data/local/tmp 下的 fpsd.sh、fpsd.pid、fps.txt，同时装着会互相顶掉，' -ForegroundColor Yellow
         Write-Host '      现场表现是"旧版点得开但没有数"。要连带卸载就重跑并加 -UninstallLegacy。' -ForegroundColor Yellow
+        Write-Host '      旧包 history/ 里的历史可以并进新包（不删任何东西）：' -ForegroundColor Yellow
+        Write-Host '        pwsh -File tools\migrate-history.ps1 -IncludeLegacy' -ForegroundColor Yellow
         Write-Host ''
     }
 }
