@@ -167,6 +167,8 @@ pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，�
 
 退出码 0 全过、1 有失败。断言只用 `overlay.state` 与进程数，不解析 `dumpsys` 文案（ROM 之间文案不一样，匹配行尾 `}` 那种写法在真机上经常对不上）。游戏内帧率、冻结后被广播唤醒、120/60Hz 切换这三类仍然要人看一眼，脚本代替不了。它不进 CI：托管 runner 没有设备。
 
+真机实测记一笔（PKG110 / ColorOS，2026-12-13）：冻结的进程靠**广播解不开**，`fpsd_guard.log` 里是 `浮层进程被冻结，先发唤醒广播` → 3 秒后 `广播没解开冻结，退回 am start`，`am start` 之后立刻恢复心跳。同一台机器上，App 处于后台（无可见窗口）时单独发的 `am broadcast` 连接收器都进不去——所以位置命令一律"先唤醒、再广播"，见下面「命令入口」那一段。
+
 Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己画的系统弹窗，脚本点不了，点完才会有 `moe.shizuku.manager.permission.API_V23` 的授权状态。所以这一条走人工验收（三态降级 / 6 秒内有心跳 / 杀进程 20 秒自恢复 / 关 Shizuku 不崩），口径见 [architecture.md](architecture.md#75-免电脑启动shizuku160)。
 
 ## 文档一致性（`tests/docs/check.ps1`）
