@@ -2,8 +2,10 @@
 #
 # 用法：awk -v pkg=com.example.game -f timestats.awk < snapshot.txt
 # 输出：每个匹配图层一行 ——
-#   <图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames> <jankyFrames> <p2p> <d2p>
+#   <图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames> <卡顿帧> <p2p> <d2p>
 #       没有匹配到图层时不输出任何内容。
+#   <卡顿帧> 是累计值：present2present 直方图里间隔超过 1.5 个实际帧周期的帧数，
+#   算不出来时输出 `-`（不输出 0——0 表示"确实一帧没卡"）。
 #   <p2p> / <d2p> 是 present2present / desired2present 两条累计直方图的稀疏编码：
 #   只写非零桶，形如 `16:2692,33:22437,50:2191`，单位 ms；图层里没有这条直方图时输出 `-`。
 #
@@ -108,7 +110,8 @@ in_layer && /^totalFrames = / {
 
 in_layer && /^droppedFrames = / { dropped[layer_id] += $3 }
 
-in_layer && /^jankyFrames = / { jank[layer_id] += $3 }
+# jankyFrames 不读：ColorOS + Vulkan 的游戏层这一项恒为 0，卡顿帧改由 present2present
+# 直方图自算（见文件末尾 END 段）。
 
 # averageFPS 之后是这个图层的几条直方图。旧实现在这里把 in_layer 置 0，直方图就再也读不到；
 # 改成记一个"本层计数已收完"的标志，in_layer 留到下一个 layerName / displayRefreshRate。
@@ -136,7 +139,30 @@ END {
         b = ""
         for (k = 1; k <= nb; k++) b = b (b != "" ? "," : "") hs[k] ":" hzf[id, hs[k]]
         avg = (avg_time[id] ? sprintf("%.1f", avg_frames[id] / avg_time[id]) : "-")
-        j = (id in jank) ? jank[id] + 0 : "-"
+        # 卡顿帧：帧间隔超过 1.5 个"实际帧周期"的帧数（累计值，供下游按拍相减）。
+        # 不用 SF 的 jankyFrames：ColorOS + Vulkan 的游戏 SurfaceView 层它恒为 0
+        # （totalTimelineFrames = 0），拿它算出来的卡顿率永远是 0.0%（2026-12-12 真机）。
+        # 也不拿刷新率当基准：60Hz 屏上游戏自己锁 30 帧时，每帧都是 33ms，
+        # 按"1.5×刷新周期"会把整局都算成卡顿。基准必须是这一层实际在跑的帧周期。
+        j = "-"
+        nk2 = 0
+        for (key in H) {
+            split(key, kp, SUBSEP)
+            if (kp[1] == id && kp[2] == "p2p") nk2++
+        }
+        if (nk2 > 0) {
+            base = 0
+            if (avg != "-" && avg + 0 > 0) base = 1000 / (avg + 0)
+            else if (nb > 0) base = 1000 / (hs[1] + 0)
+            if (base > 0) {
+                thr = 1.5 * base
+                j = 0
+                for (key in H) {
+                    split(key, kp, SUBSEP)
+                    if (kp[1] == id && kp[2] == "p2p" && kp[3] + 0 > thr) j += H[key]
+                }
+            }
+        }
         print id, frames[id], b, avg, dropped[id] + 0, j, hist_str(id, "p2p"), hist_str(id, "d2p")
     }
 }

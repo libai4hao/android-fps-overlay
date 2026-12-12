@@ -103,7 +103,7 @@ Pester 侧（73 条）：
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
 - `overlay.state` 解析（`ConvertFrom-OverlayState`）：完整五行；关闭中（`stopping=1`、`attached=0`、`retry=7`）；末尾换行、缺 `pos` 时 `Pos` 为空串；缺 `beat` 或 `beat` 非整数时返回 `$null`（那是"没有状态"，不能当成心跳 0 去比较）
 
-Java 侧（129 条，不需要设备与 `android.jar`）：
+Java 侧（133 条，不需要设备与 `android.jar`）：
 
 - `Reading.frameTime` 的边界：三列正常值四舍五入到一位（`16.06` → `16.1`）、整数 `16` → `16.0`；两列（`-- 0`，游戏不在前台）、第三列 `-` / 空串 / `null` / `0` / 负数一律不显示；`1000` 保留、`1000.4` 拒绝；非数字返回 `null`；多余列被忽略
 - `Reading.displayMode`（1.7.0）：`minimal` / `standard` / `chart` 三个合法值原样返回、大小写与首尾空白都能认、1.6.x 的 `compact` 折成 `standard`；空串 / `null` / 认不出来的值一律退到 `minimal`（默认档不能因为文件写坏变成"什么都不显示"）
@@ -113,7 +113,7 @@ Java 侧（129 条，不需要设备与 `android.jar`）：
 - `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`；带文件名重载（`mode.txt`）走同一套流程、不碰 `pos.txt`
 - `HistoryStore.parse`：十列表头按列名定位（不是硬编码下标）、九列老文件把 `pkg` 当空串、`exit_game` 行留名不留帧、坏行（列不够 / 时间非法 / 既无 fps 又不是 exit_game）跳过、按当天秒排序、相邻重复行只留一条、同秒回拨不制造断档
 - `HistoryStore.sessions`：`exit_game` 收尾、相邻样本差 &gt; 30 秒断局、正好 30 秒不断、只有 exit_game 的空片段不生成局、`-2.csv` 与 `-v1.csv` 合并后同一局不被切开
-- `HistoryStore.build` / 低帧口径：`isLow` 是 `fps &lt; 45`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ 45`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
+- `HistoryStore.build` / 低帧口径：低帧线是每局自适应的 `lowTh = clamp(round(0.75 × 本局 P90), 20, 45)`（锁 30 帧的局线落在 23，120Hz 的局落回 45）；`isLow` 是 `fps &lt; lowTh`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ lowTh`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
 - 导出：明细只出有效帧行（不含 `exit_game`）、`lowOnly` 收窄到段内、汇总每局一行且表头 12 列、文件名带日期 / 包名短名 / `-low` 后缀
 
 ## 本地运行
@@ -172,7 +172,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 11. `docs/testing.md` 必须写明 shell、Pester 与 Java 三组的条数；Java 那一条会与 `Tests.java` 里的用例数静态比对（脚本里是逐条字面量，数得准）
 12. `fpsd.sh` 的 `CSV_HEADER` 必须是十列、以 `,pkg` 结尾，且 `docs/data-format.md` 里逐字出现过这一行
 13. App 侧 `HistoryStore.HEADER` 必须与脚本的 `CSV_HEADER` 逐字相同——两边各存一份字符串是刻意的（App 不读 shell 变量），但也最容易一边加列、另一边忘掉，列名差一个字符 App 就按错的列取 `fps`
-14. `HistoryStore` 的 `LOW_FPS` / `GAP_SEC` / `SEG_MIN_SEC` 必须与 `data-format.md` 写的 45 / 30 秒 / 3 秒对得上（UI、汇总表、`-low` 导出共用这套口径，改一处忘一处就会各算各的）
+14. `HistoryStore` 的 `LOW_FPS` / `GAP_SEC` / `SEG_MIN_SEC` 必须与 `data-format.md` 写的 45（上限线）/ 30 秒 / 3 秒对得上，且文档里要有 `fps < lowTh` 这一句（UI、汇总表、`-low` 导出共用这套口径，改一处忘一处就会各算各的）
 15. 汇总表头必须是 12 列、以 `max_interval_p95` 结尾，且文档提到该列名（`max_` 前缀就是为了不让人误读成重算的全局分位数）
 16. Shizuku 的清单四件套（provider / `V3_SUPPORT` meta-data / `API_V23` 权限 / `<queries>` 包名）与 `libs/` 里那两个必需的 jar 必须都在——没有 Gradle 的清单合并，少任何一条都能编过，但装机后 `pingBinder` 永远 false，现象只是"Shizuku 未运行"
 17. 包名必须在五处一致：`AndroidManifest.xml` 的 `package`、`fpsd.sh` 与 `fpsd_guard.sh` 的 `APP_PKG`、`install-apk.ps1` 与 `verify-device.ps1` 的 `$appPkg`；源码目录必须正好是 `app/src/<包名转路径>`；`OverlayService` 里那条 `/sdcard/Android/data/<pkg>/files` 回退路径也得跟包名一致。另外 `app/` `scripts/` `tools/` `tests/` `.github/` 里不许再出现旧包名 `com.doubao.*`——1.7.5 换包名时加的这一条，漏改任何一处都不会报错，只会让历史页一直空着。两个文件合法例外：`check.ps1` 自己的正则里有旧名、`install-apk.ps1` 的 `-LegacyPkg` 默认值和帮助文本要拿旧名去探手机；`docs/` 与 `CHANGELOG.md` 不在扫描范围，它们本来就要讲这段迁移

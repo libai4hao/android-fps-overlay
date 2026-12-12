@@ -20,8 +20,14 @@ final class HistoryStore {
 
     private HistoryStore() { }
 
-    /** 判定线：低于它就是"真低" */
+    /** 判定线兜底上限：低帧线不会高于它（低于 45 一律算"真低"） */
     static final int LOW_FPS = 45;
+    /** 判定线兜底下限：低帧线不会低于它（极低帧率机型/锁 20 帧时仍能分辨抖动） */
+    static final int LOW_MIN_FPS = 20;
+    /** 低帧线 = 本局基准的这么多倍 */
+    static final double LOW_RATIO = 0.75;
+    /** 本局基准取 P90：代表"这一局跑得起来的时候能到多少"，不会被半局掉帧拉低 */
+    static final int BASE_PCT = 90;
     /** 相邻两条有效样本差超过它就断档切局 */
     static final int GAP_SEC = 30;
     /** 连续这么多秒的真低才算一个低帧段 */
@@ -98,6 +104,7 @@ final class HistoryStore {
         final int frames;           // 有效样本行数
         final double avgFps;
         final int minFps;
+        final int lowTh;            // 本局的低帧线（自适应，见 lowThreshold）
         final int jank;             // 段/秒增量合计；没有数据的行不参与
         final int dropped;
         final int maxIntervalP95;   // -1 = 整局没有 P95 数据
@@ -107,7 +114,8 @@ final class HistoryStore {
         final List<Row> rows;
 
         Session(String date, String pkg, int startSec, int endSec, String startText, String endText,
-                int frames, double avgFps, int minFps, int jank, int dropped, int maxIntervalP95,
+                int frames, double avgFps, int minFps, int lowTh, int jank, int dropped,
+                int maxIntervalP95,
                 List<Segment> segments, int shortLowCount, int shortLowSeconds, List<Row> rows) {
             this.date = date;
             this.pkg = pkg;
@@ -118,6 +126,7 @@ final class HistoryStore {
             this.frames = frames;
             this.avgFps = avgFps;
             this.minFps = minFps;
+            this.lowTh = lowTh;
             this.jank = jank;
             this.dropped = dropped;
             this.maxIntervalP95 = maxIntervalP95;
@@ -273,11 +282,12 @@ final class HistoryStore {
         }
         List<Segment> segs = new ArrayList<Segment>();
         int shortCount = 0, shortSecs = 0;
+        int lowTh = lowThreshold(rows);
         int i = 0;
         while (i < rows.size()) {
-            if (!isLow(rows.get(i))) { i++; continue; }
+            if (!isLow(rows.get(i), lowTh)) { i++; continue; }
             int j = i;
-            while (j + 1 < rows.size() && isLow(rows.get(j + 1))
+            while (j + 1 < rows.size() && isLow(rows.get(j + 1), lowTh)
                     && rows.get(j + 1).sec - rows.get(j).sec <= 1) {
                 j++;
             }
@@ -301,18 +311,44 @@ final class HistoryStore {
         Row first = rows.get(0);
         Row last = rows.get(rows.size() - 1);
         return new Session(date, pkg, first.sec, last.sec, first.time, last.time, rows.size(),
-                (double) sum / rows.size(), min, jank, dropped, maxIp, segs, shortCount, shortSecs,
-                rows);
+                (double) sum / rows.size(), min, lowTh, jank, dropped, maxIp, segs, shortCount,
+                shortSecs, rows);
     }
 
-    /** 真低：< 45（`stall` 的 0–4 帧天然在这里，不再单独立项） */
-    static boolean isLow(Row r) {
-        return r.sample() && r.fps < LOW_FPS;
+    /**
+     * 本局的低帧线：0.75×本局 P90，夹在 [LOW_MIN_FPS, LOW_FPS]。
+     *
+     * 为什么不用固定的 45：同一台机器上游戏可能自己锁 30 帧（60Hz 屏幕跑半帧）、
+     * 也可能跑 120 帧。固定 45 会把"锁 30 帧而且很稳"的整局全标成低帧，历史页满屏告警
+     * （2026-12-12 真机就是这种观感）。按本局自己的 P90 取线，锁 30 帧的局低帧线是 22，
+     * 只有真掉到 22 以下才算；120Hz 的局 P90≈115，线落到上限 45，和以前一致。
+     */
+    static int lowThreshold(List<Row> rows) {
+        int n = 0;
+        for (Row r : rows) if (r.sample()) n++;
+        if (n == 0) return LOW_FPS;
+        int[] v = new int[n];
+        int k = 0;
+        for (Row r : rows) if (r.sample()) v[k++] = r.fps;
+        java.util.Arrays.sort(v);
+        // 最近秩法取 P90，样本少时自然落到最大值
+        int idx = (int) Math.ceil(BASE_PCT / 100.0 * n) - 1;
+        if (idx < 0) idx = 0;
+        if (idx >= n) idx = n - 1;
+        int th = (int) Math.round(v[idx] * LOW_RATIO);
+        if (th < LOW_MIN_FPS) th = LOW_MIN_FPS;
+        if (th > LOW_FPS) th = LOW_FPS;
+        return th;
+    }
+
+    /** 真低：低于本局的低帧线（`stall` 的 0–4 帧天然在这里，不再单独立项） */
+    static boolean isLow(Row r, int lowTh) {
+        return r.sample() && r.fps < lowTh;
     }
 
     /** 没跑满：< 0.75×hz 但不算真低；只做标注，不切段 */
-    static boolean isSubTarget(Row r) {
-        return r.sample() && r.hz > 0 && r.fps >= LOW_FPS && r.fps * 4 < r.hz * 3;
+    static boolean isSubTarget(Row r, int lowTh) {
+        return r.sample() && r.hz > 0 && r.fps >= lowTh && r.fps * 4 < r.hz * 3;
     }
 
     /**

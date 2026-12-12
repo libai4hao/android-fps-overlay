@@ -254,17 +254,18 @@ public final class Tests {
         eq("history/session_pkg", "com.a.b", one.pkg);
     }
 
-    /** 低帧：连续 3 秒成段、1–2 秒只进摘要、断档打断、没跑满不切段 */
+    /** 低帧：连续 3 秒成段、1–2 秒只进摘要、断档打断、没跑满不切段、低帧线按本局水平自适应 */
     private static void historyLow() {
         HistoryStore.Session one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
                 HistoryStore.HEADER,
                 "11:00:00,30,120,120.0,ok,0,1,33,50,g",
                 "11:00:01,28,120,120.0,ok,0,2,33,50,g",
-                "11:00:02,44,120,120.0,ok,1,0,33,50,g",
+                "11:00:02,20,120,120.0,ok,1,0,33,50,g",
                 "11:00:03,120,120,120.0,ok,0,0,16,20,g"))).get(0);
+        eq("history/low_th_120hz", 45, one.lowTh);
         eq("history/low_segments", 1, one.segments.size());
         eq("history/low_seconds", 3, one.segments.get(0).seconds());
-        eq("history/low_min_fps", 28, one.segments.get(0).minFps);
+        eq("history/low_min_fps", 20, one.segments.get(0).minFps);
         eq("history/low_jank", 3, one.segments.get(0).jank);
         eq("history/low_start", "11:00:00", one.segments.get(0).startText);
         eq("history/low_end", "11:00:02", one.segments.get(0).endText);
@@ -282,11 +283,22 @@ public final class Tests {
         // 低帧中间断档 4 秒：不能连成一段（两小节都不到 3 秒）
         one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
                 HistoryStore.HEADER,
-                "13:00:00,30,120,120.0,ok,0,0,33,50,g",
-                "13:00:01,30,120,120.0,ok,0,0,33,50,g",
-                "13:00:05,30,120,120.0,ok,0,0,33,50,g"))).get(0);
+                "13:00:00,15,120,120.0,ok,0,0,33,50,g",
+                "13:00:01,15,120,120.0,ok,0,0,33,50,g",
+                "13:00:05,15,120,120.0,ok,0,0,33,50,g"))).get(0);
         eq("history/low_gap_breaks", 0, one.segments.size());
         eq("history/low_gap_short_count", 2, one.shortLowCount);
+
+        // 锁 30 帧的局（60Hz 屏跑半帧）：低帧线降到 22，整局不再告警
+        one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "16:00:00,30,60,33.3,ok,0,0,33,50,g",
+                "16:00:01,29,60,33.3,ok,0,0,33,50,g",
+                "16:00:02,31,60,33.3,ok,0,0,33,50,g",
+                "16:00:03,30,60,33.3,ok,0,0,33,50,g"))).get(0);
+        eq("history/locked30_low_th", 23, one.lowTh);
+        eq("history/locked30_no_segment", 0, one.segments.size());
+        eq("history/locked30_short", 0, one.shortLowCount);
 
         // 没跑满：75fps@120Hz 只标不改段；45 是边界，不算真低
         List<HistoryStore.Row> rows = HistoryStore.parse(Arrays.asList(
@@ -295,10 +307,10 @@ public final class Tests {
                 "14:00:01,45,120,120.0,ok,0,0,16,20,g",
                 "14:00:02,44,120,120.0,ok,0,0,16,20,g",
                 "14:00:03,60,60,60.0,ok,0,0,16,20,g"));
-        eq("history/sub_target", Boolean.TRUE, Boolean.valueOf(HistoryStore.isSubTarget(rows.get(0))));
-        eq("history/low_boundary_45", Boolean.FALSE, Boolean.valueOf(HistoryStore.isLow(rows.get(1))));
-        eq("history/low_44", Boolean.TRUE, Boolean.valueOf(HistoryStore.isLow(rows.get(2))));
-        eq("history/sub_target_60hz", Boolean.FALSE, Boolean.valueOf(HistoryStore.isSubTarget(rows.get(3))));
+        eq("history/sub_target", Boolean.TRUE, Boolean.valueOf(HistoryStore.isSubTarget(rows.get(0), 45)));
+        eq("history/low_boundary_45", Boolean.FALSE, Boolean.valueOf(HistoryStore.isLow(rows.get(1), 45)));
+        eq("history/low_44", Boolean.TRUE, Boolean.valueOf(HistoryStore.isLow(rows.get(2), 45)));
+        eq("history/sub_target_60hz", Boolean.FALSE, Boolean.valueOf(HistoryStore.isSubTarget(rows.get(3), 45)));
     }
 
     /** 导出：明细保留原行、lowOnly 只留段内秒、汇总一局一行、文件名 */
@@ -307,7 +319,7 @@ public final class Tests {
                 HistoryStore.HEADER,
                 "15:00:00,30,120,120.0,ok,0,1,33,50,com.tencent.tmgp.dfm",
                 "15:00:01,28,120,120.0,ok,0,2,33,50,com.tencent.tmgp.dfm",
-                "15:00:02,44,120,120.0,ok,1,0,33,50,com.tencent.tmgp.dfm",
+                "15:00:02,20,120,120.0,ok,1,0,33,50,com.tencent.tmgp.dfm",
                 "15:00:03,120,120,120.0,ok,0,0,16,20,com.tencent.tmgp.dfm",
                 "15:00:04,,,,exit_game,,,,,")));
 
@@ -327,7 +339,7 @@ public final class Tests {
         eq("history/summary_header", HistoryStore.SUMMARY_HEADER, sum[0]);
         eq("history/summary_one_line", 2, sum.length);
         eq("history/summary_line",
-                "20261211,15:00:00,15:00:03,com.tencent.tmgp.dfm,4,55.5,28,3,1,1,3,33", sum[1]);
+                "20261211,15:00:00,15:00:03,com.tencent.tmgp.dfm,4,49.5,20,3,1,1,3,33", sum[1]);
 
         eq("history/short_pkg", "dfm", HistoryStore.shortPkg("com.tencent.tmgp.dfm"));
         eq("history/short_pkg_empty", "unknown", HistoryStore.shortPkg(""));

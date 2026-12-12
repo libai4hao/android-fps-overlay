@@ -176,7 +176,7 @@ public class SessionActivity extends Activity {
         dur.setPadding(0, dp(4), 0, dp(8));
         head.addView(dur);
         kv(head, "平均帧率", Math.round(s.avgFps) + " fps", C_TEXT);
-        kv(head, "最低帧率", s.minFps + " fps", s.minFps < HistoryStore.LOW_FPS ? C_WARN : C_TEXT);
+        kv(head, "最低帧率", s.minFps + " fps", s.minFps < s.lowTh ? C_WARN : C_TEXT);
         kv(head, "卡顿 / 掉帧", s.jank + " / " + s.dropped, C_TEXT);
         kv(head, "帧间隔 P95", s.maxIntervalP95 < 0 ? "--" : s.maxIntervalP95 + " ms", C_TEXT);
         kv(head, "低帧段", s.segments.size() + " 段 · " + s.lowSeconds() + " 秒",
@@ -187,7 +187,7 @@ public class SessionActivity extends Activity {
         body.addView(head);
 
         LinearLayout list = card();
-        list.addView(tv("低帧段（连续 ≥3 秒 < " + HistoryStore.LOW_FPS + " fps）", 12, C_DIM, false));
+        list.addView(tv("低帧段（连续 ≥3 秒 < " + s.lowTh + " fps，按本局水平换算）", 12, C_DIM, false));
         if (s.segments.isEmpty()) {
             TextView ok = tv("这一局没有低帧段", 13, C_ACCENT, false);
             ok.setPadding(0, dp(8), 0, 0);

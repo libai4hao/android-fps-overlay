@@ -213,16 +213,20 @@ Check 'App 解析表头与脚本写出表头一致' `
     "HistoryStore.HEADER=[$appHeader] fpsd.CSV_HEADER=[$csvHeader]"
 
 # ---------- 10 低帧与切局常量 ----------
-# 口径在代码里是三个 int，在 data-format.md 里是三句中文；改一处忘另一处，UI 与导出就会
-# 各按各的阈值算（1.5.0 之前就讨论过这个坑）。
+# 口径在代码里是几个常量，在 data-format.md 里是几句中文；改一处忘另一处，UI 与导出就会
+# 各按各的阈值算（1.5.0 之前就讨论过这个坑）。1.7.6 起低帧线不再是固定值，而是
+# 0.75×本局P90 夹在 [LOW_MIN_FPS, LOW_FPS]，所以文档要同时出现公式与 `fps < lowTh`。
 $lowFps = if ($store -match 'LOW_FPS\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
+$lowMin = if ($store -match 'LOW_MIN_FPS\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
 $gapSec = if ($store -match 'GAP_SEC\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
 $segSec = if ($store -match 'SEG_MIN_SEC\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
-$docLow = $dataFmt -match ('fps < ' + $lowFps)
+$docLow = $dataFmt -match 'fps < lowTh'
+$docFormula = $dataFmt -match ('0\.75 × 本局 P90')
 $docGap = $dataFmt -match ('> ' + $gapSec + ' 秒')
 $docSeg = $dataFmt -match ('≥ ' + $segSec + ' 秒')
 Check '低帧与切局常量与 data-format 一致' `
-    ($lowFps -gt 0 -and $gapSec -gt 0 -and $segSec -gt 0 -and $docLow -and $docGap -and $docSeg) `
+    ($lowFps -gt 0 -and $lowMin -gt 0 -and $gapSec -gt 0 -and $segSec -gt 0 -and $docLow -and $docFormula -and $docGap -and $docSeg) `
+    "代码 $lowFps/$lowMin/$gapSec/$segSec，文档命中 公式=$docFormula 判决=$docLow 断档=$docGap 成段=$docSeg"
     "代码 $lowFps/$gapSec/$segSec，文档命中 低帧=$docLow 断档=$docGap 成段=$docSeg"
 
 # ---------- 11 汇总表头 ----------

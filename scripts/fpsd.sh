@@ -589,8 +589,8 @@ while true; do
   dump_at=$(now_ms)
 
   # id / 总帧数 / 刷新率分桶 / 合并 averageFPS / droppedFrames / 与上一拍的帧差 /
-  # 该图层上一拍的分桶 / jankyFrames / 上一拍 dropped / 上一拍 jank / 本拍两条直方图
-  # （第 5、8 列只进 CSV 不进计算；第 6 列为 - 表示上一拍没有这个图层，基线待建）
+  # 该图层上一拍的分桶 / 卡顿帧（p2p 直方图自算，累计）/ 上一拍 dropped / 上一拍卡顿帧 /
+  # 本拍两条直方图（第 5、8 列只进 CSV 不进计算；第 6 列为 - 表示上一拍没有这个图层，基线待建）
   id=""; bk=""; avg=""; df=""; pb=""
   dropped=""; jank=""; pdropped=""; pjank=""; cp2p=""; cd2p=""
   if [ -n "$snap" ]; then
