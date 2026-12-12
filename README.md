@@ -136,8 +136,9 @@ scripts/        推到手机 /data/local/tmp 后常驻
   frame_pct.awk   窗口首末两拍直方图差分，算帧间隔 / 上屏延迟的 P95
   top_activity.awk 从 dumpsys activity 里取前台 Activity（topResumedActivity 优先）
 tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
-  lib/Common.ps1  纯函数：设备解析、日志统计、SDK/JDK 定位
+  lib/Common.ps1  纯函数：设备解析、日志统计、SDK/JDK 定位、历史迁移的去重与改名
   build-apk.ps1   一条命令构建签名 APK
+  migrate-history.ps1 把公开目录的旧 CSV 并进 App 的 files/history（按拍去重、不删文件）
   start-mobile.ps1 / .cmd    一键部署并自检
   export-logs.ps1 / .cmd     导出 CSV 并汇总
   keepalive.ps1 / .cmd       电脑侧看门狗：采集进程被 ROM 清掉时自动拉起

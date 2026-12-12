@@ -35,7 +35,7 @@
 .EXAMPLE
     pwsh -File tools\migrate-history.ps1
 .EXAMPLE
-    pwsh -File tools\migrate-history.ps1 -IncludeLegacy -Serial 3d3426d2
+    pwsh -File tools\migrate-history.ps1 -IncludeLegacy -Serial <设备序列号>
 #>
 [CmdletBinding()]
 param(
