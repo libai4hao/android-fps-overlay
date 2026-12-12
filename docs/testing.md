@@ -114,7 +114,7 @@ Pester 侧（86 条）：
 - `overlay.state` 解析（`ConvertFrom-OverlayState`）：完整五行；关闭中（`stopping=1`、`attached=0`、`retry=7`）；末尾换行、缺 `pos` 时 `Pos` 为空串；缺 `beat` 或 `beat` 非整数时返回 `$null`（那是"没有状态"，不能当成心跳 0 去比较）
 - 历史迁移的五个纯函数：日期识别只认 `fps-` + 8 位数字 + `.csv`（`fps-2026.csv`、`fps-2026121.csv`、`notes-fps-…` 一律 `$null`，不靠名字猜日期）；导入名 `-import` / `-import-2` 顺延且不占用采集侧的 `-v1` / `-2`；每天的源文件排成一个计划、跳过非历史文件、目标里已有的名字不重用；前五列拼 key 让九列与十列文件的同一拍相等（表头、空行、列数不够返回 `$null`）；按目标目录已有行与源内自比去重，重复跑返回 0 行、坏行计入丢弃
 
-Java 侧（160 条，不需要设备与 `android.jar`）：
+Java 侧（162 条，不需要设备与 `android.jar`）：
 
 - `Reading.frameTime` 的边界：三列正常值四舍五入到一位（`16.06` → `16.1`）、整数 `16` → `16.0`；两列（`-- 0`，游戏不在前台）、第三列 `-` / 空串 / `null` / `0` / 负数一律不显示；`1000` 保留、`1000.4` 拒绝；非数字返回 `null`；多余列被忽略
 - `Reading.displayMode`（1.7.0）：`minimal` / `standard` / `chart` 三个合法值原样返回、大小写与首尾空白都能认、1.6.x 的 `compact` 折成 `standard`；空串 / `null` / 认不出来的值一律退到 `minimal`（默认档不能因为文件写坏变成"什么都不显示"）
@@ -125,7 +125,7 @@ Java 侧（160 条，不需要设备与 `android.jar`）：
 - `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`；带文件名重载（`mode.txt`）走同一套流程、不碰 `pos.txt`
 - `HistoryStore.parse`：十列表头按列名定位（不是硬编码下标）、九列老文件把 `pkg` 当空串、`exit_game` 行留名不留帧、坏行（列不够 / 时间非法 / 既无 fps 又不是 exit_game）跳过、按当天秒排序、相邻重复行只留一条、同秒回拨不制造断档
 - `HistoryStore.sessions`：`exit_game` 收尾、相邻样本差 &gt; 30 秒断局、正好 30 秒不断、只有 exit_game 的空片段不生成局、`-2.csv` 与 `-v1.csv` 合并后同一局不被切开；**`pkg` 变化切局**（A→B 两局、A→B→A 三局）、`switch` 标记切局、老文件 `pkg` 为空串时不参与判断（一整天只有一局）
-- `HistoryStore.build` / 低帧口径（1.7.9 改）：先把大厅/结算这类「场外」秒摘掉（连续 ≥5 秒、`fps ≤ 基准帧率一半` 且 `hz ≤ 基准刷新率 75%`），再取 `lowTh = max(20, round(0.75 × 对局段 P90))`，**没有上限**（锁 30 帧的局线落在 23；120 局落在 89–90，掉到 50 才叫低帧）；场外秒不算低帧、不标没跑满、不进低帧线基准，但照旧计入时长与均值（`offSeconds` 写进局详情）；对局中系统临时切 60Hz 的 4 秒段太短、不归场外，仍算低帧；`isLow` 是 `fps &lt; lowTh`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ lowTh`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
+- `HistoryStore.build` / 低帧口径（1.7.9 改）：先把大厅/结算这类「场外」秒摘掉（连续 ≥5 秒（缺一拍不算断）、`fps ≤ 基准帧率一半` 且 `hz ≤ 基准刷新率 75%`），再取 `lowTh = max(20, round(0.75 × 对局段 P90))`，**没有上限**（锁 30 帧的局线落在 23；120 局落在 89–90，掉到 50 才叫低帧）；场外秒不算低帧、不标没跑满、不进低帧线基准，但照旧计入时长与均值（`offSeconds` 写进局详情）；对局中系统临时切 60Hz 的 4 秒段太短、不归场外，仍算低帧；`isLow` 是 `fps &lt; lowTh`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ lowTh`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
 - 导出：明细只出有效帧行（不含 `exit_game`）、`lowOnly` 收窄到段内、汇总每局一行且表头 12 列、文件名带日期 / 包名短名 / `-low` 后缀
 
 ## 本地运行
@@ -208,3 +208,4 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 - Java 纯函数：能把逻辑从 Activity/Service 摘出来的就摘到 `Reading` / `PosFile`（不 import `android.*`），在 `tests/java/src/.../Tests.java` 加一条 `eq`；摘不动说明它依赖 Android 对象，属于真机冒烟的范畴
 - 设备状态类：能被字符串驱动的解析放 `Common.ps1`（如 `ConvertFrom-OverlayState`），在 Pester 里覆盖；只有真机才有的状态迁移写进 `verify-device.ps1`，不要塞进 `run-tests.ps1`——那会让没有设备的人一跑就红
 - 不要在测试里连真机：需要设备状态的场景，一律构造字符串输入
+

@@ -375,6 +375,19 @@ public final class Tests {
         eq("history/off_settlement_no_segment", 0, one.segments.size());
         eq("history/off_settlement_low_th", 89, one.lowTh);
 
+        // 采样缺一拍不算断：真机大约 1.2 秒一拍，dumpsys 慢的秒会整拍丢掉。按"差 ≤1 才连续"
+        // 会把一段结算切成 3–4 秒的碎片，碎片过不了 5 秒门槛，反倒被当成低帧段
+        one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "20:00:00,118,120,120.0,ok,0,0,16,20,g",
+                "20:00:01,30,60,30.0,ok,0,0,33,50,g",
+                "20:00:02,30,60,30.0,ok,0,0,33,50,g",
+                "20:00:04,30,60,30.0,ok,0,0,33,50,g",
+                "20:00:05,30,60,30.0,ok,0,0,33,50,g",
+                "20:00:06,118,120,120.0,ok,0,0,16,20,g"))).get(0);
+        eq("history/off_gap_tolerated_seconds", 4, one.offSeconds);
+        eq("history/off_gap_tolerated_no_segment", 0, one.segments.size());
+
         // 对局里从 120 掉到 50、刷新率没降：这就是低帧，旧口径卡在 45 反而漏了
         one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
                 HistoryStore.HEADER,
