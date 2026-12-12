@@ -320,7 +320,7 @@ public final class Tests {
                 "11:00:01,28,120,120.0,ok,0,2,33,50,g",
                 "11:00:02,20,120,120.0,ok,1,0,33,50,g",
                 "11:00:03,120,120,120.0,ok,0,0,16,20,g"))).get(0);
-        eq("history/low_th_120hz", 45, one.lowTh);
+        eq("history/low_th_120hz", 90, one.lowTh);
         eq("history/low_segments", 1, one.segments.size());
         eq("history/low_seconds", 3, one.segments.get(0).seconds());
         eq("history/low_min_fps", 20, one.segments.get(0).minFps);
@@ -357,6 +357,47 @@ public final class Tests {
         eq("history/locked30_low_th", 23, one.lowTh);
         eq("history/locked30_no_segment", 0, one.segments.size());
         eq("history/locked30_short", 0, one.shortLowCount);
+        eq("history/locked30_no_off", 0, one.offSeconds);
+
+        // 场外（大厅/结算）：120 局的结算界面锁 30 帧、屏幕回到 60Hz，连续 5 秒 —— 不算低帧，
+        // 也不进低帧线的基准（这正是"低帧口径不适合三角洲"的账：以前整段会被标成低帧）
+        one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "17:00:00,118,120,120.0,ok,0,0,16,20,g",
+                "17:00:01,119,120,120.0,ok,0,0,16,20,g",
+                "17:00:02,30,60,30.0,ok,0,0,33,50,g",
+                "17:00:03,30,60,30.0,ok,0,0,33,50,g",
+                "17:00:04,30,60,30.0,ok,0,0,33,50,g",
+                "17:00:05,30,60,30.0,ok,0,0,33,50,g",
+                "17:00:06,29,60,30.0,ok,0,0,33,50,g",
+                "17:00:07,118,120,120.0,ok,0,0,16,20,g"))).get(0);
+        eq("history/off_settlement_seconds", 5, one.offSeconds);
+        eq("history/off_settlement_no_segment", 0, one.segments.size());
+        eq("history/off_settlement_low_th", 89, one.lowTh);
+
+        // 对局里从 120 掉到 50、刷新率没降：这就是低帧，旧口径卡在 45 反而漏了
+        one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "18:00:00,118,120,120.0,ok,0,0,16,20,g",
+                "18:00:01,50,120,50.0,ok,0,0,20,40,g",
+                "18:00:02,50,120,50.0,ok,0,0,20,40,g",
+                "18:00:03,50,120,50.0,ok,0,0,20,40,g",
+                "18:00:04,118,120,120.0,ok,0,0,16,20,g"))).get(0);
+        eq("history/midgame_drop_is_low", 1, one.segments.size());
+        eq("history/midgame_drop_seconds", 3, one.segments.get(0).seconds());
+        eq("history/midgame_drop_no_off", 0, one.offSeconds);
+
+        // 对局中系统临时切 60Hz 的 4 秒段（实测 2–6 秒）：太短，不归场外，照旧算低帧
+        one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "19:00:00,118,120,120.0,ok,0,0,16,20,g",
+                "19:00:01,30,60,30.0,ok,0,0,33,50,g",
+                "19:00:02,30,60,30.0,ok,0,0,33,50,g",
+                "19:00:03,30,60,30.0,ok,0,0,33,50,g",
+                "19:00:04,30,60,30.0,ok,0,0,33,50,g",
+                "19:00:05,118,120,120.0,ok,0,0,16,20,g"))).get(0);
+        eq("history/short_hz_switch_not_off", 0, one.offSeconds);
+        eq("history/short_hz_switch_is_low", 1, one.segments.size());
 
         // 没跑满：75fps@120Hz 只标不改段；45 是边界，不算真低
         List<HistoryStore.Row> rows = HistoryStore.parse(Arrays.asList(

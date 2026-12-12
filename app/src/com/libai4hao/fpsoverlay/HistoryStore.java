@@ -13,21 +13,26 @@ import java.util.Locale;
  * 切局与低帧段的边界都在那里钉住，不依赖模拟器。
  *
  * 口径写死在 docs/data-format.md 的「切局」「低帧口径」「汇总口径」三节：
- * 真低 = fps &lt; 45（stall 天然落在里面，不重复计段），没跑满只做标注不切段，
- * 连续 ≥3 秒的真低才成段，1–2 秒的算短时抖动只进摘要。
+ * 真低 = 对局段里 fps &lt; 0.75×本局对局段 P90（下限 20，无上限；stall 天然落在里面，
+ * 不重复计段）；大厅/结算这类"场外"秒（刷新率同时降档、连续 ≥5 秒）不算低帧；
+ * 没跑满只做标注不切段，连续 ≥3 秒的真低才成段，1–2 秒的算短时抖动只进摘要。
  */
 final class HistoryStore {
 
     private HistoryStore() { }
 
-    /** 判定线兜底上限：低帧线不会高于它（低于 45 一律算"真低"） */
-    static final int LOW_FPS = 45;
     /** 判定线兜底下限：低帧线不会低于它（极低帧率机型/锁 20 帧时仍能分辨抖动） */
     static final int LOW_MIN_FPS = 20;
-    /** 低帧线 = 本局基准的这么多倍 */
+    /** 低帧线 = 本局对局段基准的这么多倍（1.7.9 起去掉 45 的上限） */
     static final double LOW_RATIO = 0.75;
     /** 本局基准取 P90：代表"这一局跑得起来的时候能到多少"，不会被半局掉帧拉低 */
     static final int BASE_PCT = 90;
+    /** 场外段（大厅/结算）：帧率不高于基准的这个比例 */
+    static final double OFF_FPS_RATIO = 0.5;
+    /** 场外段：刷新率也要降档（120Hz 局里系统把屏幕切回 60Hz 才命中） */
+    static final double OFF_HZ_RATIO = 0.75;
+    /** 连续这么多秒的"降档 + 低帧"才归为场外；更短的按对局算（对局中切刷新率实测 2–6 秒） */
+    static final int OFF_MIN_SEC = 5;
     /** 相邻两条有效样本差超过它就断档切局 */
     static final int GAP_SEC = 30;
     /** 连续这么多秒的真低才算一个低帧段 */
@@ -53,6 +58,12 @@ final class HistoryStore {
 
         /** 排序归一后的当天秒（同一天内单调不减；不做跨午夜 +24h 折算，一局不跨日） */
         int sec;
+
+        /**
+         * 这一秒是否属于"场外"（大厅 / 结算）：连续 ≥{@link #OFF_MIN_SEC} 秒、帧率不到本局基准的
+         * 一半、且刷新率同时降档。场外秒不算低帧、不算"没跑满"，但照旧算进均值与局时长。
+         */
+        boolean off;
 
         Row(String raw, String time, int tod, int fps, int hz, String note,
             int dropped, int jank, int intervalP95, String pkg) {
@@ -111,12 +122,14 @@ final class HistoryStore {
         final List<Segment> segments;
         final int shortLowCount;    // 1–2 秒的真低：次数
         final int shortLowSeconds;  // 它们加起来多少秒
+        final int offSeconds;       // 场外秒数（大厅/结算，已从低帧里排除）
         final List<Row> rows;
 
         Session(String date, String pkg, int startSec, int endSec, String startText, String endText,
                 int frames, double avgFps, int minFps, int lowTh, int jank, int dropped,
                 int maxIntervalP95,
-                List<Segment> segments, int shortLowCount, int shortLowSeconds, List<Row> rows) {
+                List<Segment> segments, int shortLowCount, int shortLowSeconds, int offSeconds,
+                List<Row> rows) {
             this.date = date;
             this.pkg = pkg;
             this.startSec = startSec;
@@ -133,6 +146,7 @@ final class HistoryStore {
             this.segments = segments;
             this.shortLowCount = shortLowCount;
             this.shortLowSeconds = shortLowSeconds;
+            this.offSeconds = offSeconds;
             this.rows = rows;
         }
 
@@ -301,7 +315,11 @@ final class HistoryStore {
         }
         List<Segment> segs = new ArrayList<Segment>();
         int shortCount = 0, shortSecs = 0;
+        // 先标场外（大厅/结算），再算低帧线：结算界面那 30 帧不该进基准，也不该被当成低帧
+        markOff(rows);
         int lowTh = lowThreshold(rows);
+        int offSecs = 0;
+        for (Row r : rows) if (r.off) offSecs++;
         int i = 0;
         while (i < rows.size()) {
             if (!isLow(rows.get(i), lowTh)) { i++; continue; }
@@ -331,43 +349,101 @@ final class HistoryStore {
         Row last = rows.get(rows.size() - 1);
         return new Session(date, pkg, first.sec, last.sec, first.time, last.time, rows.size(),
                 (double) sum / rows.size(), min, lowTh, jank, dropped, maxIp, segs, shortCount,
-                shortSecs, rows);
+                shortSecs, offSecs, rows);
     }
 
     /**
-     * 本局的低帧线：0.75×本局 P90，夹在 [LOW_MIN_FPS, LOW_FPS]。
+     * 标出"场外"秒（大厅 / 结算）：连续 ≥{@link #OFF_MIN_SEC} 秒、帧率不高于本局 P90 的
+     * {@link #OFF_FPS_RATIO}，且这段的刷新率也不高于本局基准刷新率（P90）的 {@link #OFF_HZ_RATIO}。
      *
-     * 为什么不用固定的 45：同一台机器上游戏可能自己锁 30 帧（60Hz 屏幕跑半帧）、
-     * 也可能跑 120 帧。固定 45 会把"锁 30 帧而且很稳"的整局全标成低帧，历史页满屏告警
-     * （2026-12-12 真机就是这种观感）。按本局自己的 P90 取线，锁 30 帧的局低帧线是 22，
-     * 只有真掉到 22 以下才算；120Hz 的局 P90≈115，线落到上限 45，和以前一致。
+     * 为什么要先分场外：一局其实是"一段前台时间"，大厅和结算都在里面。结算界面游戏锁 30 帧、
+     * 屏幕回到 60Hz，旧口径会把它整段标成低帧；而对局里从 120 掉到 50（刷新率没降）反而不标。
+     * 两个信号一起用才分得开：结算必然伴随着系统把刷新率切回去。
+     *
+     * 阈值故意保守（≥5 秒、帧率≤一半）：对局中系统临时切 60Hz 的那种段实测 2–6 秒，
+     * 宁可多报几条低帧，也不要把真实的 30 帧对局段藏起来。刷新率数据缺失（hz=0）的秒不参与。
      */
-    static int lowThreshold(List<Row> rows) {
+    private static void markOff(List<Row> rows) {
+        int refFps = p90(rows, false);
+        int refHz = baseHz(rows);
+        if (refFps <= 0 || refHz <= 0) return;
+        int i = 0;
+        while (i < rows.size()) {
+            if (!offCandidate(rows.get(i), refFps, refHz)) { i++; continue; }
+            int j = i;
+            while (j + 1 < rows.size() && offCandidate(rows.get(j + 1), refFps, refHz)
+                    && rows.get(j + 1).sec - rows.get(j).sec <= 1) {
+                j++;
+            }
+            if (rows.get(j).sec - rows.get(i).sec + 1 >= OFF_MIN_SEC) {
+                for (int k = i; k <= j; k++) rows.get(k).off = true;
+            }
+            i = j + 1;
+        }
+    }
+
+    private static boolean offCandidate(Row r, int refFps, int refHz) {
+        return r.sample() && r.hz > 0
+                && r.fps <= refFps * OFF_FPS_RATIO
+                && r.hz <= refHz * OFF_HZ_RATIO;
+    }
+
+    /** 本局基准刷新率：有帧率、有刷新率那些秒的 P90（代表"对局时屏幕跑多快"）；没有时返回 0 */
+    private static int baseHz(List<Row> rows) {
         int n = 0;
-        for (Row r : rows) if (r.sample()) n++;
-        if (n == 0) return LOW_FPS;
+        for (Row r : rows) if (r.sample() && r.hz > 0) n++;
+        if (n == 0) return 0;
         int[] v = new int[n];
         int k = 0;
-        for (Row r : rows) if (r.sample()) v[k++] = r.fps;
-        java.util.Arrays.sort(v);
-        // 最近秩法取 P90，样本少时自然落到最大值
-        int idx = (int) Math.ceil(BASE_PCT / 100.0 * n) - 1;
-        if (idx < 0) idx = 0;
-        if (idx >= n) idx = n - 1;
-        int th = (int) Math.round(v[idx] * LOW_RATIO);
+        for (Row r : rows) if (r.sample() && r.hz > 0) v[k++] = r.hz;
+        return p90Of(v, n);
+    }
+
+    /**
+     * 本局的低帧线：0.75×本局<b>对局段</b>的 P90，只夹下限 {@link #LOW_MIN_FPS}，不再有上限。
+     *
+     * 1.7.9 去掉 45 的上限：120 帧的局里低帧线落到 89，对局中掉到 50 才算低帧——
+     * 以前卡在 45，掉一半反而"不算低"。锁 30 帧的局仍按本局自己的 P90 换算（线落到 22），
+     * 不会因为跑得慢就整局告警。场外段（大厅/结算）不参与这条线。
+     */
+    static int lowThreshold(List<Row> rows) {
+        if (p90(rows, true) <= 0) return LOW_MIN_FPS;
+        int th = (int) Math.round(p90(rows, true) * LOW_RATIO);
         if (th < LOW_MIN_FPS) th = LOW_MIN_FPS;
-        if (th > LOW_FPS) th = LOW_FPS;
         return th;
     }
 
-    /** 真低：低于本局的低帧线（`stall` 的 0–4 帧天然在这里，不再单独立项） */
-    static boolean isLow(Row r, int lowTh) {
-        return r.sample() && r.fps < lowTh;
+    /**
+     * 有效样本的 P90（最近秩法，样本少时自然落到最大值）；没有样本时返回 0。
+     * skipOff=true 时跳过场外秒（低帧线只按对局段定）。
+     */
+    private static int p90(List<Row> rows, boolean skipOff) {
+        int n = 0;
+        for (Row r : rows) if (r.sample() && !(skipOff && r.off)) n++;
+        if (n == 0) return 0;
+        int[] v = new int[n];
+        int k = 0;
+        for (Row r : rows) if (r.sample() && !(skipOff && r.off)) v[k++] = r.fps;
+        return p90Of(v, n);
     }
 
-    /** 没跑满：< 0.75×hz 但不算真低；只做标注，不切段 */
+    /** 最近秩法取 P90：样本少时自然落到最大值 */
+    private static int p90Of(int[] v, int n) {
+        java.util.Arrays.sort(v);
+        int idx = (int) Math.ceil(BASE_PCT / 100.0 * n) - 1;
+        if (idx < 0) idx = 0;
+        if (idx >= n) idx = n - 1;
+        return v[idx];
+    }
+
+    /** 真低：对局段里低于本局的低帧线（`stall` 的 0–4 帧天然在这里，不再单独立项） */
+    static boolean isLow(Row r, int lowTh) {
+        return r.sample() && !r.off && r.fps < lowTh;
+    }
+
+    /** 没跑满：< 0.75×hz 但不算真低；只做标注，不切段。场外秒不标（结算跑 30/60 不是"没跑满"） */
     static boolean isSubTarget(Row r, int lowTh) {
-        return r.sample() && r.hz > 0 && r.fps >= lowTh && r.fps * 4 < r.hz * 3;
+        return r.sample() && !r.off && r.hz > 0 && r.fps >= lowTh && r.fps * 4 < r.hz * 3;
     }
 
     /**

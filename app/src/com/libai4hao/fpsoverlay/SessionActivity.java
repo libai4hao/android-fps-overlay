@@ -172,7 +172,8 @@ public class SessionActivity extends Activity {
 
         LinearLayout head = card();
         head.addView(tv(s.startText + "–" + s.endText, 19, C_TEXT, true));
-        TextView dur = tv("时长 " + s.frames + " 秒有效样本", 12, C_DIM, false);
+        TextView dur = tv("时长 " + s.frames + " 秒有效样本"
+                + (s.offSeconds > 0 ? "（含场外 " + s.offSeconds + " 秒）" : ""), 12, C_DIM, false);
         dur.setPadding(0, dp(4), 0, dp(8));
         head.addView(dur);
         kv(head, "平均帧率", Math.round(s.avgFps) + " fps", C_TEXT);
@@ -187,7 +188,8 @@ public class SessionActivity extends Activity {
         body.addView(head);
 
         LinearLayout list = card();
-        list.addView(tv("低帧段（连续 ≥3 秒 < " + s.lowTh + " fps，按本局水平换算）", 12, C_DIM, false));
+        list.addView(tv("低帧段（连续 ≥3 秒 < " + s.lowTh + " fps，按本局对局段水平换算"
+                + (s.offSeconds > 0 ? "；大厅/结算 " + s.offSeconds + " 秒已排除" : "") + "）", 12, C_DIM, false));
         if (s.segments.isEmpty()) {
             TextView ok = tv("这一局没有低帧段", 13, C_ACCENT, false);
             ok.setPadding(0, dp(8), 0, 0);

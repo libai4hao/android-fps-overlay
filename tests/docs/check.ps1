@@ -213,22 +213,26 @@ Check 'App 解析表头与脚本写出表头一致' `
     ($appHeader -ne '' -and $appHeader -eq $csvHeader) `
     "HistoryStore.HEADER=[$appHeader] fpsd.CSV_HEADER=[$csvHeader]"
 
-# ---------- 10 低帧与切局常量 ----------
+# ---------- 10 低帧、场外与切局常量 ----------
 # 口径在代码里是几个常量，在 data-format.md 里是几句中文；改一处忘另一处，UI 与导出就会
-# 各按各的阈值算（1.5.0 之前就讨论过这个坑）。1.7.6 起低帧线不再是固定值，而是
-# 0.75×本局P90 夹在 [LOW_MIN_FPS, LOW_FPS]，所以文档要同时出现公式与 `fps < lowTh`。
-$lowFps = if ($store -match 'LOW_FPS\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
+# 各按各的阈值算（1.5.0 之前就讨论过这个坑）。1.7.9 起：低帧线 =
+# 0.75×对局段P90，只夹下限 LOW_MIN_FPS（LOW_FPS 上限已删除）；另有一组场外阈值。
 $lowMin = if ($store -match 'LOW_MIN_FPS\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
 $gapSec = if ($store -match 'GAP_SEC\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
 $segSec = if ($store -match 'SEG_MIN_SEC\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
+$offMin = if ($store -match 'OFF_MIN_SEC\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
+$offFps = if ($store -match 'OFF_FPS_RATIO\s*=\s*([\d.]+)') { $Matches[1] } else { '' }
+$offHz = if ($store -match 'OFF_HZ_RATIO\s*=\s*([\d.]+)') { $Matches[1] } else { '' }
 $docLow = $dataFmt -match 'fps < lowTh'
-$docFormula = $dataFmt -match ('0\.75 × 本局 P90')
+$docFormula = $dataFmt -match ('0\.75 × 本局对局段 P90')
 $docGap = $dataFmt -match ('> ' + $gapSec + ' 秒')
 $docSeg = $dataFmt -match ('≥ ' + $segSec + ' 秒')
-Check '低帧与切局常量与 data-format 一致' `
-    ($lowFps -gt 0 -and $lowMin -gt 0 -and $gapSec -gt 0 -and $segSec -gt 0 -and $docLow -and $docFormula -and $docGap -and $docSeg) `
-    "代码 $lowFps/$lowMin/$gapSec/$segSec，文档命中 公式=$docFormula 判决=$docLow 断档=$docGap 成段=$docSeg"
-    "代码 $lowFps/$gapSec/$segSec，文档命中 低帧=$docLow 断档=$docGap 成段=$docSeg"
+$docOff = ($dataFmt -match ('连续 ≥ ' + $offMin + ' 秒')) -and
+          ($dataFmt -match ('× 0\.5')) -and ($dataFmt -match ('× 0\.75'))
+Check '低帧、场外与切局常量与 data-format 一致' `
+    ($lowMin -gt 0 -and $gapSec -gt 0 -and $segSec -gt 0 -and $offMin -gt 0 -and
+     $offFps -and $offHz -and $docLow -and $docFormula -and $docGap -and $docSeg -and $docOff) `
+    "代码 $lowMin/$gapSec/$segSec/off=$offMin,$offFps,$offHz，文档命中 公式=$docFormula 判决=$docLow 断档=$docGap 成段=$docSeg 场外=$docOff"
 
 # ---------- 11 汇总表头 ----------
 # 列名里带 max_ 就是为了不让人把"局内 interval_p95 的最大值"误读成重算的全局分位数；
