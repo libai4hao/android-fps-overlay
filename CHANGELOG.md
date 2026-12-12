@@ -16,11 +16,14 @@
 - **位置命令收口到 `WakeReceiver`。** `MainActivity` 是 `exported` 的 launcher 入口，任何应用都能显式启动它；它以前又接受 `--es pos`，于是第三方应用传一个 `pos=off` 就能关掉浮层、改掉位置。现在命令只走 `WakeReceiver`（manifest 上挂 `android.permission.DUMP`，只有 shell/root 发得进），`pos.txt` 的落盘也挪到了接收器与服务里；通知栏「关闭浮层」改用 `PendingIntent.getForegroundService`，不再绕 Activity。
 - **Shell 测试在 Windows 检出下不再假失败。** 夹具被 `core.autocrlf` 转成 CRLF 后，`sed 's/^totalFrames = 180$/…/'` 这类锚点失效，图层切换 5 条用例假失败（1.7.10 复核实测：195 通过、5 失败）。现在 `.gitattributes` 把 `tests/fixtures/**` 标成 `-text`，测试也先归一化复制到临时目录再读。
 
-**升级说明**：位置/关闭命令的通道变了，APK 与 `tools/` 脚本要一起更新。旧脚本继续 `am start --es pos` 不会改坏任何东西，但也**不会生效**（App 只记一条日志）；要手动发命令用：
+**升级说明**：位置/关闭命令的通道变了，APK 与 `tools/` 脚本要一起更新。旧脚本继续 `am start --es pos` 不会改坏任何东西，但也**不会生效**（App 只记一条日志）；要手动发命令用"先唤醒、再广播"两条：
 
 ```
+adb shell am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true
 adb shell am broadcast -f 0x20 -n com.libai4hao.fpsoverlay/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos off
 ```
+
+只发广播是不够的：targetSdk 34 起广播投递给后台进程会被延后，真机（PKG110 / ColorOS）实测 App 没有可见窗口时单独发广播整条不投递（`am broadcast` 仍打印 `Broadcast completed: result=0`）。`install-apk.ps1` 与 `verify-device.ps1` 都已按"先 `am start --ez silent`、再广播"的顺序发。
 
 **测试**：shell 200 → 206（新增"电池节点无效继续回退"三条、"多 pid 前台"三条，另两条旧用例改成"没有其他来源"的前提）。Java 162 / Pester 86 / docs 17 → 18（新增"位置命令只走 WakeReceiver"）。这一版没有真机复测（广播命令通道、温度回退、历史页提示都需要设备），发布前请跑一遍 `tools/verify-device.ps1`。
 

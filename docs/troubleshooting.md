@@ -62,6 +62,19 @@ adb shell "am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true"
 
 1.4.2 起 `fpsd_guard.sh` 会自己发现（每 20 秒一次，且只在读数新鲜、游戏确实在前台时动手）。日志里先记 `浮层进程被冻结，先发唤醒广播`，2 秒后还冻着才会多一行 `广播没解开冻结，退回 am start`——两行都有说明这台 ROM 只能靠 `am start` 解冻，可以据此判断要不要升级 APK。老版本只能手动解冻，或者重跑 `start-mobile.cmd` 把 guard 刷新。
 
+## 发了位置命令但 `pos.txt` 没变（浮层没动）
+
+`am broadcast` 打印了 `Broadcast completed: result=0` 却什么都没发生，`logcat | grep FPSOverlay` 里也没有 `wake: broadcast received`——广播根本没送到接收器。targetSdk 34 起，投递给**后台（cached）进程**的广播会被延后；本机（PKG110 / ColorOS）实测更狠：App 没有可见窗口时单独发的那条广播直接丢弃。
+
+先唤醒、再发命令，两条一起：
+
+```powershell
+adb shell "am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true"
+adb shell "am broadcast -f 0x20 -n com.libai4hao.fpsoverlay/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos top_left"
+```
+
+1.7.11 起 `MainActivity` 不再接受 `--es pos`：`am start --es pos off` 只会在 logcat 里留一条"忽略 MainActivity 上的 pos 命令"，这本身是预期的（那是 1.7.10 及以前的老写法）。
+
 ## 浮层显示的读数不更新（停在上一秒的数字）
 
 App 只在读数 6 秒内更新过时才显示数字，所以"数字不动"多半是采集侧写不出去，不是 App 卡住。先看两处：

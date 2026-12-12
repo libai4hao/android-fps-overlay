@@ -118,7 +118,8 @@ function Wake-App {
 # 需要 Activity 到前台的那次豁免。命令本身仍然只走广播。
 function Invoke-OverlayCommand([string]$Pos) {
     $null = Wake-App
-    Start-Sleep -Milliseconds 400
+    # 600ms 是实测下限：Activity 刚起、窗口还没到前台时发的广播会被当成"投递给后台进程"延后/丢弃
+    Start-Sleep -Milliseconds 600
     $out = Invoke-Shell "am broadcast -f 0x20 -n $appPkg/.WakeReceiver -a $wakeAction --es pos $Pos"
     return $out
 }

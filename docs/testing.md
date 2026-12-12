@@ -157,6 +157,7 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 两条真机前提（脚本已按它们设计，别当成 App 的 bug）：
 
 - **命令不能发给 Service**：`OverlayService` 是 `exported=false`，adb shell 发 `am start-foreground-service` 会被拒（`Error: Requires permission not exported from uid 2000`）。命令改走 `am broadcast -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos <位置>`：接收方在 manifest 上挂 `android.permission.DUMP`（只有 shell/root 持有），普通应用发不进来。1.7.11 起 `MainActivity` 不再接受 `--es pos`——它是 exported 的 launcher 入口，兼作命令通道等于把"关浮层 / 改位置"开放给第三方。
+- **广播前必须先唤醒**：targetSdk 34 会延后投递给后台进程的广播，本机（PKG110 / ColorOS）实测 App 无可见窗口时单独发的广播**整条丢弃**（`am broadcast` 仍打印 `result=0`，接收器没有日志）。所以两条一起发——先 `am start --ez silent true`，再广播；`verify-device.ps1` 的 `Invoke-OverlayCommand` 与 `install-apk.ps1` 的恢复位置都按这个顺序。
 - **心跳不是连续在跳**：ColorOS / HyperOS 一类 ROM 会把后台的浮层进程按 pid 冻进 cgroup freezer（`cgroup.freeze=1`），冻结期间心跳停、`pos.txt` 没人读；`am start` 只解开约 6 秒。所以心跳类断言必须先唤醒再采样，写状态前也要先确认已经解冻（`apps/uid_<uid>/pid_<pid>` 与 `uid_<uid>/pid_<pid>` 两种布局都试）。
 
 ```powershell

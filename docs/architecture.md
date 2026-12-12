@@ -332,11 +332,14 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 
 常驻通知除了 `IMPORTANCE_MIN` 的标题与「正在显示」，还带一个「关闭浮层」按钮（点通知本体也是同一件事）。按钮不直接 `stopSelf()`：`pos.txt` 还停在旧位置时，`fpsd_guard.sh` 下一轮就会把浮层重新拉起来。它用 `PendingIntent.getForegroundService` 直接把 `pos=off` 送给服务，`onStartCommand` 先落盘 `pos.txt` 再 `shutdown()`，与用户在菜单里点「关闭浮层」完全同一条路径；不经过 Activity（1.7.11 起 `MainActivity` 不再接受外部 `pos`）。
 
-**命令通道只有一个：`WakeReceiver`。** `MainActivity` 是 `exported` 的 launcher 入口，任何应用都能显式启动它，所以它不能兼作命令通道——否则第三方应用传一个 `pos=off` 就能关掉浮层、改掉位置（1.7.10 复查发现，1.7.11 收口）。现在它只处理 `--ez silent`（看护脚本在"进程不存在"时必须靠 Activity 到前台拿一次后台启动豁免）与普通打开，带 `pos` 的调用只记一条日志、什么都不改。位置命令走：
+**命令通道只有一个：`WakeReceiver`。** `MainActivity` 是 `exported` 的 launcher 入口，任何应用都能显式启动它，所以它不能兼作命令通道——否则第三方应用传一个 `pos=off` 就能关掉浮层、改掉位置（1.7.10 复查发现，1.7.11 收口）。现在它只处理 `--ez silent`（看护脚本在"进程不存在"时必须靠 Activity 到前台拿一次后台启动豁免）与普通打开，带 `pos` 的调用只记一条日志、什么都不改。位置命令走接收器，**并且跟前一步唤醒**：
 
 ```
+adb shell am start -n <pkg>/.MainActivity --ez silent true
 adb shell am broadcast -f 0x20 -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos off
 ```
+
+为什么要两条：targetSdk 34 起，广播投递给**后台（cached）进程会被延后**，而且本机（PKG110 / ColorOS）实测，App 没有可见窗口、进程进了后台时单独发广播**整条不投递**（`am broadcast` 照样打印 `Broadcast completed: result=0`，接收器一行日志都没有）；先 `am start --ez silent` 把进程拉到前台，紧接着发的那条广播立刻就能收到。`tools/` 里两个脚本都是这个顺序，`fpsd_guard.sh` 的"先广播、2 秒没解开再 `am start`"正是同一条规律的另一面。
 
 通知里只有「关闭浮层」，没有「停止采集」：通知栏的按钮是给"对局中随手藏一下"用的，而彻底停采集是"这一段时间都不记录了"，放进设置页由用户明确点一次（1.7.9 起，见第 6 节的两个开关表）。
 

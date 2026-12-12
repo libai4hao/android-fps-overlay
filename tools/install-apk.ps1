@@ -243,21 +243,29 @@ if ($hasData) {
         # 命令只走 WakeReceiver 广播（manifest 上挂 android.permission.DUMP，只有 shell/root 发得进）。
         # 1.7.11 起 MainActivity 不再接受 pos：它是 exported 的 launcher 入口，任何应用都能显式
         # 启动，兼作命令通道等于把"关浮层 / 改位置"开放给第三方。
-        # 先 am start --ez silent 把进程拉起来（刚从备份装回来的包处于 stopped 状态，广播默认不投递），
-        # 再发 -f 0x20（FLAG_INCLUDE_STOPPED_PACKAGES）的命令：两条路都能让 App 自己写 pos.txt。
-        $null = Invoke-Adb @('shell', "am start -n $appPkg/.MainActivity --ez silent true")
-        $cmd = Invoke-Adb @('shell', "am broadcast -f 0x20 -n $appPkg/.WakeReceiver -a $wakeAction --es pos $posVal")
-        if ($cmd.Ok) {
+        # 顺序必须是"先唤醒、再广播"：targetSdk 34 会延后投递给后台进程的广播，本机
+        # （PKG110 / ColorOS）实测 App 没有可见窗口时单独发的广播整条丢弃（am broadcast 仍打印
+        # result=0，接收器一行日志都没有）；刚装完的包还在 stopped 状态，更需要先拉一次。
+        # 两条都带 -f 0x20（FLAG_INCLUDE_STOPPED_PACKAGES），stopped 状态的包也收得到。
+        $now = $null
+        for ($try = 1; $try -le 2 -and -not $restored; $try++) {
+            if ($try -gt 1) { Start-Sleep -Seconds 3 }
+            $null = Invoke-Adb @('shell', "am start -n $appPkg/.MainActivity --ez silent true")
+            Start-Sleep -Milliseconds 600
+            $cmd = Invoke-Adb @('shell', "am broadcast -f 0x20 -n $appPkg/.WakeReceiver -a $wakeAction --es pos $posVal")
+            if (-not $cmd.Ok) {
+                Write-Host "   位置恢复命令失败：$($cmd.Text)" -ForegroundColor Yellow
+                continue
+            }
             Start-Sleep -Seconds 2
             $now = Invoke-Adb @('shell', "cat $dataDir/pos.txt 2>/dev/null")
-            if ($now.Text.Trim() -eq $posVal) {
-                $restored = 1
-                Write-Step "已恢复浮层位置：$posVal"
-            } else {
-                Write-Host "   位置恢复没生效（当前读到 [$($now.Text.Trim())]），可手动再选一次" -ForegroundColor Yellow
-            }
+            if ($now.Text.Trim() -eq $posVal) { $restored = 1 }
+        }
+        if ($restored) {
+            Write-Step "已恢复浮层位置：$posVal"
         } else {
-            Write-Host "   位置恢复命令失败：$($cmd.Text)" -ForegroundColor Yellow
+            $nowText = if ($now) { $now.Text.Trim() } else { '读不到' }
+            Write-Host "   位置恢复没生效（当前读到 [$nowText]），可手动再选一次" -ForegroundColor Yellow
         }
     } elseif ($posVal) {
         Write-Host "   备份里的位置值不认识（[$posVal]），跳过恢复" -ForegroundColor Yellow
