@@ -607,6 +607,22 @@ sim_run tempsoconly - 99999999999999 1000.000 8
 got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
 eq '只有 socd 节点时标 SOC' '46 SOC' "$got"
 
+# 精确名会漏：PKG110 的 CPU 节点是 cpu-0-0-0 这种四段写法，厂商还会用 SoC_therm1 之类。
+# 精确名全不命中时按名字里带 soc / cpu 再兜一层，标签照旧。
+sim_setup tempcpu4
+rm -rf "$s/thermal"; mk_zone thermal_zone20 cpu-0-0-0 45000
+echo '-' > "$s/batt_temp"
+sim_run tempcpu4 - 99999999999999 1000.000 8
+got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
+eq '四段式 cpu-0-0-0 也能认，并标 CPU' '45 CPU' "$got"
+
+sim_setup tempsocfuzzy
+rm -rf "$s/thermal"; mk_zone thermal_zone60 SoC_therm1 47000
+echo '-' > "$s/batt_temp"
+sim_run tempsocfuzzy - 99999999999999 1000.000 8
+got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
+eq '名字里带 SoC 的节点也能认，并标 SOC' '47 SOC' "$got"
+
 # 电池节点与 SoC 节点同时在：电池优先，SoC 只在没有电池节点时才用
 sim_setup tempboth
 rm -rf "$s/thermal"; mk_zone thermal_zone80 battery 27900; mk_zone thermal_zone57 socd 46000

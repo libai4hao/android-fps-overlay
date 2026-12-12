@@ -259,9 +259,9 @@ read_temp() {
       # 只在白名单全空时才退到名字里带 batt 的第一个 zone，单位与范围仍走同一套过滤。
       for f in "$TEMP_ROOT"/thermal_zone*/type; do
         [ -r "$f" ] || continue
-        t=$(cat "$f" 2>/dev/null)
+        t=$(tr 'A-Z' 'a-z' < "$f" 2>/dev/null)
         case "$t" in
-          *batt*|*Batt*|*BATT*) TEMP_ZONE=${f%/type}; TEMP_KIND=BAT; break ;;
+          *batt*) TEMP_ZONE=${f%/type}; TEMP_KIND=BAT; break ;;
         esac
       done
     fi
@@ -272,6 +272,27 @@ read_temp() {
     fi
     if [ -z "$TEMP_ZONE" ] && [ -z "$TEMP_OTHER_ZONE" ] && match_zone CPU $TEMP_CPU_TYPES; then
       TEMP_OTHER_ZONE=$TEMP_ZONE; TEMP_OTHER_KIND=$TEMP_KIND; TEMP_ZONE=""; TEMP_KIND=""
+    fi
+    # 精确名还会漏：同一颗 SoC 在不同内核里叫 cpu-0-0-0 / cpu-1-2-2 / soc_max / SoC_therm1……
+    # （PKG110 的 CPU 节点就是 cpu-0-0-0 这种四段写法）。精确名一个都没命中时，按名字里
+    # 带 soc / cpu 再兜一层，仍然只认"电池全读不到"的情况，标签照旧 SOC / CPU。
+    if [ -z "$TEMP_ZONE" ] && [ -z "$TEMP_OTHER_ZONE" ]; then
+      for f in "$TEMP_ROOT"/thermal_zone*/type; do
+        [ -r "$f" ] || continue
+        t=$(tr 'A-Z' 'a-z' < "$f" 2>/dev/null)
+        case "$t" in
+          *soc*) TEMP_OTHER_ZONE=${f%/type}; TEMP_OTHER_KIND=SOC; break ;;
+        esac
+      done
+    fi
+    if [ -z "$TEMP_ZONE" ] && [ -z "$TEMP_OTHER_ZONE" ]; then
+      for f in "$TEMP_ROOT"/thermal_zone*/type; do
+        [ -r "$f" ] || continue
+        t=$(tr 'A-Z' 'a-z' < "$f" 2>/dev/null)
+        case "$t" in
+          *cpu*) TEMP_OTHER_ZONE=${f%/type}; TEMP_OTHER_KIND=CPU; break ;;
+        esac
+      done
     fi
   fi
   # 第一优先：电池 thermal 节点
