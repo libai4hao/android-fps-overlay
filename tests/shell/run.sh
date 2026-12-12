@@ -17,13 +17,22 @@ fpsawk="$root/scripts/fps_delta.awk"
 actawk="$root/scripts/top_activity.awk"
 pctawk="$root/scripts/frame_pct.awk"
 jankawk="$root/scripts/jank_delta.awk"
-fixtures="$root/tests/fixtures"
 
 pass=0
 fail=0
 
 tmp=$(mktemp -d)
 trap '[ -n "${KEEP:-}" ] || rm -rf "$tmp"' EXIT
+
+# 夹具的换行不是断言对象，测试统一从归一化副本读：Windows 检出（core.autocrlf=true）
+# 会把 fixture 变成 CRLF，而行尾多一个 \r 就让 `sed 's/^totalFrames = 180$/…/'` 这类
+# 锚点失效——图层切换那 5 条会假失败（1.7.10 复核实测：195 通过、5 失败）。
+# .gitattributes 已把 tests/fixtures 标成 -text，这里再兜一层，检出方式不再影响结果。
+fixtures="$tmp/fixtures"
+mkdir -p "$fixtures"
+for f in "$root"/tests/fixtures/*.txt; do
+    tr -d '\r' < "$f" > "$fixtures/$(basename "$f")"
+done
 
 eq() {
     name=$1
@@ -322,6 +331,10 @@ sim_setup() {
        "$root"/scripts/frame_pct.awk "$root"/scripts/jank_delta.awk "$s/dlt/"
     sed -e "s#/data/local/tmp#$s/dlt#g" -e "s#/sdcard#$s/sdcard#g" \
         -e "s#/proc/uptime#$s/clock_s#g" "$root/scripts/fpsd.sh" > "$s/fpsd.sh"
+    # 前台判断读 $PROC_ROOT/<pid>/oom_score_adj：默认那个 pid 读不到（回退 dumpsys 分支），
+    # 需要多 pid 的场景自己往 $s/proc 里造 pid 目录
+    mkdir -p "$s/proc"
+    sed -i "s|^PROC_ROOT=.*|PROC_ROOT=$s/proc|" "$s/fpsd.sh"
 
     cat > "$s/bin/timeout" <<'FAKE'
 #!/bin/sh
@@ -507,6 +520,37 @@ got=$(grep -c 'activity activities' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
 eq '游戏没起：不再 dump activity' '0' "$got"
 got=$(head -1 "$s/dlt/fps.txt")
 eq '游戏没起：浮层仍是 --（不是空白）' '-- 0' "$got"
+
+# pidof 一次给出多个 pid：只要有一个 oom_score_adj ≤ 0 就算这个包在前台。
+# 只读第一个时，副实例（双开 / :push）恰好排在前面就会把正在玩的游戏判成后台，
+# 那一整段不采样（1.7.10 复查修）。
+sim_setup multipid
+cat > "$s/bin/pidof" <<'FAKE'
+#!/bin/sh
+[ -n "$1" ] && echo "4101 4102"
+FAKE
+chmod +x "$s/bin/pidof"
+mkdir -p "$s/proc/4101" "$s/proc/4102"
+echo 455 > "$s/proc/4101/oom_score_adj"
+echo 0 > "$s/proc/4102/oom_score_adj"
+sim_run multipid - 99999999999999 1000.000 10
+got=$(grep -c 'activity activities' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '多 pid：第二个进程在前台时不再回退 dumpsys' '0' "$got"
+got=$(awk '{print $1}' "$s/dlt/fps.txt")
+case "$got" in ''|*[!0-9]*) got='非法' ;; *) [ "$got" -gt 0 ] && got='有读数' || got='零' ;; esac
+eq '多 pid：照常出读数' '有读数' "$got"
+
+# 全部 pid 都读不到 oom_score_adj（ROM 限制 /proc）：仍要回退 dumpsys，不能直接判后台
+sim_setup multipidopaque
+cat > "$s/bin/pidof" <<'FAKE'
+#!/bin/sh
+[ -n "$1" ] && echo "4201 4202"
+FAKE
+chmod +x "$s/bin/pidof"
+sim_run multipidopaque - 99999999999999 1000.000 10
+got=$(grep -c 'activity activities' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+[ "$got" -ge 1 ] && got='>=1'
+eq '多 pid 但都读不到 adj 时回退 dumpsys' '>=1' "$got"
 
 # 目录被系统清掉（换签名重装后 App 只重建 files/，history/ 没人建）时，
 # csv_ensure 必须自己把目录补出来，否则每拍都写不出 CSV、日志刷屏
@@ -703,6 +747,27 @@ sim_run tempboth - 99999999999999 1000.000 8
 got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
 eq '电池节点优先于 SoC 节点' '27 BAT' "$got"
 
+# 电池节点存在、但读数本身无效（-273000 传感器未接 / 0 / 空文件）：不能就此收摊。
+# 1.7.10 复查修：旧版只要找到节点就不再看 dumpsys battery 与 SoC，明明有可信读数却显示 "-"。
+sim_setup tempbadzone
+rm -rf "$s/thermal"; mk_zone thermal_zone0 battery -273000; echo 315 > "$s/batt_temp"
+sim_run tempbadzone - 99999999999999 1000.000 8
+got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
+eq '电池节点读数无效时继续回退 dumpsys battery' '31 BAT' "$got"
+
+sim_setup tempemptyzone
+rm -rf "$s/thermal"; mk_zone thermal_zone0 battery ''; echo 279 > "$s/batt_temp"
+sim_run tempemptyzone - 99999999999999 1000.000 8
+got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
+eq '电池节点读不到（空文件）时退 dumpsys battery' '27 BAT' "$got"
+
+sim_setup tempbadboth
+rm -rf "$s/thermal"; mk_zone thermal_zone0 battery 0; mk_zone thermal_zone12 cpuss-0 45000
+echo '-' > "$s/batt_temp"
+sim_run tempbadboth - 99999999999999 1000.000 8
+got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
+eq '电池节点与 dumpsys 都无效时退 CPU 并标来源' '45 CPU' "$got"
+
 # 皮肤温度不是 SoC / CPU，也不是电池：不认，宁缺毋滥（标错来源等于没说真话）
 sim_setup tempskin
 rm -rf "$s/thermal"; mk_zone thermal_zone13 skin-msm-therm 41000
@@ -711,15 +776,17 @@ sim_run tempskin - 99999999999999 1000.000 8
 got=$(awk '{print $5, $6}' "$s/dlt/fps.txt")
 eq '只有皮肤温度节点时写 -，不当成任何来源' '- -' "$got"
 
-# 传感器没接：0 与 -273000 都不能显示成 0℃ / -273℃（比不显示更误导）
+# 传感器没接：0 与 -273000 都不能显示成 0℃ / -273℃（比不显示更误导）。
+# 这里把 dumpsys battery 也设成读不到，隔离出"没有任何可用来源"这一条；
+# "电池节点无效但 dumpsys 有值"的情形由上面 tempbadzone 覆盖。
 sim_setup tempzero
-rm -rf "$s/thermal"; mk_zone thermal_zone0 battery 0
+rm -rf "$s/thermal"; mk_zone thermal_zone0 battery 0; echo '-' > "$s/batt_temp"
 sim_run tempzero - 99999999999999 1000.000 8
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
 eq '0℃ 当无效读数写 -' '-' "$got"
 
 sim_setup tempsentinel
-rm -rf "$s/thermal"; mk_zone thermal_zone0 battery -273000
+rm -rf "$s/thermal"; mk_zone thermal_zone0 battery -273000; echo '-' > "$s/batt_temp"
 sim_run tempsentinel - 99999999999999 1000.000 8
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
 eq '-273℃ 哨兵值写 -' '-' "$got"

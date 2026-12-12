@@ -11,7 +11,7 @@
     这个脚本把这条路径做成一步：
       1. adb install -r 直接成功 → 什么都不动，数据保留；
       2. 报签名不一致 → 备份 files/ 里的用户数据 → 卸载 → 安装 → 恢复：
-           pos.txt      用命令入口让 App 自己写回去（`am start --es pos <位置>`），
+           pos.txt      用命令入口让 App 自己写回去（`am broadcast -n <pkg>/.WakeReceiver --es pos <位置>`），
                         属主/权限由 App 给；adb push 会留下 shell 属主的文件
            history/     整个目录 push 回去（App 历史页只读这一份），权限补到 2775 / 664
            mode.txt     显示形态，只能 push（没有命令入口），App 下次保存时会覆盖
@@ -76,6 +76,8 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 $appPkg = 'com.libai4hao.fpsoverlay'
 $dataDir = "/sdcard/Android/data/$appPkg/files"
+# 与 WakeReceiver.ACTION_WAKE / scripts/fpsd_guard.sh 的 WAKE_ACTION 必须一致
+$wakeAction = 'com.libai4hao.fpsoverlay.WAKE'
 
 function Write-Step([string]$Msg) { Write-Host "[install] $Msg" -ForegroundColor Cyan }
 
@@ -238,7 +240,13 @@ if ($hasData) {
     if (Test-Path -LiteralPath $posFile) { $posVal = ((Get-Content -LiteralPath $posFile -TotalCount 1) + '').Trim() }
     $valid = @('top_left', 'top_right', 'bottom_left', 'bottom_right', 'top_center', 'mid_right', 'off')
     if ($posVal -and ($valid -contains $posVal)) {
-        $cmd = Invoke-Adb @('shell', "am start -n $appPkg/.MainActivity --es pos $posVal --ez silent true")
+        # 命令只走 WakeReceiver 广播（manifest 上挂 android.permission.DUMP，只有 shell/root 发得进）。
+        # 1.7.11 起 MainActivity 不再接受 pos：它是 exported 的 launcher 入口，任何应用都能显式
+        # 启动，兼作命令通道等于把"关浮层 / 改位置"开放给第三方。
+        # 先 am start --ez silent 把进程拉起来（刚从备份装回来的包处于 stopped 状态，广播默认不投递），
+        # 再发 -f 0x20（FLAG_INCLUDE_STOPPED_PACKAGES）的命令：两条路都能让 App 自己写 pos.txt。
+        $null = Invoke-Adb @('shell', "am start -n $appPkg/.MainActivity --ez silent true")
+        $cmd = Invoke-Adb @('shell', "am broadcast -f 0x20 -n $appPkg/.WakeReceiver -a $wakeAction --es pos $posVal")
         if ($cmd.Ok) {
             Start-Sleep -Seconds 2
             $now = Invoke-Adb @('shell', "cat $dataDir/pos.txt 2>/dev/null")

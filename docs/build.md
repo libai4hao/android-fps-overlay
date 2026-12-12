@@ -145,7 +145,7 @@ pwsh -File tools\install-apk.ps1 build\app.apk -UninstallLegacy  # 顺手卸掉�
 
 | 数据 | 处理 | 为什么 |
 | --- | --- | --- |
-| `pos.txt`（浮层位置） | 读出值 → `am start --es pos <位置>` 让 App 自己写回 | 位置必须由 App 写：`adb push` 过去的 `pos.txt` 属主是 shell、权限 666，App 之后改名覆盖会被 FUSE 的属主检查拦掉（真机实测能读不能改） |
+| `pos.txt`（浮层位置） | 读出值 → `am broadcast -n <pkg>/.WakeReceiver --es pos <位置>` 让 App 自己写回 | 位置必须由 App 写：`adb push` 过去的 `pos.txt` 属主是 shell、权限 666，App 之后改名覆盖会被 FUSE 的属主检查拦掉（真机实测能读不能改）。命令只走 `WakeReceiver`（挂 `android.permission.DUMP`，只有 shell/root 发得进）；1.7.11 起 `MainActivity` 不再接受 `--es pos` |
 | `files/history/`（历史 CSV） | 整个目录 `adb pull` 下来，装完 `adb push` 回去，权限补到 `2775` / `664` | App 历史页只读这一份；`Download/DFM-FPS/` 那份卸载不会删，但 App 不会从那边自愈，不备份就等于升一次丢一整个历史页 |
 | `mode.txt`（显示形态） | `adb push` 回去（没有命令入口，只能这样写） | 属主是 shell，但 App 下次保存走"临时文件 + 改名（失败再删了改名）"，只需要目录写权限，能覆盖 |
 | `overlay.state` / `fps.txt` | 只备份留档，**不恢复** | 过程文件，Service 和采集脚本起来就重写 |

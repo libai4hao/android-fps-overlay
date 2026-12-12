@@ -2,6 +2,28 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.7.11（2026-12-13）
+
+**针对性修复，不动架构。** 1.7.10 复查确认的问题逐个收口：温度回退不完整、前台只看第一个 pid、历史页异步加载会被旧结果覆盖、历史文件读失败被静默吞掉、导出失败会把暂存文件一起删掉、`MainActivity` 把位置命令开放给了任意应用。
+
+**修复**
+
+- **温度的三路回退真的能回退。** 以前"找到电池 thermal 节点"就直接读，读到 `0` / `-273000`（传感器未接）/ 空文件就写 `-` 收摊，明明 `dumpsys battery` 或 SoC 节点还有可信读数。现在"节点存在"和"读数有效"分开判：电池节点无效就继续试 `dumpsys battery`，再不行退 SoC / CPU 并如实标来源。代价只有电池节点本身读不出值的 ROM：每 5 拍（约 10 秒）多一次 `dumpsys battery`。
+- **前台判断看全部 pid。** `pidof` 一次给出多个 pid 时以前只读第一个，副实例（双开 / `:push`）排在前面就会把正在玩的游戏判成后台，那一整段不采样。现在逐个检查，任一进程的 `oom_score_adj ≤ 0` 就算在前台；全部读不到才回退 `dumpsys activity`。
+- **导出失败不再删内容。** `copy()` 的 `finally` 以前无条件删 `export.pending.csv`，写目标文件失败（存储满、Uri 失效、目标没权限）时刚整理好的导出内容一起没了，界面还只说"取消导出"。现在结果分成功 / 用户取消 / 失败三态：只有成功与用户主动取消才清暂存，失败时保留文件并在提示里给出路径。
+- **历史页异步加载加了请求序号。** 快速连点日期时，先发的请求可能后回来，把新区间的结果覆盖成旧区间的。现在每次加载带自增序号 + 区间校验 + Activity 生命周期校验，过期结果直接丢弃。
+- **历史文件读失败不再静默。** 单个 CSV 读不出来以前只写日志，界面照常显示"这一天就这几局"。现在区分完整 / 部分 / 完全失败：部分失败时弹提示说明哪些文件没读出来，状态条常驻"· 有文件读取失败"。
+- **位置命令收口到 `WakeReceiver`。** `MainActivity` 是 `exported` 的 launcher 入口，任何应用都能显式启动它；它以前又接受 `--es pos`，于是第三方应用传一个 `pos=off` 就能关掉浮层、改掉位置。现在命令只走 `WakeReceiver`（manifest 上挂 `android.permission.DUMP`，只有 shell/root 发得进），`pos.txt` 的落盘也挪到了接收器与服务里；通知栏「关闭浮层」改用 `PendingIntent.getForegroundService`，不再绕 Activity。
+- **Shell 测试在 Windows 检出下不再假失败。** 夹具被 `core.autocrlf` 转成 CRLF 后，`sed 's/^totalFrames = 180$/…/'` 这类锚点失效，图层切换 5 条用例假失败（1.7.10 复核实测：195 通过、5 失败）。现在 `.gitattributes` 把 `tests/fixtures/**` 标成 `-text`，测试也先归一化复制到临时目录再读。
+
+**升级说明**：位置/关闭命令的通道变了，APK 与 `tools/` 脚本要一起更新。旧脚本继续 `am start --es pos` 不会改坏任何东西，但也**不会生效**（App 只记一条日志）；要手动发命令用：
+
+```
+adb shell am broadcast -f 0x20 -n com.libai4hao.fpsoverlay/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos off
+```
+
+**测试**：shell 200 → 206（新增"电池节点无效继续回退"三条、"多 pid 前台"三条，另两条旧用例改成"没有其他来源"的前提）。Java 162 / Pester 86 / docs 17 → 18（新增"位置命令只走 WakeReceiver"）。这一版没有真机复测（广播命令通道、温度回退、历史页提示都需要设备），发布前请跑一遍 `tools/verify-device.ps1`。
+
 ## 1.7.10（2026-12-12）
 
 **低帧口径按"对局段"重算：大厅和结算不再被当成低帧，对局里掉一半也终于标得出来。**

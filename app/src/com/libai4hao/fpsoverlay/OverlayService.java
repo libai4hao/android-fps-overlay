@@ -226,7 +226,12 @@ public class OverlayService extends Service {
         String pos = intent == null ? null : intent.getStringExtra("pos");
         if (pos != null) {
             Log.i(TAG, "收到位置命令 " + pos);
-            // 先打时间戳：这之后读线程读到的 pos.txt 一定是新值（MainActivity 先写文件后发命令）
+            // 每一路命令都先把位置落盘：通知栏关浮层、广播命令、设置页都汇到这里。
+            // pos.txt 写对了，服务被系统杀掉重拉时才不会把浮层又摆回原位。
+            // （1.7.11 起 MainActivity 不再接受 pos，落盘从入口挪到了这里与 WakeReceiver）
+            PosFile.Result r = PosFile.save(dataDir(this), pos);
+            if (r != PosFile.Result.OK) Log.w(TAG, "pos.txt 没写成功：" + pos + "（" + r + "）");
+            // 先打时间戳：这之后读线程读到的 pos.txt 一定是新值
             cmdAt = SystemClock.elapsedRealtime();
             if ("off".equals(pos)) { shutdown(); return START_NOT_STICKY; }
             curPos = pos;
@@ -314,9 +319,9 @@ public class OverlayService extends Service {
      * 常驻通知：一条"这东西在跑"的线索，外加一个「关闭浮层」按钮。
      *
      * 按钮不直接 stopSelf：那样 pos.txt 还停在旧位置，看护脚本下一轮（20 秒内）就把浮层
-     * 又拉起来了。这里走 {@link MainActivity} 的 `--es pos off` 命令入口——先写 pos.txt
-     * 再送给服务，与用户点菜单里那个「关闭浮层」完全同一条路径。命令模式下 Activity 不建
-     * 界面，点完立刻结束，不会盖住游戏。
+     * 又拉起来了。这里直接把 pos=off 送给服务（PendingIntent.getForegroundService），
+     * 由 onStartCommand 先落盘 pos.txt 再 shutdown——与用户点菜单里那个「关闭浮层」
+     * 同一条路径，但不经过 Activity：1.7.11 起 MainActivity 不再接受外部 pos 命令。
      */
     private Notification buildNotification() {
         String ch = "fps";
@@ -327,10 +332,8 @@ public class OverlayService extends Service {
         Notification.Builder b = new Notification.Builder(this, ch);
         b.setContentTitle("帧率浮层").setContentText("正在显示").setSmallIcon(android.R.drawable.ic_menu_info_details);
         // 点通知本体与点按钮都走同一个 PendingIntent：都是"关掉浮层"，不需要第二个入口
-        Intent off = new Intent(this, MainActivity.class)
-                .putExtra("pos", "off")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent pi = PendingIntent.getActivity(this, 0, off,
+        Intent off = new Intent(this, OverlayService.class).putExtra("pos", "off");
+        PendingIntent pi = PendingIntent.getForegroundService(this, 0, off,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         b.setContentIntent(pi);
         b.addAction(new Notification.Action.Builder(

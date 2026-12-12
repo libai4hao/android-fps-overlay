@@ -64,6 +64,8 @@ TEMP_SOC_TYPES="socd soc_therm soc-thermal soc_max"
 TEMP_CPU_TYPES="cpuss-0 cpuss-1 cpuss-2 cpu-0-0 cpu-therm cpu-therm-0"
 # thermal 根目录：真机是 /sys/class/thermal，单测用假目录注入（导出即可覆盖）
 TEMP_ROOT=${TEMP_ROOT:-/sys/class/thermal}
+# /proc 根：真机是 /proc，单测用假目录注入（导出即可覆盖），否则前台判断没法造多 pid 场景
+PROC_ROOT=${PROC_ROOT:-/proc}
 # 每 5 拍读一次：温度是慢变量，1 秒一次只是白开 5 倍的 cat
 TEMP_EVERY=5
 # =====================
@@ -267,6 +269,25 @@ match_zone() {
   return 1
 }
 
+# 读一个 zone 的 temp，换算成 1–120℃ 的整数写进 TEMP_VAL。有效返回 0，无效返回 1。
+# 内核 thermal 的 temp 就是 milli-degree：27900 → 27、8500 → 8、33500 → 33。
+# 不按量级猜单位（旧版把 8.5℃ 猜成 85℃，比不显示更有害）；0 与 -273000（传感器未接）
+# 越界后一律判"这个来源读不出"，把"节点存在"和"读数有效"分开。
+zone_temp() {
+  _raw=$(cat "$1/temp" 2>/dev/null)
+  case "$_raw" in
+    ''|*[!0-9-]*) return 1 ;;
+  esac
+  _c=$(awk -v v="$_raw" 'BEGIN {
+    if (v < 0) v = -v
+    x = v / 1000
+    if (x >= 1 && x <= 120) printf "%d", x
+  }')
+  [ -n "$_c" ] || return 1
+  TEMP_VAL=$_c
+  return 0
+}
+
 read_temp() {
   # 只在第一次扫一遍目录（100+ 个 zone × cat 一次就够）：白名单一个都没命中的 ROM
   # 不该每 5 拍再扫一遍，那是每秒 20 个 fork 白烧。
@@ -285,18 +306,21 @@ read_temp() {
         esac
       done
     fi
-    # SoC / CPU 单独存一份，只有电池那几层全读不到时才用（见下面的 read_temp）：
+    # SoC / CPU 单独存一份，只在电池那几路都读不出值时才用（见下面的取值顺序）：
     # 直接占 TEMP_ZONE 会让 dumpsys battery 的真电池温度被 SoC 抢先。
-    if [ -z "$TEMP_ZONE" ] && match_zone SOC $TEMP_SOC_TYPES; then
-      TEMP_OTHER_ZONE=$TEMP_ZONE; TEMP_OTHER_KIND=$TEMP_KIND; TEMP_ZONE=""; TEMP_KIND=""
-    fi
-    if [ -z "$TEMP_ZONE" ] && [ -z "$TEMP_OTHER_ZONE" ] && match_zone CPU $TEMP_CPU_TYPES; then
-      TEMP_OTHER_ZONE=$TEMP_ZONE; TEMP_OTHER_KIND=$TEMP_KIND; TEMP_ZONE=""; TEMP_KIND=""
+    # 电池节点命中时也要找：节点可能在、读数却是 -273000（传感器未接），那时还得退到这里。
+    # 先把命中的电池节点挪开，match_zone 才能借用 TEMP_ZONE 做临时变量。
+    if [ -z "$TEMP_OTHER_ZONE" ]; then
+      bat_zone=$TEMP_ZONE; bat_kind=$TEMP_KIND; TEMP_ZONE=""; TEMP_KIND=""
+      if match_zone SOC $TEMP_SOC_TYPES || match_zone CPU $TEMP_CPU_TYPES; then
+        TEMP_OTHER_ZONE=$TEMP_ZONE; TEMP_OTHER_KIND=$TEMP_KIND
+      fi
+      TEMP_ZONE=$bat_zone; TEMP_KIND=$bat_kind
     fi
     # 精确名还会漏：同一颗 SoC 在不同内核里叫 cpu-0-0-0 / cpu-1-2-2 / soc_max / SoC_therm1……
     # （PKG110 的 CPU 节点就是 cpu-0-0-0 这种四段写法）。精确名一个都没命中时，按名字里
-    # 带 soc / cpu 再兜一层，仍然只认"电池全读不到"的情况，标签照旧 SOC / CPU。
-    if [ -z "$TEMP_ZONE" ] && [ -z "$TEMP_OTHER_ZONE" ]; then
+    # 带 soc / cpu 再兜一层，标签照旧 SOC / CPU。
+    if [ -z "$TEMP_OTHER_ZONE" ]; then
       for f in "$TEMP_ROOT"/thermal_zone*/type; do
         [ -r "$f" ] || continue
         t=$(tr 'A-Z' 'a-z' < "$f" 2>/dev/null)
@@ -305,7 +329,7 @@ read_temp() {
         esac
       done
     fi
-    if [ -z "$TEMP_ZONE" ] && [ -z "$TEMP_OTHER_ZONE" ]; then
+    if [ -z "$TEMP_OTHER_ZONE" ]; then
       for f in "$TEMP_ROOT"/thermal_zone*/type; do
         [ -r "$f" ] || continue
         t=$(tr 'A-Z' 'a-z' < "$f" 2>/dev/null)
@@ -315,33 +339,23 @@ read_temp() {
       done
     fi
   fi
-  # 第一优先：电池 thermal 节点
-  if [ -z "$TEMP_ZONE" ]; then
-    # 第二优先：dumpsys battery —— 它给的是真电池温度，比 SoC 温度更贴这一栏的本意
-    if read_temp_dumpsys; then return 0; fi
-    # 第三优先：SoC / CPU 节点（带来源标签）
-    if [ -n "$TEMP_OTHER_ZONE" ]; then
-      TEMP_ZONE=$TEMP_OTHER_ZONE
-      TEMP_KIND=$TEMP_OTHER_KIND
-    else
-      TEMP_VAL="-"; TEMP_SRC="-"
-      return 0
-    fi
+  # 取值顺序：电池 thermal → dumpsys battery → SoC / CPU → "-"。
+  # "节点存在"和"读数有效"必须分开判：电池节点在、但读到空 / 0 / -273000（传感器未接）时
+  # 还要继续往下试，否则 dumpsys battery 与 SoC 明明有可信读数，浮层却只显示 "-"
+  # （1.7.10 复查修）。代价只有电池节点本身读不出值的 ROM：每 TEMP_EVERY 拍多一次
+  # dumpsys battery；正常机型仍然只读一个文件。
+  if [ -n "$TEMP_ZONE" ] && zone_temp "$TEMP_ZONE"; then
+    TEMP_SRC=$TEMP_KIND
+    return 0
   fi
-  raw=$(cat "$TEMP_ZONE/temp" 2>/dev/null)
-  case "$raw" in
-    ''|*[!0-9-]*) TEMP_VAL="-"; TEMP_SRC="-"; return 0 ;;
-  esac
-  # 内核 thermal 的 temp 就是 milli-degree，÷1000 后只认 1–120℃：
-  #   27900 → 27   8500 → 8   33500 → 33   279 → 0（越界，写 "-"）
-  # 不再按量级猜单位——旧版把 8.5℃ 猜成 85℃，比不显示更有害。
-  # -273000（传感器未接）÷1000 后越界，自然落到 "-"。
-  c=$(awk -v v="$raw" 'BEGIN {
-    if (v < 0) v = -v
-    x = v / 1000
-    if (x >= 1 && x <= 120) printf "%d", x
-  }')
-  if [ -n "$c" ]; then TEMP_VAL=$c; TEMP_SRC=$TEMP_KIND; else TEMP_VAL="-"; TEMP_SRC="-"; fi
+  # 第二优先：dumpsys battery —— 它给的是真电池温度，比 SoC 温度更贴这一栏的本意
+  if read_temp_dumpsys; then return 0; fi
+  # 第三优先：SoC / CPU 节点（带来源标签）
+  if [ -n "$TEMP_OTHER_ZONE" ] && zone_temp "$TEMP_OTHER_ZONE"; then
+    TEMP_SRC=$TEMP_OTHER_KIND
+    return 0
+  fi
+  TEMP_VAL="-"; TEMP_SRC="-"
 }
 
 # 行首时间戳：节拍锚在 uptime 上，标签却取自 wall clock。系统校时把时钟往回拨一下，
@@ -515,15 +529,19 @@ probe_fg() {
     pids=$(pidof "$p" 2>/dev/null)
     [ -n "$pids" ] || continue
     found=1
-    # shellcheck disable=SC2086  # pidof 可能给出多个 pid，只要第一个
-    set -- $pids
-    adj=$(tr -d ' \r\n' < "/proc/$1/oom_score_adj" 2>/dev/null)
-    case "$adj" in
-      ''|*[!0-9-]*) continue ;;
-    esac
-    any=1
-    # 0 = 前台 TOP。负值是系统进程/持久化白名单，同样算在前台
-    if [ "$adj" -le 0 ]; then top=$p; break; fi
+    # pidof 可能一次给出多个 pid（多进程 / 双开 / 厂商壳进程）：逐个看，只要有一个在前台
+    # 就判定这个包在前台。只读第一个时，恰好第一个是后台进程（:push、副实例）就会把正在
+    # 玩的游戏判成"不在前台"，那一整段不采样（1.7.10 复查修）。
+    for pid in $pids; do
+      adj=$(tr -d ' \r\n' < "$PROC_ROOT/$pid/oom_score_adj" 2>/dev/null)
+      case "$adj" in
+        ''|*[!0-9-]*) continue ;;
+      esac
+      any=1
+      # 0 = 前台 TOP。负值是系统进程/持久化白名单，同样算在前台
+      if [ "$adj" -le 0 ]; then top=$p; break; fi
+    done
+    [ -n "$top" ] && break
   done
   if [ -z "$any" ] && [ -z "$found" ] && [ "$PIDOF_OK" = "1" ]; then
     [ -n "$fg_pkg" ] && last_pkg=$fg_pkg; fg=0; fg_pkg=""

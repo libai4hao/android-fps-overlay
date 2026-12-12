@@ -28,6 +28,11 @@ final class CsvExport {
     static final int REQ = 1001;
     private static final String PENDING = "export.pending.csv";
 
+    /** 导出结果。取消与写入失败必须分开：前者没有内容可救，后者要把暂存文件留下。 */
+    static final int OK = 0;
+    static final int CANCELLED = 1;
+    static final int FAILED = 2;
+
     private CsvExport() { }
 
     static File pending(Context c) {
@@ -80,14 +85,19 @@ final class CsvExport {
         }
     }
 
-    /** onActivityResult 里调用；返回是否写成功 */
-    static boolean finish(Activity a, int req, int result, Intent data) {
-        if (req != REQ) return false;
+    /**
+     * onActivityResult 里调用；返回 {@link #OK} / {@link #CANCELLED} / {@link #FAILED}。
+     *
+     * 用户取消才删暂存文件：写目标文件失败时文件要留着，调用方提示"内容还在哪个路径"，
+     * 否则一次写失败（目标位置没权限、存储满、Uri 失效）就把刚整理好的导出内容丢了。
+     */
+    static int finish(Activity a, int req, int result, Intent data) {
+        if (req != REQ) return CANCELLED;
         if (result != Activity.RESULT_OK || data == null || data.getData() == null) {
             pending(a).delete();
-            return false;
+            return CANCELLED;
         }
-        return copy(a, data.getData());
+        return copy(a, data.getData()) ? OK : FAILED;
     }
 
     private static boolean copy(Context c, Uri uri) {
@@ -95,6 +105,7 @@ final class CsvExport {
         if (!f.isFile()) return false;
         FileInputStream in = null;
         OutputStream out = null;
+        boolean ok = false;
         try {
             in = new FileInputStream(f);
             out = c.getContentResolver().openOutputStream(uri);
@@ -103,6 +114,7 @@ final class CsvExport {
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
             out.flush();
+            ok = true;
             return true;
         } catch (Throwable t) {
             return false;
@@ -113,7 +125,7 @@ final class CsvExport {
             if (out != null) {
                 try { out.close(); } catch (Throwable ignored) { }
             }
-            f.delete();
+            if (ok) f.delete();
         }
     }
 }

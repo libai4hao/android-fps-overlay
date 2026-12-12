@@ -330,7 +330,13 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 
 `BootReceiver` 保持 `exported="true"`（部分 ROM 的开机广播只投递给导出组件），靠 Action 白名单收口，异常也会写 logcat（`FpsOverlay`）。如果目标 ROM 能把 `BOOT_COMPLETED` 投给非导出 Receiver，可以改成 `false` 进一步收窄。
 
-常驻通知除了 `IMPORTANCE_MIN` 的标题与「正在显示」，还带一个「关闭浮层」按钮（点通知本体也是同一件事）。按钮不直接 `stopSelf()`：`pos.txt` 还停在旧位置时，`fpsd_guard.sh` 下一轮就会把浮层重新拉起来。它走的是 `MainActivity` 的 `--es pos off` 命令入口——先写 `pos.txt` 再送给服务，与用户在菜单里点「关闭浮层」完全同一条路径；命令模式下 `MainActivity` 不建界面，点完立刻结束。
+常驻通知除了 `IMPORTANCE_MIN` 的标题与「正在显示」，还带一个「关闭浮层」按钮（点通知本体也是同一件事）。按钮不直接 `stopSelf()`：`pos.txt` 还停在旧位置时，`fpsd_guard.sh` 下一轮就会把浮层重新拉起来。它用 `PendingIntent.getForegroundService` 直接把 `pos=off` 送给服务，`onStartCommand` 先落盘 `pos.txt` 再 `shutdown()`，与用户在菜单里点「关闭浮层」完全同一条路径；不经过 Activity（1.7.11 起 `MainActivity` 不再接受外部 `pos`）。
+
+**命令通道只有一个：`WakeReceiver`。** `MainActivity` 是 `exported` 的 launcher 入口，任何应用都能显式启动它，所以它不能兼作命令通道——否则第三方应用传一个 `pos=off` 就能关掉浮层、改掉位置（1.7.10 复查发现，1.7.11 收口）。现在它只处理 `--ez silent`（看护脚本在"进程不存在"时必须靠 Activity 到前台拿一次后台启动豁免）与普通打开，带 `pos` 的调用只记一条日志、什么都不改。位置命令走：
+
+```
+adb shell am broadcast -f 0x20 -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos off
+```
 
 通知里只有「关闭浮层」，没有「停止采集」：通知栏的按钮是给"对局中随手藏一下"用的，而彻底停采集是"这一段时间都不记录了"，放进设置页由用户明确点一次（1.7.9 起，见第 6 节的两个开关表）。
 
@@ -365,7 +371,7 @@ app/res/values/colors.xml       ic_launcher_background = #10151B
 三个页面加一个透明入口，都不申请额外权限：
 
 ```
-MainActivity      透明入口，只做分发：--es pos / --ez silent 处理完立刻 finish，
+MainActivity      透明入口，只做分发：--ez silent 处理完立刻 finish（pos 命令已收口到 WakeReceiver），
                   普通打开转 HistoryActivity（历史页是主界面）
 HistoryActivity   历史列表：时间（今天 / 昨天 / 近 7 天 / 选日期…）、游戏（≥2 个包名才出现）、
                   只看低帧开关；底部两个导出按钮（明细 / 汇总）

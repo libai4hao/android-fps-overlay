@@ -60,8 +60,15 @@ public class SessionActivity extends Activity {
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req == CsvExport.REQ) {
-            boolean ok = CsvExport.finish(this, req, result, data);
-            Toast.makeText(this, ok ? "已导出" : "取消导出", Toast.LENGTH_SHORT).show();
+            int st = CsvExport.finish(this, req, result, data);
+            if (st == CsvExport.OK) {
+                Toast.makeText(this, "已导出", Toast.LENGTH_SHORT).show();
+            } else if (st == CsvExport.CANCELLED) {
+                Toast.makeText(this, "取消导出", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "导出失败，内容还在：\n"
+                        + CsvExport.pending(this).getAbsolutePath(), Toast.LENGTH_LONG).show();
+            }
         }
     }
 

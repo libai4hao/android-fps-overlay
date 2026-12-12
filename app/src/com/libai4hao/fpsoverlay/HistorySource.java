@@ -42,15 +42,22 @@ final class HistorySource {
         final String to;
         final List<HistoryStore.Session> sessions;
         final boolean collecting;
-        final String error;      // null = 正常；有值表示读的时候出了异常
+        final String error;      // null = 正常；有值表示整体失败（一个文件都没读出来）
+        final String partial;    // null = 全部读到；有值 = 这些文件没读出来（列表不完整）
 
         Result(String from, String to, List<HistoryStore.Session> sessions,
-               boolean collecting, String error) {
+               boolean collecting, String error, String partial) {
             this.from = from;
             this.to = to;
             this.sessions = sessions;
             this.collecting = collecting;
             this.error = error;
+            this.partial = partial;
+        }
+
+        /** 有文件没读出来（但整体没失败）时为真 */
+        boolean isPartial() {
+            return error == null && partial != null && partial.length() > 0;
         }
 
         List<String> pkgs() {
@@ -162,7 +169,7 @@ final class HistorySource {
                     r = loadSync(app, from, to);
                 } catch (Throwable e) {
                     r = new Result(from, to, new ArrayList<HistoryStore.Session>(),
-                            collecting(app), String.valueOf(e));
+                            collecting(app), String.valueOf(e), null);
                 }
                 final Result fr = r;
                 ui.post(new Runnable() {
@@ -176,6 +183,7 @@ final class HistorySource {
 
     private static Result loadSync(Context ctx, String from, String to) throws Exception {
         List<HistoryStore.Session> out = new ArrayList<HistoryStore.Session>();
+        List<String> failed = new ArrayList<String>();
         File dir = dir(ctx);
         File[] files = dir.isDirectory() ? dir.listFiles() : null;
         if (files != null) {
@@ -196,7 +204,7 @@ final class HistorySource {
                     lines = new ArrayList<String>();
                 }
                 curDate = date;
-                read(f, lines);
+                read(f, lines, failed);
             }
             if (curDate != null) {
                 out.addAll(HistoryStore.sessions(curDate, HistoryStore.parse(lines)));
@@ -210,7 +218,23 @@ final class HistorySource {
                 return b.startSec - a.startSec;
             }
         });
-        return new Result(from, to, out, collecting(ctx), null);
+        return new Result(from, to, out, collecting(ctx), null, failedText(failed));
+    }
+
+    /**
+     * 读失败的文件名拼成一句给人看的话，最多列三个：读不到一个文件时列表只是不完整，
+     * 界面上必须说清楚，不能当作"这段区间只有这些对局"（1.7.10 复查修）。
+     */
+    private static String failedText(List<String> failed) {
+        if (failed.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        int n = Math.min(3, failed.size());
+        for (int i = 0; i < n; i++) {
+            if (i > 0) sb.append('、');
+            sb.append(failed.get(i));
+        }
+        if (failed.size() > n) sb.append(" 等 ").append(failed.size()).append(" 个");
+        return sb.toString();
     }
 
     /** fps-YYYYMMDD.csv / fps-YYYYMMDD-2.csv / fps-YYYYMMDD-v1.csv → YYYYMMDD */
@@ -224,7 +248,7 @@ final class HistorySource {
         return d;
     }
 
-    private static void read(File f, List<String> out) {
+    private static void read(File f, List<String> out, List<String> failed) {
         BufferedReader r = null;
         try {
             r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
@@ -234,7 +258,10 @@ final class HistorySource {
                 out.add(line);
             }
         } catch (Throwable t) {
+            // 记进 failed，由调用方汇总成"部分读取"提示：只写日志的话，界面会把
+            // "读失败"显示成"这一天只有这些对局"。
             android.util.Log.w(TAG, "读历史文件失败：" + f.getName(), t);
+            failed.add(f.getName());
         } finally {
             if (r != null) {
                 try { r.close(); } catch (Throwable ignored) { }

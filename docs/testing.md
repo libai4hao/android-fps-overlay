@@ -51,10 +51,10 @@ Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、�
 
 ## 覆盖的用例
 
-shell 侧（200 条，全部不需要网络）：
+shell 侧（206 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
-- fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）
+- fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
 - 直方图：`present2present` / `desired2present` 压成只含非零桶的稀疏串，**原样透传**（卡顿帧不在解析器里算，1.7.9 起）；图层没有直方图时两列为 `-`
 - 同一刷新率因 `renderRate` 不同拆成多块（`120/1588 + 60/108 + 120/30`）时按刷新率合并成 `120:1618,60:108`，只有 60Hz 块在涨时 `fps_delta.awk` 必须判成 60；老 ROM 缺 `displayRefreshRate` 时刷新率记 0，列数不能少
 - 双图层：旧实例累计 50000、已停止出帧，当前实例累计 180 → 选当前实例；窗口层（不带 SurfaceView）不进候选
@@ -80,10 +80,11 @@ shell 侧（200 条，全部不需要网络）：
 - 换游戏：部署时把 `TARGET_PKG=` 换成 `com.example.other`（`start-mobile.ps1 -Package` 做的就是这一行替换），采集照常出读数、CSV 第十列跟着换；换图层时前台探针会被提前到下一拍（`fg_checked_at=0`），不用等 10 秒的周期
 - 多包名（1.6.2）：`TARGET_PKG` 写成两个包时，第二个包名在解析层也能命中、相似包名（`...dfm.beta`）仍不算；前台是列表里的第二个包时照常出读数且 CSV 的 `pkg` 列写它；前台换成列表外的应用（桌面）时不采样
 - 换游戏的第二种形态（1.7.7）：A 玩着直接切到 B（假 `dumpsys` 在 `SWITCH_PKG_AT` 之后改报第二个包、图层 id 也换）——`switch` 标记恰好一条、标记里的 `pkg` 是离开的那个包、标记之前的 `ok` 行标旧包而之后标新包、切换时 `-clear` 一次（加上进入那一次共 2 次）、切换后基线重建并照常出数、日志里有"切换目标"一行
-- 温度列（第 5 列）与来源（第 6 列）：白名单命中 `battery`（27900 → 27，来源 `BAT`）、低温不放大（8500 → 8，旧版会算成 85）、白名单全没命中时退到 `batt_therm`（31500 → 31，仍是 `BAT`）、**有电池节点时 `socd` 不抢**（同机有 `battery` 与 `socd` 时取电池的 27）、**电池节点缺席但 `dumpsys battery` 读得到时用电池温度而不是 CPU 节点**（`31 BAT`）、电池什么都读不到才退 SoC / CPU 并如实标来源（`socd` → `46 SOC`、`cpuss-0` → `45 CPU`）、只有皮肤温度 `skin-msm-therm` 时写 `- -`（不当成任何来源）、精确名没命中时按名字兜底（`cpu-0-0-0` → `45 CPU`、`SoC_therm1` → `47 SOC`）、`0` 与 `-273000` 写 `-`；一个 thermal 节点都没有时退 `dumpsys battery`（279 → 27）、它给 0 时写 `-` 且读数仍是六列。假 sysfs 通过 `TEMP_ROOT` 注入，假 `dumpsys battery` 通过 `batt_temp` 文件设值，都不依赖跑测试那台机器
+- 温度列（第 5 列）与来源（第 6 列）：白名单命中 `battery`（27900 → 27，来源 `BAT`）、低温不放大（8500 → 8，旧版会算成 85）、白名单全没命中时退到 `batt_therm`（31500 → 31，仍是 `BAT`）、**有电池节点时 `socd` 不抢**（同机有 `battery` 与 `socd` 时取电池的 27）、**电池节点缺席但 `dumpsys battery` 读得到时用电池温度而不是 CPU 节点**（`31 BAT`）、**电池节点在但读数无效（`-273000` / `0` / 空文件）时继续回退**——`dumpsys battery` 有值就用它（`31 BAT`），它也没有才退 SoC / CPU（`45 CPU`；1.7.11 修）、电池什么都读不到才退 SoC / CPU 并如实标来源（`socd` → `46 SOC`、`cpuss-0` → `45 CPU`）、只有皮肤温度 `skin-msm-therm` 时写 `- -`（不当成任何来源）、精确名没命中时按名字兜底（`cpu-0-0-0` → `45 CPU`、`SoC_therm1` → `47 SOC`）、`0` 与 `-273000` 且没有其他来源时写 `-`；一个 thermal 节点都没有时退 `dumpsys battery`（279 → 27）、它给 0 时写 `-` 且读数仍是六列。假 sysfs 通过 `TEMP_ROOT` 注入，假 `dumpsys battery` 通过 `batt_temp` 文件设值，假 `/proc` 通过 `PROC_ROOT` 注入，都不依赖跑测试那台机器
 - TimeStats 清理时机：假 `dumpsys` 记录每次调用，离开游戏的一次运行里 `-clear` 恰好两次（进入一次、退出一次）；全程停在游戏前台的运行里只有一次（开头那次），对局中途为 0
 - 停止采集（1.7.9）：`collect.txt` 写 `off` 后，采集侧第一拍就把 `fps.txt` 清成 `-- 0`、`SurfaceFlinger --timestats -disable` 恰好一次、一拍 `-dump` 都没有、日志留一条 `collect=off`，并且**首拍就退出**（不是跑满 30 拍）；文件不存在或写成别的值时照常采集
 - 游戏没起不再空转（1.7.9）：`pidof` 能用但一个 pid 都不给时，全程不出现 `dumpsys activity activities`，浮层仍是 `--`（以前每 10 秒 dump 一次）；`pidof` 查到进程但读不到 `oom_score_adj` 时照旧回退 dumpsys（模拟里走的就是这条）
+- 多 pid 前台（1.7.11）：`pidof` 给两个 pid、第一个 `oom_score_adj=455`、第二个 `0` 时必须判在前台（不出 dumpsys activity、照常出读数）；两个 pid 都读不到 `oom_score_adj` 时仍回退 dumpsys
 - 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志
 - 跨午夜（假 `date` 按模拟时钟出日期）：00:00 之后新建的 CSV 第一行必须是表头
 - 守护脚本（假 `pgrep` / `pidof` / `sleep`，`pgrep` 按真实存活情况输出）：心跳新鲜、两份输出都旧 → 不重启；心跳超过 120 秒 → 重启；被 `SIGSTOP` 挂住的重复进程要先 `CONT` 才能杀掉；忽略 `TERM` 的旧进程必须被回读发现、记 `TERM 未生效`、补 `KILL`，最后只剩日志里那个保留实例；找采集进程用锚定匹配，部署命令那种命令行里带同一路径的进程不算采集进程
@@ -149,13 +150,13 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 1. 设备在线、App 已安装、`files/overlay.state` 可读（顺带打印 `cgroup.freeze` 冻结状态）
 2. 唤醒 App 后 `beat` 在 8 秒内前进（Service 没停、没死）
 3. `attached=1`（为 0 且 `retry>0` 时提示悬浮窗权限）。**这条只给 WARN，不算失败**：重装、换包名、清数据之后悬浮窗权限一定会被收回，那时 `attached=0` 是"等人去点一次授权"，不是回归。退出码只看其余几条，`WARN` 单独计数。
-4. 发 `--es pos off` 后 20 秒内 `stopping=1`，且心跳停止；没落盘就唤醒重发一次再等 15 秒（冻结的进程会丢首发的 intent）
+4. 发 `pos=off`（先唤醒、再 `am broadcast -n <pkg>/.WakeReceiver --es pos off`）后 20 秒内 `stopping=1`，且心跳停止；没落盘就唤醒重发一次再等 15 秒（冻结的进程会丢首发的 intent）
 5. 再等 35 秒（比 guard 的 30 秒失联阈值多 5 秒），心跳仍不变——用户关了就不许自己复活
-6. 发 `--es pos top_left` 后 12 秒内 `stopping` 归零、心跳恢复
+6. 发 `pos=top_left`（同样是广播）后 12 秒内 `stopping` 归零、心跳恢复
 
 两条真机前提（脚本已按它们设计，别当成 App 的 bug）：
 
-- **命令不能发给 Service**：`OverlayService` 是 `exported=false`，adb shell 发 `am start-foreground-service` 会被拒（`Error: Requires permission not exported from uid 2000`）。命令改走 `am start -n <pkg>/.MainActivity --es pos <位置>`，与用户点一下按钮同一条路径；`WakeReceiver` 也接受同一个 extra。
+- **命令不能发给 Service**：`OverlayService` 是 `exported=false`，adb shell 发 `am start-foreground-service` 会被拒（`Error: Requires permission not exported from uid 2000`）。命令改走 `am broadcast -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos <位置>`：接收方在 manifest 上挂 `android.permission.DUMP`（只有 shell/root 持有），普通应用发不进来。1.7.11 起 `MainActivity` 不再接受 `--es pos`——它是 exported 的 launcher 入口，兼作命令通道等于把"关浮层 / 改位置"开放给第三方。
 - **心跳不是连续在跳**：ColorOS / HyperOS 一类 ROM 会把后台的浮层进程按 pid 冻进 cgroup freezer（`cgroup.freeze=1`），冻结期间心跳停、`pos.txt` 没人读；`am start` 只解开约 6 秒。所以心跳类断言必须先唤醒再采样，写状态前也要先确认已经解冻（`apps/uid_<uid>/pid_<pid>` 与 `uid_<uid>/pid_<pid>` 两种布局都试）。
 
 ```powershell
@@ -169,7 +170,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 17 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 18 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -188,6 +189,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 15. 汇总表头必须是 12 列、以 `max_interval_p95` 结尾，且文档提到该列名（`max_` 前缀就是为了不让人误读成重算的全局分位数）
 16. Shizuku 的清单四件套（provider / `V3_SUPPORT` meta-data / `API_V23` 权限 / `<queries>` 包名）与 `libs/` 里那两个必需的 jar 必须都在——没有 Gradle 的清单合并，少任何一条都能编过，但装机后 `pingBinder` 永远 false，现象只是"Shizuku 未运行"
 17. 包名必须在五处一致：`AndroidManifest.xml` 的 `package`、`fpsd.sh` 与 `fpsd_guard.sh` 的 `APP_PKG`、`install-apk.ps1` 与 `verify-device.ps1` 的 `$appPkg`；源码目录必须正好是 `app/src/<包名转路径>`；`OverlayService` 里那条 `/sdcard/Android/data/<pkg>/files` 回退路径也得跟包名一致。另外 `app/` `scripts/` `tools/` `tests/` `.github/` 里不许再出现旧包名 `com.doubao.*`——1.7.5 换包名时加的这一条，漏改任何一处都不会报错，只会让历史页一直空着。两个文件合法例外：`check.ps1` 自己的正则里有旧名、`install-apk.ps1` 的 `-LegacyPkg` 默认值和帮助文本要拿旧名去探手机；`docs/` 与 `CHANGELOG.md` 不在扫描范围，它们本来就要讲这段迁移
+18. 位置命令只走 `WakeReceiver`：`MainActivity` 不许再往服务里塞 `pos`（它是 exported 的 launcher 入口，任何应用都能启动，兼作命令通道等于把"关浮层 / 改位置"开放给第三方），`WakeReceiver` 必须既 `PosFile.save` 落盘、又把 `pos` 转给服务——1.7.10 复查发现、1.7.11 收口，这条防它回潮
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

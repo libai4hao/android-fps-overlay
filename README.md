@@ -203,8 +203,8 @@ pwsh -File tools\publish-lanzou.ps1 -Tag v1.4.8            # 正式上传并回�
 
 对外只暴露三个入口：
 
-- `MainActivity`：启动与命令入口（`--es pos` / `--ez silent`）；
-- `WakeReceiver`：给 adb 用的唤醒广播。manifest 上挂 `android:permission="android.permission.DUMP"`——这是 signature|privileged 权限，只有 shell/root 持有，普通应用发不进来，所以它不能被第三方应用用来唤醒浮层；
+- `MainActivity`：launcher 入口（普通打开转历史页）与 `--ez silent` 静默拉起；**不接受位置命令**（1.7.11 起）；
+- `WakeReceiver`：给 adb 用的唤醒 / 命令广播（`--es pos off` 等）。manifest 上挂 `android:permission="android.permission.DUMP"`——这是 signature|privileged 权限，只有 shell/root 持有，普通应用发不进来，所以它不能被第三方应用用来唤醒浮层或改位置；
 - `ShizukuProvider`（1.6.0 起）：Shizuku 客户端握手用的 provider，`exported=true` 但挂着 `android.permission.INTERACT_ACROSS_USERS_FULL`（signature|privileged），只有系统与 Shizuku 的 shell 进程够得着；它只做 binder 握手，不读也不写任何数据。
 
 ## 许可

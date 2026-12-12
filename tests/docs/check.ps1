@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（17 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（18 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -23,6 +23,7 @@
      16. Shizuku 的清单四件套与 libs/ 里必需的 jar 必须都在
      17. 包名必须在清单 / 采集脚本 / 守护脚本 / 两个 tools 脚本 / 源码目录间一致，
          且仓库里不许再有旧包名残留（1.7.5 换过一次：com.doubao.* → com.libai4hao.*）
+     18. 位置命令只许走 WakeReceiver：MainActivity 不许再投递 pos，接收器必须落盘并转发
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -305,6 +306,18 @@ $pkgSame = ($pkgNames | Select-Object -Unique).Count -eq 1 -and $pkgManifest -ne
 Check '包名在清单/脚本/工具/源码目录间一致且无旧包残留' `
     ($pkgSame -and $pkgDirOk -and $pkgFallbackOk -and $legacy.Count -eq 0) `
     "manifest=$pkgManifest fpsd=$pkgFpsd guard=$pkgGuard install=$pkgInstall verify=$pkgVerify 目录=$pkgDirOk 回退=$pkgFallbackOk 旧包残留=[$($legacy -join '; ')]"
+
+# ---------- 14 命令通道：位置命令只许走 WakeReceiver ----------
+# MainActivity 是 exported 的 launcher 入口，任何应用都能显式启动它。它一旦再接受 --es pos，
+# 第三方应用传一个 pos=off 就能关掉浮层、改掉位置（1.7.10 复查发现，1.7.11 收口）。
+# 这条护栏只查代码形状：MainActivity 不再往服务塞 pos，WakeReceiver 既落盘又转给服务。
+$mainSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/MainActivity.java'
+$wakeSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/WakeReceiver.java'
+$mainTakesPos = $mainSrc -match 'putExtra\("pos"'
+$wakeOk = ($wakeSrc -match 'PosFile\.save') -and ($wakeSrc -match 'putExtra\("pos", pos\)')
+Check '位置命令只走 WakeReceiver（MainActivity 不接受 pos）' `
+    ((-not $mainTakesPos) -and $wakeOk) `
+    "MainActivity 仍投递 pos=$mainTakesPos WakeReceiver 落盘/转发=$wakeOk"
 
 Write-Host ''
 if ($failed -gt 0) {

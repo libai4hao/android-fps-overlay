@@ -5,6 +5,10 @@
 *.cmd  text eol=crlf
 *.ps1  text eol=crlf
 *.psm1 text eol=crlf
+# 测试夹具是解析器的输入字节，不参与换行规范化：Windows 检出（core.autocrlf=true）
+# 一旦把它们变成 CRLF，run.sh 里 `s/^totalFrames = 180$/…/` 这类锚点就匹配不上，
+# 图层切换那几条用例会假失败（1.7.10 复核实测：195 通过、5 失败）。
+tests/fixtures/** -text
 # 其余文本统一规范化，二进制不碰
 *.md   text
 *.yml  text eol=lf

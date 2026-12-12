@@ -58,6 +58,13 @@ public class HistoryActivity extends Activity {
     private final List<HistoryStore.Session> shown = new ArrayList<HistoryStore.Session>();
     /** 上次读到的数据变更戳，onResume 时比对，没变就不重读 */
     private String loadedStamp = "";
+    /**
+     * 加载请求序号：每次 reload 自增，回调只认最后一次。快速连点日期时，
+     * 先发的请求可能后回来，会把新区间的结果覆盖成旧区间的（1.7.10 复查修）。
+     */
+    private int loadSeq = 0;
+    /** 部分文件没读出来时的提示语（null = 全部读到），状态条上要一直看得见 */
+    private String partialNote = null;
 
     private TextView status;
     private TextView dateBtn;
@@ -102,8 +109,16 @@ public class HistoryActivity extends Activity {
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req == CsvExport.REQ) {
-            boolean ok = CsvExport.finish(this, req, result, data);
-            Toast.makeText(this, ok ? "已导出" : "取消导出", Toast.LENGTH_SHORT).show();
+            int st = CsvExport.finish(this, req, result, data);
+            if (st == CsvExport.OK) {
+                Toast.makeText(this, "已导出", Toast.LENGTH_SHORT).show();
+            } else if (st == CsvExport.CANCELLED) {
+                Toast.makeText(this, "取消导出", Toast.LENGTH_SHORT).show();
+            } else {
+                // 写失败时暂存文件被留下了：给出路径，用户还能用文件管理器或 adb pull 取走
+                Toast.makeText(this, "导出失败，内容还在：\n"
+                        + CsvExport.pending(this).getAbsolutePath(), Toast.LENGTH_LONG).show();
+            }
         }
     }
 
@@ -319,11 +334,24 @@ public class HistoryActivity extends Activity {
         loadedStamp = HistorySource.stamp(this, from, to);
         status.setText("读取中…");
         empty.setVisibility(View.GONE);
-        HistorySource.load(this, from, to, new HistorySource.Callback() {
+        final int seq = ++loadSeq;
+        final String fromAt = from;
+        final String toAt = to;
+        HistorySource.load(this, fromAt, toAt, new HistorySource.Callback() {
             @Override public void onLoaded(HistorySource.Result r) {
+                // 过期请求：快速切日期时先发的可能后回来；Activity 已经关了也不能再动界面
+                if (seq != loadSeq) return;
+                if (!fromAt.equals(from) || !toAt.equals(to)) return;
+                if (isFinishing()) return;
+                if (Build.VERSION.SDK_INT >= 17 && isDestroyed()) return;
                 all = r.sessions;
+                partialNote = r.partial;
                 if (r.error != null) {
                     Toast.makeText(HistoryActivity.this, "读取失败：" + r.error, Toast.LENGTH_LONG).show();
+                } else if (r.isPartial()) {
+                    Toast.makeText(HistoryActivity.this,
+                            "部分历史文件读取失败，列表可能不完整：" + r.partial,
+                            Toast.LENGTH_LONG).show();
                 }
                 // 选中的游戏在新区间里没有了就退回"全部"
                 if (pkgFilter.length() > 0 && !r.pkgs().contains(pkgFilter)) pkgFilter = "";
@@ -370,7 +398,8 @@ public class HistoryActivity extends Activity {
     private String statusText(boolean collecting) {
         // 一行写完：竖屏窄，带括号的说明会折成两行把筛选条挤下去；细节留给设置页的自检
         return dateLabel() + " · " + shown.size() + " 局 · "
-                + (collecting ? "采集运行中" : "采集未运行");
+                + (collecting ? "采集运行中" : "采集未运行")
+                + (partialNote != null ? " · 有文件读取失败" : "");
     }
 
     private static String shortDate(String yyyymmdd) {
