@@ -184,6 +184,7 @@ final class HistorySource {
     private static Result loadSync(Context ctx, String from, String to) throws Exception {
         List<HistoryStore.Session> out = new ArrayList<HistoryStore.Session>();
         List<String> failed = new ArrayList<String>();
+        int attempted = 0;
         File dir = dir(ctx);
         File[] files = dir.isDirectory() ? dir.listFiles() : null;
         if (files != null) {
@@ -205,6 +206,7 @@ final class HistorySource {
                 }
                 curDate = date;
                 read(f, lines, failed);
+                attempted++;
             }
             if (curDate != null) {
                 out.addAll(HistoryStore.sessions(curDate, HistoryStore.parse(lines)));
@@ -218,7 +220,21 @@ final class HistorySource {
                 return b.startSec - a.startSec;
             }
         });
-        return new Result(from, to, out, collecting(ctx), null, failedText(failed));
+        return result(from, to, out, ctx, attempted, failed);
+    }
+
+    /**
+     * 完整 / 部分 / 完全失败三种状态：一个被匹配上的文件都没读出来时，界面要说"读取失败"，
+     * 而不是"部分文件没读出来、列表可能不完整"——那会让人以为其他日期还有数据。
+     */
+    private static Result result(String from, String to, List<HistoryStore.Session> out, Context ctx,
+                                 int attempted, List<String> failed) {
+        String partial = failedText(failed);
+        if (attempted > 0 && out.isEmpty() && failed.size() == attempted) {
+            return new Result(from, to, out, collecting(ctx),
+                    "所有历史文件都读取失败（" + partial + "）", null);
+        }
+        return new Result(from, to, out, collecting(ctx), null, partial);
     }
 
     /**
