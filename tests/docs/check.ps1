@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（18 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（19 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -24,6 +24,7 @@
      17. 包名必须在清单 / 采集脚本 / 守护脚本 / 两个 tools 脚本 / 源码目录间一致，
          且仓库里不许再有旧包名残留（1.7.5 换过一次：com.doubao.* → com.libai4hao.*）
      18. 位置命令只许走 WakeReceiver：MainActivity 不许再投递 pos，接收器必须落盘并转发
+     19. architecture.md 里"N 条单测"必须等于 tests/java 的实际用例条数
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -194,6 +195,13 @@ $docJava = if ($testing -match 'Java 侧（(\d+) 条') { [int]$Matches[1] } else
 Check 'testing.md 写明三组条数（Java 与用例数一致）' `
     ($hasShellN -and $hasPesterN -and $docJava -eq $javaCount) `
     "shell=$hasShellN pester=$hasPesterN java 文档=[$docJava] 用例=[$javaCount]"
+
+# ---------- 7b 架构文档里那句"N 条单测" ----------
+# architecture.md 4.x 的数据链路一节会写"…91 条单测在 tests/java"，几年下来只会越来越离谱：
+# 用例加了没人回头改它，读的人拿它当覆盖率依据。这里直接与 tests/java 的条数比对。
+$archJava = if ($arch -match '(\d+) 条单测') { [int]$Matches[1] } else { -1 }
+Check 'architecture.md 的单测条数与 tests/java 一致' ($archJava -eq $javaCount) `
+    "architecture=[$archJava] 用例=[$javaCount]"
 
 # ---------- 8 CSV 表头 ----------
 # 表头即版本：脚本里的 CSV_HEADER 与 data-format.md 的示例必须逐字一致（十列、末尾 pkg），

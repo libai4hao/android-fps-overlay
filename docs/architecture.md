@@ -227,7 +227,7 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 
 1. **不放 App 私有目录**。私有目录是 0700 + app uid，shell 连穿越都不行（真机 `ls -ld` 直接 Permission denied），SELinux 的 `app_data_file` 也不对 shell 域开放。external files 是双方都通的唯一位置，而脚本本来就在往里写 `fps.txt`。
 2. **落到 `/data/local/tmp` 而不是改脚本里的路径**。`fpsd.sh` 的 `AWK_*` / `BEAT` / pid 文件都是绝对路径，`fpsd_guard.sh` 的 `DAEMON_RE` 锚定 `^sh /data/local/tmp/fpsd\.sh$` 做单实例自检；换目录要同时改两处，还会让电脑端部署与手机端部署互相看不见。复制过去之后脚本一个字节都不用改。
-3. **成功与否看心跳，不看退出码**。`sh -c "… &"` 永远返回 0。`ShizukuBridge.start()` 起完守护后轮询 `fpsd.beat` 的 mtime（最多 6 秒），拿不到就报"命令执行了但没心跳"。
+3. **成功与否看心跳，不看退出码**。`sh -c "… &"` 永远返回 0。`ShizukuBridge.start()` 的命令先最多等 3 秒（15 × 0.2 秒）让旧 `fpsd` 退出，起完守护后再轮询 `fpsd.beat` 的 mtime（最多 6 秒），拿不到就报"命令执行了但没心跳"。
 
 **启动时要把旧采集进程一起收掉**（1.7.9 修）：以前只 `pkill` 旧 guard，`fpsd.sh` 还在跑，新 guard 见采集进程活着就不重启——于是脚本更新了却仍按老代码采样，界面还因为旧进程的心跳报"已启动"。现在两条都杀，再 `setsid` 起新的。包名也不再依赖脚本里的 `TARGET_PKG=` 那一行：`start-mobile.ps1 -Package` 与 App 都写 `files/target.txt`，`fpsd.sh` 启动时读它覆盖默认值，所以 Shizuku 释放包内默认脚本不会把自定义包名冲掉。启动时还会写一次 `files/collect.txt=on`，否则上一轮点过「停止采集」的话，新 guard 第一轮就会看到 `off` 又退出。
 
@@ -247,6 +247,12 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 - 降级路径全部成立：状态行显示「Shizuku 未授权」，点启动弹出 Shizuku 的授权页，退出后 App 不崩、采集与浮层不受影响
 - 自恢复成立：`kill -9` 采集进程后 guard 在 25 秒内换了新 pid 并刷新心跳
 - **授权这一步在这台机器上过不去**：Android 17 把 shell（uid 2000）的 `GRANT_RUNTIME_PERMISSIONS` 收走了。`pm grant … API_V23` 直接 `SecurityException`，Shizuku 自己的授权页也弹「adb 权限受限」。也就是说 13.1.5 装在 Android 17 上授不了自己的权限，与 App 侧代码无关；要么等 Shizuku 适配，要么用 root 起服务。等授权的机器上，默认链路（电脑端 `start-mobile.ps1`）必须继续可用，这一点已在本次验收里跑通
+
+2026-12-13 复测（还是 PKG110 / Android 17，Shizuku 换到 13.6.0）：结论没变，而且**两条启动路径都堵**。
+
+- 用「通过连接电脑启动」那条 adb 命令起服务端（`adb shell …/lib/arm64/libshizuku.so`，进程确实起来），App 点按钮时 Shizuku 弹的仍是「adb 权限受限」——实测 `pm grant` / `pm revoke` 依旧 `SecurityException`，`GRANT_RUNTIME_PERMISSIONS` 与 `REVOKE_RUNTIME_PERMISSIONS` 都不在 shell 手里
+- 改用 Shizuku 自己的「无线调试配对」也不通：ColorOS 不把配对码发成通知，Shizuku 一直停在「正在搜索配对服务」；手动打开系统配对对话框后报「配对失败 — 请确保设备已连接到同一网络」（手机就在本机 Wi‑Fi 上）
+- 所以在这台机器上，Shizuku 这条路在 shell 权限被收回的前提下没有可用入口，App 里那个按钮只会走到「Shizuku 未授权」的降级提示；主路径仍是电脑端 `start-mobile.ps1`
 
 ## 7.6 换机型、换游戏（1.6.1）
 
@@ -395,6 +401,6 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 
 `采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）。
 
-数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，91 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
+数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，164 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
 
 导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。
