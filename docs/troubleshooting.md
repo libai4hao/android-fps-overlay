@@ -64,7 +64,7 @@ adb shell "am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true"
 
 ## 发了位置命令但 `pos.txt` 没变（浮层没动）
 
-`am broadcast` 打印了 `Broadcast completed: result=0` 却什么都没发生，`logcat | grep FPSOverlay` 里也没有 `wake: broadcast received`——广播根本没送到接收器。targetSdk 34 起，投递给**后台（cached）进程**的广播会被延后；本机（PKG110 / ColorOS）实测更狠：App 没有可见窗口时单独发的那条广播直接丢弃。
+`am broadcast` 打印了 `Broadcast completed: result=0` 却什么都没发生，`logcat | grep FpsOverlay` 里也没有 `wake: broadcast received`——广播根本没送到接收器。targetSdk 34 起，投递给**后台（cached）进程**的广播会被延后；本机（PKG110 / ColorOS）实测更狠：App 没有可见窗口时单独发的那条广播直接丢弃。
 
 先唤醒、再发命令，两条一起：
 

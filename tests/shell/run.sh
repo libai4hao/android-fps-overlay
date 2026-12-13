@@ -1579,7 +1579,7 @@ done
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh" \
          "$root/scripts/timestats.awk" "$root/scripts/select_layer.awk" \
          "$root/scripts/fps_delta.awk" "$root/scripts/top_activity.awk" \
-         "$root/scripts/frame_pct.awk"; do
+         "$root/scripts/frame_pct.awk" "$root/scripts/jank_delta.awk"; do
     if grep -q "$(printf '\r')" "$f"; then
         fail=$((fail + 1)); printf 'FAIL  换行检查 %s（存在 CRLF）\n' "$(basename "$f")"
     else

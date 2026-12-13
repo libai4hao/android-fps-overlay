@@ -189,7 +189,7 @@ renice 10 $$ >/dev/null 2>&1
 
 # 解析器缺失时直接退出，避免每秒钟静默空转
 if [ ! -f "$AWK_PARSE" ] || [ ! -f "$AWK_SEL" ] || [ ! -f "$AWK_FPS" ] || [ ! -f "$AWK_ACT" ] || [ ! -f "$AWK_PCT" ] || [ ! -f "$AWK_JANK" ]; then
-  echo "$(date +%T) missing awk parser: $AWK_PARSE / $AWK_SEL / $AWK_FPS / $AWK_ACT / $AWK_PCT" >> "$SLOG"
+  echo "$(date +%T) missing awk parser: $AWK_PARSE / $AWK_SEL / $AWK_FPS / $AWK_ACT / $AWK_PCT / $AWK_JANK" >> "$SLOG"
   exit 1
 fi
 
