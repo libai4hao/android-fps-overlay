@@ -325,7 +325,7 @@ final class HistoryStore {
             if (!isLow(rows.get(i), lowTh)) { i++; continue; }
             int j = i;
             while (j + 1 < rows.size() && isLow(rows.get(j + 1), lowTh)
-                    && rows.get(j + 1).sec - rows.get(j).sec <= 1) {
+                    && rows.get(j + 1).sec - rows.get(j).sec <= 2) {   // 缺一拍不算断，与 markOff 一致
                 j++;
             }
             Row a = rows.get(i);

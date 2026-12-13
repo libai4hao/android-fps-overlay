@@ -34,12 +34,27 @@ public final class Tests {
             historyParse();
             historySessions();
             historyLow();
+            historyLowWithDroppedBeats();
             historyExport();
         } finally {
             deleteTree(root);
         }
         System.out.println("java tests: " + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
+    }
+
+    /** 高负载时采样两秒一拍：持续掉帧仍须算成一个低帧段，不能碎成若干次短抖动 */
+    private static void historyLowWithDroppedBeats() {
+        List<String> lines = new java.util.ArrayList<String>();
+        lines.add(HistoryStore.HEADER);
+        for (int s = 0; s < 300; s += (s >= 200 && s < 260) ? 2 : 1) {
+            int fps = (s >= 200 && s < 260) ? 40 : 120;
+            lines.add(String.format(java.util.Locale.US,
+                    "12:%02d:%02d,%d,120,%d,ok,0,0,8,16,p.g", s / 60, s % 60, fps, fps));
+        }
+        HistoryStore.Session one = HistoryStore.sessions("20261213", HistoryStore.parse(lines)).get(0);
+        eq("historyLow/dropped_beats_segments", "1", String.valueOf(one.segments.size()));
+        eq("historyLow/dropped_beats_no_short", "0", String.valueOf(one.shortLowCount));
     }
 
     /** 读数第三列的边界：两列（游戏不在前台）、"-"、0、负数、1000 边界、非数字、多余列 */

@@ -200,6 +200,11 @@ final class ShizukuBridge {
         // 用宽匹配会把执行这条命令的自己一起杀掉（退出码 -15，guard 根本起不来）。
         sb.append("pkill -f '^sh /data/local/tmp/fpsd_guard\\.sh$' 2>/dev/null; ");
         sb.append("pkill -f '^sh /data/local/tmp/fpsd\\.sh$' 2>/dev/null; ");
+        // 等旧采集进程真的退出（trap 要等当前 sleep / dumpsys 返回才执行）：否则新守护
+        // 首轮看到它还在就不拉起，20 秒后才补上，这里的 6 秒心跳检查必然报失败。
+        sb.append("n=0; while pgrep -f '^sh /data/local/tmp/fpsd\\.sh$' >/dev/null && [ $n -lt 30 ]; ");
+        sb.append("do sleep 0.2; n=$((n+1)); done; ");
+        sb.append("pkill -9 -f '^sh /data/local/tmp/fpsd\\.sh$' 2>/dev/null; ");
         sb.append("setsid sh /data/local/tmp/fpsd_guard.sh >/dev/null 2>&1 & ");
         sb.append("exit 0");
 

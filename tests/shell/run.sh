@@ -1587,6 +1587,17 @@ for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh" \
     fi
 done
 
+# 时间戳单调化：只吸收小幅回拨，跨天 / 长挂起后必须回到真实时间
+sed -n '/^last_stamp=""/,/^}/p' "$root/scripts/fpsd.sh" > "$tmp/next_stamp.sh"
+stamp_after() {
+    sh -c '. "$1"; date() { echo "$FAKE"; }; last_stamp=$2; FAKE=$3; next_stamp; echo "$stamp_now"' \
+        _ "$tmp/next_stamp.sh" "$1" "$2"
+}
+eq '时间戳：同一秒顺延' '12:00:01' "$(stamp_after 12:00:00 12:00:00)"
+eq '时间戳：小幅回拨顺延' '12:00:01' "$(stamp_after 12:00:00 11:59:58)"
+eq '时间戳：次日上午不沿用昨晚' '10:00:00' "$(stamp_after 23:00:00 10:00:00)"
+eq '时间戳：闲置跨午夜' '00:00:30' "$(stamp_after 23:59:30 00:00:30)"
+
 echo
 echo "通过 $pass，失败 $fail"
 [ "$fail" -eq 0 ] || exit 1

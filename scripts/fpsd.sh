@@ -188,7 +188,7 @@ perm_fix
 renice 10 $$ >/dev/null 2>&1
 
 # 解析器缺失时直接退出，避免每秒钟静默空转
-if [ ! -f "$AWK_PARSE" ] || [ ! -f "$AWK_SEL" ] || [ ! -f "$AWK_FPS" ] || [ ! -f "$AWK_ACT" ] || [ ! -f "$AWK_PCT" ]; then
+if [ ! -f "$AWK_PARSE" ] || [ ! -f "$AWK_SEL" ] || [ ! -f "$AWK_FPS" ] || [ ! -f "$AWK_ACT" ] || [ ! -f "$AWK_PCT" ] || [ ! -f "$AWK_JANK" ]; then
   echo "$(date +%T) missing awk parser: $AWK_PARSE / $AWK_SEL / $AWK_FPS / $AWK_ACT / $AWK_PCT" >> "$SLOG"
   exit 1
 fi
@@ -372,7 +372,8 @@ next_stamp() {
     NR == 1 { last = $1 * 3600 + $2 * 60 + $3 }
     NR == 2 { cur = $1 * 3600 + $2 * 60 + $3 }
     END {
-      if (cur <= last) cur = last + 1
+      # 只吸收小幅回拨；跨午夜、长时间挂起后 cur 会远小于 last，必须直接认真实时间
+      if (cur <= last && last - cur < 10) cur = last + 1
       printf "%02d:%02d:%02d", int(cur / 3600) % 24, int(cur / 60) % 60, cur % 60
     }')
   last_stamp=$stamp_now

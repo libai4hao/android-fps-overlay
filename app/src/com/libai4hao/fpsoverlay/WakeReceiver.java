@@ -37,7 +37,7 @@ public class WakeReceiver extends BroadcastReceiver {
             // （后台 startForegroundService 会被限），但写文件这件事收广播就能做。
             // 与 Service 那边重复写一次没关系：同样的值、原子写、命令本来就很稀疏。
             PosFile.Result r = PosFile.save(OverlayService.dataDir(ctx), pos);
-            if (r != PosFile.Result.OK) Log.w("FPSOverlay", "wake: pos.txt 没写成功：" + pos + "（" + r + "）");
+            if (r != PosFile.Result.OK) Log.w("FpsOverlay", "wake: pos.txt 没写成功：" + pos + "（" + r + "）");
             svc.putExtra("pos", pos);
         }
         try {
@@ -46,12 +46,12 @@ public class WakeReceiver extends BroadcastReceiver {
             } else {
                 ctx.startService(svc);
             }
-            Log.i("FPSOverlay", "wake: broadcast received, service started");
+            Log.i("FpsOverlay", "wake: broadcast received, service started");
         } catch (Throwable t) {
             // Android 12+ 的后台启动限制可能把 FGS 拦掉（ForegroundServiceStartNotAllowed）。
             // 这里不能崩：崩溃会让广播变成"应用已停止"状态，之后连 guard 的广播也收不到。
             // 让 guard 下一轮再试（它每 20 秒一轮，且不会因此清掉 pos.txt）。
-            Log.w("FPSOverlay", "wake: startForegroundService refused: " + t);
+            Log.w("FpsOverlay", "wake: startForegroundService refused: " + t);
         }
     }
 }
