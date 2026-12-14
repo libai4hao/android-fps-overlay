@@ -31,7 +31,7 @@ adb shell am broadcast -f 0x20 -n com.libai4hao.fpsoverlay/.WakeReceiver -a com.
 - **丢拍的低帧段不再被算成抖动。** 低帧段的连续性原来是"相邻样本差 ≤1 秒"，而采样约 1.06 秒一拍，`dumpsys` 慢的那一拍整段就判不出来：持续 60 秒 40fps 的段，每秒一拍报 1 段，每 3 秒丢 1 拍或 2 秒一拍时全变成"短时抖动"、0 段。场外段在 1.7.10 已放宽到 2 秒，这次低帧段对齐成 ≤2 秒。
 - **用 Shizuku 重启采集不再误报失败。** 以前 `pkill` 之后立刻起守护，旧 `fpsd` 还没退出，guard 首轮看到它就跳过启动、20 秒后才补上，而 App 只等 6 秒心跳，于是一次次报"没心跳"。现在命令先等旧进程退出（最多 3 秒，`pkill -9` 兜底，兜底后再花至多 1 秒确认它真的消失）再起守护。
 
-**测试**：shell 200 → 211（"电池节点无效继续回退"三条、"多 pid 前台"三条，另两条旧用例改成"没有其他来源"的前提；时间戳 4 条：同一秒顺延 / 小幅回拨顺延 / 次日上午不沿用昨晚 / 闲置跨午夜；换行检查补 `jank_delta.awk` 一条）。Java 162 → 164（新增 `historyLowWithDroppedBeats`：缺拍仍成 1 段、且不产生"短时抖动"）。Pester 86 不变，docs 18 → 19（新增"architecture.md 的单测条数与用例数一致"）。真机侧 2026-12-13 做了命令级验证（Shizuku 重启 6/6、历史 CSV 体检、CI 两批全绿；该验证先于复查补的最后一段等待——"兜底后再确认 1 秒"，发布前请随 `tools/verify-device.ps1` 一并复跑）；端到端点按钮没做成——Android 17 收回了 shell 的 `GRANT_RUNTIME_PERMISSIONS`，Shizuku 两条启动路径都堵（见 `docs/architecture.md` 7.5），发布前仍请跑一遍 `tools/verify-device.ps1`。
+**测试**：shell 200 → 211（"电池节点无效继续回退"三条、"多 pid 前台"三条，另两条旧用例改成"没有其他来源"的前提；时间戳 4 条：同一秒顺延 / 小幅回拨顺延 / 次日上午不沿用昨晚 / 闲置跨午夜；换行检查补 `jank_delta.awk` 一条）。Java 162 → 164（新增 `historyLowWithDroppedBeats`：缺拍仍成 1 段、且不产生"短时抖动"）。Pester 86 不变，docs 18 → 20（新增"architecture.md 的单测条数与用例数一致"、"Shizuku 启动命令 TERM→KILL→确认 的顺序与等待上限"——后者是这轮漏删 `pkill -9` 逼出来的）。真机侧 2026-12-13 做了命令级验证（Shizuku 重启 6/6、历史 CSV 体检、CI 两批全绿；该验证先于复查补的最后一段等待——"兜底后再确认 1 秒"，发布前请随 `tools/verify-device.ps1` 一并复跑）；端到端点按钮没做成——Android 17 收回了 shell 的 `GRANT_RUNTIME_PERMISSIONS`，Shizuku 两条启动路径都堵（见 `docs/architecture.md` 7.5），发布前仍请跑一遍 `tools/verify-device.ps1`。
 
 ## 1.7.10（2026-12-12）
 

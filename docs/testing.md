@@ -173,7 +173,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 19 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 20 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -194,6 +194,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 17. 包名必须在五处一致：`AndroidManifest.xml` 的 `package`、`fpsd.sh` 与 `fpsd_guard.sh` 的 `APP_PKG`、`install-apk.ps1` 与 `verify-device.ps1` 的 `$appPkg`；源码目录必须正好是 `app/src/<包名转路径>`；`OverlayService` 里那条 `/sdcard/Android/data/<pkg>/files` 回退路径也得跟包名一致。另外 `app/` `scripts/` `tools/` `tests/` `.github/` 里不许再出现旧包名 `com.doubao.*`——1.7.5 换包名时加的这一条，漏改任何一处都不会报错，只会让历史页一直空着。两个文件合法例外：`check.ps1` 自己的正则里有旧名、`install-apk.ps1` 的 `-LegacyPkg` 默认值和帮助文本要拿旧名去探手机；`docs/` 与 `CHANGELOG.md` 不在扫描范围，它们本来就要讲这段迁移
 18. 位置命令只走 `WakeReceiver`：`MainActivity` 不许再往服务里塞 `pos`（它是 exported 的 launcher 入口，任何应用都能启动，兼作命令通道等于把"关浮层 / 改位置"开放给第三方），`WakeReceiver` 必须既 `PosFile.save` 落盘、又把 `pos` 转给服务——1.7.10 复查发现、1.7.11 收口，这条防它回潮
 19. `docs/architecture.md` 数据链路那一节写的"N 条单测"必须等于 `tests/java` 的实际用例数——这个数字长期没人回头改，读的人却会拿它当覆盖率依据
+20. `ShizukuBridge` 里那条启动命令的顺序必须保留：`pkill`(TERM) → 等旧 `fpsd` 退出 ≤3 秒（`[ $n -lt 15 ]`）→ `pkill -9` 兜底 → 再确认 ≤1 秒（`[ $m -lt 5 ]`）→ `setsid` 起守护；两个等待上限还得与 `architecture.md` 7.5 的"15 × 0.2 秒""1 秒确认"对得上。这条是 1.7.11 复审的教训：`pkill -9` 被顺手删掉后编译照过、单测全绿，只在真机点「启动采集」时表现为"6 秒没心跳"
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

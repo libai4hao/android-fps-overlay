@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（19 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（20 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -25,6 +25,8 @@
          且仓库里不许再有旧包名残留（1.7.5 换过一次：com.doubao.* → com.libai4hao.*）
      18. 位置命令只许走 WakeReceiver：MainActivity 不许再投递 pos，接收器必须落盘并转发
      19. architecture.md 里"N 条单测"必须等于 tests/java 的实际用例条数
+     20. Shizuku 启动命令里 TERM → 等 3 秒 → KILL 兜底 → 确认 1 秒 → 起守护的顺序，
+         与两个等待上限都必须保留，且与 architecture.md 7.5 的数字一致
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -328,6 +330,31 @@ $wakeOk = ($wakeSrc -match 'PosFile\.save') -and ($wakeSrc -match 'putExtra\("po
 Check '位置命令只走 WakeReceiver（MainActivity 不接受 pos）' `
     ((-not $mainTakesPos) -and $wakeOk) `
     "MainActivity 仍投递 pos=$mainTakesPos WakeReceiver 落盘/转发=$wakeOk"
+
+# ---------- 15 Shizuku 启动命令：TERM → 等 3 秒 → KILL 兜底 → 确认 1 秒 → 起守护 ----------
+# 这条命令是一串用 `;` 连起来的 sh：谁被顺手删一行、谁被挪到 setsid 后面，编译和单测都看不出来，
+# 只有真机点「启动采集」时表现为"6 秒没心跳"（1.7.11 复审就漏删过一次 `pkill -9`）。顺序与
+# 那两个等待上限都钉住，数字还得与 architecture.md 7.5 写的一致。
+$shz = Read-Text 'app/src/com/libai4hao/fpsoverlay/ShizukuBridge.java'
+$shzSteps = @(
+    'n=0; while pgrep',                            # 等旧 fpsd 自己退出（TERM 生效）
+    'pkill -9 -f',                                 # 等不到就 KILL 兜底
+    'm=0; while pgrep',                            # KILL 之后再确认它真的消失
+    'setsid sh /data/local/tmp/fpsd_guard.sh'       # 最后才起守护
+)
+$shzPos = @($shzSteps | ForEach-Object { $shz.IndexOf($_) })
+$shzOrder = -not ($shzPos -contains -1)
+if ($shzOrder) {
+    for ($k = 1; $k -lt $shzPos.Count; $k++) {
+        if ($shzPos[$k] -le $shzPos[$k - 1]) { $shzOrder = $false }
+    }
+}
+# 两个等待上限：3 秒（15 × 0.2）、1 秒（5 × 0.2）
+$shzWaits = $shz.Contains('[ $n -lt 15 ]') -and $shz.Contains('[ $m -lt 5 ]')
+$shzDoc = ($arch -match 'pkill -9') -and ($arch -match '15 × 0\.2') -and ($arch -match '1 秒确认')
+Check 'Shizuku 启动命令 TERM→KILL→确认 的顺序与等待上限和文档一致' `
+    ($shzOrder -and $shzWaits -and $shzDoc) `
+    "顺序对=$shzOrder 命中位置=[$($shzPos -join ',')] 等待上限=$shzWaits 文档=$shzDoc"
 
 Write-Host ''
 if ($failed -gt 0) {
