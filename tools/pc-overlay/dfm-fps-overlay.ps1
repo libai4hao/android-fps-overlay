@@ -175,7 +175,7 @@ if (Test-Path -LiteralPath $script:CfgPath) {
         if ($null -ne $loaded.Left) { $cfg.Left = [int]$loaded.Left }
         if ($null -ne $loaded.Top) { $cfg.Top = [int]$loaded.Top }
     }
-    catch { }
+    catch { Write-Verbose "读取窗口位置配置失败，用默认位置: $($_.Exception.Message)" }
 }
 
 # ---------------- 初始化采集 ----------------
@@ -321,7 +321,7 @@ if (-not $Console) {
         param($s, $e)
         $script:drag = $false
         $c = @{ Left = $script:form.Left; Top = $script:form.Top }
-        try { $c | ConvertTo-Json | Out-File -LiteralPath $script:CfgPath -Encoding UTF8 } catch { }
+        try { $c | ConvertTo-Json | Out-File -LiteralPath $script:CfgPath -Encoding UTF8 } catch { Write-Verbose "保存窗口位置失败: $($_.Exception.Message)" }
     }
 
     $script:form = $form
@@ -528,7 +528,7 @@ while (-not $script:ExitRequested) {
       ("[{0}] {1}" -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $_.Exception.Message) |
         Out-File -LiteralPath (Join-Path $script:Dir 'overlay-error.log') -Encoding UTF8 -Append
     }
-    catch { }
+    catch { Write-Verbose "写 overlay-error.log 失败: $($_.Exception.Message)" }
     Start-Sleep -Milliseconds 1000
   }
 }
@@ -536,7 +536,7 @@ while (-not $script:ExitRequested) {
 if ($tray) { $tray.Visible = $false; $tray.Dispose() }
 if ($form) {
     $c = @{ Left = $form.Left; Top = $form.Top }
-    try { $c | ConvertTo-Json | Out-File -LiteralPath $script:CfgPath -Encoding UTF8 } catch { }
+    try { $c | ConvertTo-Json | Out-File -LiteralPath $script:CfgPath -Encoding UTF8 } catch { Write-Verbose "保存窗口位置失败: $($_.Exception.Message)" }
     $form.Close(); $form.Dispose()
 }
 if ($Console) { "CSV: $csvPath" }

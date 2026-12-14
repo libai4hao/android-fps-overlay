@@ -24,3 +24,6 @@ tests/.shelltest.*
 *.swp
 Thumbs.db
 desktop.ini
+
+# PC 端浮窗的窗口位置属运行态，不入库
+tools/pc-overlay/fps-overlay.config.json
