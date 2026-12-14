@@ -371,7 +371,7 @@ final class HistoryStore {
         while (i < rows.size()) {
             if (!offCandidate(rows.get(i), refFps, refHz)) { i++; continue; }
             int j = i;
-            // 缺一拍不算断：采样大约 1.2 秒一拍，dumpsys 慢的秒会整拍跳过。按"差 ≤1 才算连续"
+            // 缺一拍不算断：采样约 1.06 秒一拍（1 秒锚点 + 每拍约 60ms 开销），dumpsys 慢的秒会整拍跳过。按"差 ≤1 才算连续"
             // 会把一段 90 秒的结算切成 3–4 秒的碎片，碎片过不了 5 秒门槛、反倒被当成低帧段
             // （2026-12-12 真机数据里就是这么碎的）。
             while (j + 1 < rows.size() && offCandidate(rows.get(j + 1), refFps, refHz)

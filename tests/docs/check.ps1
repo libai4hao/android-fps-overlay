@@ -197,9 +197,11 @@ Check 'testing.md 写明三组条数（Java 与用例数一致）' `
     "shell=$hasShellN pester=$hasPesterN java 文档=[$docJava] 用例=[$javaCount]"
 
 # ---------- 7b 架构文档里那句"N 条单测" ----------
-# architecture.md 4.x 的数据链路一节会写"…91 条单测在 tests/java"，几年下来只会越来越离谱：
+# architecture.md 4.x 的数据链路一节会写"…164 条单测在 tests/java"，几年下来只会越来越离谱：
 # 用例加了没人回头改它，读的人拿它当覆盖率依据。这里直接与 tests/java 的条数比对。
-$archJava = if ($arch -match '(\d+) 条单测') { [int]$Matches[1] } else { -1 }
+# 锚定到"条单测在 `tests/java`"这个后缀：只 match "(\d+) 条单测" 会拿到全文第一处，
+# 日后别处再出现一个"N 条单测"就会校验错对象，护栏在真实数字漂移时仍然绿灯。
+$archJava = if ($arch -match '(\d+) 条单测在 `tests/java`') { [int]$Matches[1] } else { -1 }
 Check 'architecture.md 的单测条数与 tests/java 一致' ($archJava -eq $javaCount) `
     "architecture=[$archJava] 用例=[$javaCount]"
 

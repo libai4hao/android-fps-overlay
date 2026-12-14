@@ -227,7 +227,7 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 
 1. **不放 App 私有目录**。私有目录是 0700 + app uid，shell 连穿越都不行（真机 `ls -ld` 直接 Permission denied），SELinux 的 `app_data_file` 也不对 shell 域开放。external files 是双方都通的唯一位置，而脚本本来就在往里写 `fps.txt`。
 2. **落到 `/data/local/tmp` 而不是改脚本里的路径**。`fpsd.sh` 的 `AWK_*` / `BEAT` / pid 文件都是绝对路径，`fpsd_guard.sh` 的 `DAEMON_RE` 锚定 `^sh /data/local/tmp/fpsd\.sh$` 做单实例自检；换目录要同时改两处，还会让电脑端部署与手机端部署互相看不见。复制过去之后脚本一个字节都不用改。
-3. **成功与否看心跳，不看退出码**。`sh -c "… &"` 永远返回 0。`ShizukuBridge.start()` 的命令先最多等 3 秒（15 × 0.2 秒）让旧 `fpsd` 退出，起完守护后再轮询 `fpsd.beat` 的 mtime（最多 6 秒），拿不到就报"命令执行了但没心跳"。
+3. **成功与否看心跳，不看退出码**。`sh -c "… &"` 永远返回 0。`ShizukuBridge.start()` 的命令先最多等 3 秒（15 × 0.2 秒）让旧 `fpsd` 退出，`pkill -9` 兜底后再花至多 1 秒确认它真的消失，然后起守护；起完守护后再轮询 `fpsd.beat` 的 mtime（最多 6 秒），拿不到就报"命令执行了但没心跳"。
 
 **启动时要把旧采集进程一起收掉**（1.7.9 修）：以前只 `pkill` 旧 guard，`fpsd.sh` 还在跑，新 guard 见采集进程活着就不重启——于是脚本更新了却仍按老代码采样，界面还因为旧进程的心跳报"已启动"。现在两条都杀，再 `setsid` 起新的。包名也不再依赖脚本里的 `TARGET_PKG=` 那一行：`start-mobile.ps1 -Package` 与 App 都写 `files/target.txt`，`fpsd.sh` 启动时读它覆盖默认值，所以 Shizuku 释放包内默认脚本不会把自定义包名冲掉。启动时还会写一次 `files/collect.txt=on`，否则上一轮点过「停止采集」的话，新 guard 第一轮就会看到 `off` 又退出。
 

@@ -390,7 +390,7 @@ public final class Tests {
         eq("history/off_settlement_no_segment", 0, one.segments.size());
         eq("history/off_settlement_low_th", 89, one.lowTh);
 
-        // 采样缺一拍不算断：真机大约 1.2 秒一拍，dumpsys 慢的秒会整拍丢掉。按"差 ≤1 才连续"
+        // 采样缺一拍不算断：真机约 1.06 秒一拍（1 秒锚点 + 每拍约 60ms 开销），dumpsys 慢的秒会整拍丢掉。按"差 ≤1 才连续"
         // 会把一段结算切成 3–4 秒的碎片，碎片过不了 5 秒门槛，反倒被当成低帧段
         one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
                 HistoryStore.HEADER,
