@@ -204,6 +204,8 @@ final class ShizukuBridge {
         // 首轮看到它还在就不拉起，20 秒后才补上，这里的 6 秒心跳检查必然报失败。最多等 3 秒（15 × 0.2 秒）+ 1 秒确认，给 6 秒心跳窗口与 8 秒命令超时都留出余量。
         sb.append("n=0; while pgrep -f '^sh /data/local/tmp/fpsd\\.sh$' >/dev/null && [ $n -lt 15 ]; ");
         sb.append("do sleep 0.2; n=$((n+1)); done; ");
+        // 等不到就 -9 兜底：trap 还没跑到时 TERM 只是排队，卡在 timeout 5 的 dumpsys 里能拖好几秒
+        sb.append("pkill -9 -f '^sh /data/local/tmp/fpsd\\.sh$' 2>/dev/null; ");
         // -9 之后内核回收几乎立即，但 guard 首轮 list_daemons 与 pgrep 之间没有同步点，
         // 进程尚在僵死/慢回收的那一瞬起 guard 仍会数到 pid、跳过 start_daemon。再等一轮确认消失。
         sb.append("m=0; while pgrep -f '^sh /data/local/tmp/fpsd\\.sh$' >/dev/null && [ $m -lt 5 ]; ");
