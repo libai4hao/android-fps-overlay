@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     把更早的历史 CSV 并进 App 的 files/history，历史页就能看到换包名 / 换签名之前的对局。

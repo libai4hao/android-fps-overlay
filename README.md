@@ -87,11 +87,10 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
 
 `tools/pc-overlay/` 下有一套不经 App、只用 adb 读 `dumpsys SurfaceFlinger --timestats` 的脚本，适合只想在电脑上看帧率的情况（目标包默认 `com.tencent.tmgp.dfm`，用 `-Package` 可改）：
 
-- **置顶浮窗**：双击 `tools/pc-overlay/启动帧率浮窗.cmd`（即 `dfm-fps-overlay.ps1`），1 秒一拍，显示 FPS / 刷新率 / 5% 低帧 / 电池温度与最近 180 秒曲线；CSV 默认追加到 `tools/pc-overlay/fps-logs/fps-YYYYMMDD.csv`，窗口位置记在同目录（运行态，不入库）。`-Console` 走纯命令行，`-Serial` 指定设备。
+- **置顶浮窗**：双击 `tools/pc-overlay/启动帧率浮窗.cmd`（即 `dfm-fps-overlay.ps1`），1 秒一拍，显示 FPS / 刷新率 / 5% 低帧 / 抖动% / 大核频率 / 电池温度与最近 180 秒曲线；CSV 默认追加到 `tools/pc-overlay/fps-logs/fps-YYYYMMDD.csv`（跨午夜自动换新文件），窗口位置记在同目录（运行态，不入库）。`-Console` 走纯命令行，`-Csv` 指定 CSV，`-Serial` 指定设备。原先另放的旧版监视器已并入本脚本并删除，只保留这一套。
 - **一键部署 + 拉起 App**：双击 `tools/pc-overlay/启动手机帧率显示.cmd`（即 `手机帧率显示_启动.ps1`），与 `tools/start-mobile.cmd` 等价（精简版）：推 `scripts/` 下 8 个设备端文件（2 个 sh + 6 个 awk）到 `/data/local/tmp`，重启采集与守护，再静默拉起浮层 App。可传 `-Serial` 或 `-Wireless <ip:端口>`。
-- **旧版监视器**：`dfm-fps-monitor.ps1` 是更早的控制台 / `-Gui` 小窗版本，与浮窗功能重叠，按需选用。
 
-三个脚本查找 adb 的顺序一致：`-Adb` → `ADB_PATH` 环境变量 → `PATH` → 常见安装目录（`%LOCALAPPDATA%\Android\Sdk\platform-tools` 等）。
+浮窗与启动脚本查找 adb 的顺序一致：`-Adb` → `ADB_PATH` 环境变量 → `PATH` → 常见安装目录（`%LOCALAPPDATA%\Android\Sdk\platform-tools` 等）。
 
 ## 日志
 

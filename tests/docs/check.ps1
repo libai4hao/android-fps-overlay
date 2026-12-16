@@ -1,10 +1,10 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（21 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（23 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -29,6 +29,10 @@
          与两个等待上限都必须保留，且与 architecture.md 7.5 的数字一致
      21. PC 端浮窗启动脚本（tools/pc-overlay/手机帧率显示_启动.ps1）必须推齐 scripts/ 下
          8 个设备端文件、pkill/pgrep 必须锚定整行，README 必须提到 tools/pc-overlay
+     22. tools/、tests/ 下所有 .ps1 必须以 UTF-8 BOM 开头（Windows PowerShell 5.1 读无 BOM 的
+          UTF-8 会按 ANSI 解码，中文乱码后直接解析报错）
+     23. tools/pc-overlay/ 目录里的每个 .ps1/.cmd 都要在 README 里出现，README「PC 端替代方案」
+         一节里点名的 .ps1 也必须真实存在（防删了旧监视器、文档还留着引用）
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -378,6 +382,37 @@ $pcDoc = $readme -match 'tools/pc-overlay'
 Check 'PC 端浮窗启动脚本推齐 8 个设备端文件、锚定匹配，README 有说明' `
     (($pcMiss.Count -eq 0) -and $pcAnchor -and (-not $pcWide) -and $pcDoc) `
     "缺文件=[$($pcMiss -join ',')] 锚定=$pcAnchor 宽匹配=$pcWide README=$pcDoc"
+
+# ---------- 18 所有 .ps1 必须带 UTF-8 BOM ----------
+# Windows PowerShell 5.1 读无 BOM 的 UTF-8 脚本会按 ANSI 解码，中文注释 / 字符串乱码后直接
+# 解析报错（check.ps1 自己与 migrate-history.ps1 都踩过：pwsh 7 下正常，5.1 下 45 / 11 个
+# parse error）。这里统一钉住，新加的脚本别再漏。
+$ps1NoBom = @()
+foreach ($dir in @('tools', 'tests')) {
+    $dirPath = Join-Path $repoRoot $dir
+    if (-not (Test-Path -LiteralPath $dirPath)) { continue }
+    foreach ($f in Get-ChildItem -LiteralPath $dirPath -Recurse -Filter '*.ps1') {
+        $b = [System.IO.File]::ReadAllBytes($f.FullName)
+        if (-not ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)) {
+            $ps1NoBom += $f.FullName.Substring($repoRoot.Length).TrimStart('\', '/')
+        }
+    }
+}
+Check '所有 .ps1 以 UTF-8 BOM 开头（Windows PowerShell 5.1 能解析中文）' ($ps1NoBom.Count -eq 0) `
+    "缺 BOM: $($ps1NoBom -join ', ')"
+
+# ---------- 19 README 与 tools/pc-overlay 实际文件一致 ----------
+# 12-16 把旧版 dfm-fps-monitor.ps1 并进 dfm-fps-overlay.ps1 后删除，顺手钉住双向一致：
+# 目录里每个 .ps1/.cmd 都要在 README 被提到，README「PC 端替代方案」一节里点名的 .ps1 必须存在。
+$pcDir = Join-Path $repoRoot 'tools/pc-overlay'
+$pcActual = @(Get-ChildItem -LiteralPath $pcDir | Where-Object { $_.Name -match '\.(ps1|cmd)$' } | ForEach-Object { $_.Name })
+$pcNotInReadme = @($pcActual | Where-Object { -not $readme.Contains($_) })
+$pcSection = if ($readme -match '(?s)## PC 端替代方案.*?(?=\r?\n## )') { $Matches[0] } else { '' }
+$pcMentioned = @([regex]::Matches($pcSection, '[\w\u4e00-\u9fff.-]+\.ps1') | ForEach-Object { $_.Value } | Select-Object -Unique)
+$pcDangling = @($pcMentioned | Where-Object { -not (Test-Path -LiteralPath (Join-Path $pcDir $_)) })
+Check 'README 与 tools/pc-overlay 的脚本清单双向一致' `
+    (($pcNotInReadme.Count -eq 0) -and ($pcDangling.Count -eq 0)) `
+    "README 没提到=[$($pcNotInReadme -join ',')] 文档里不存在=[$($pcDangling -join ',')]"
 
 Write-Host ''
 if ($failed -gt 0) {

@@ -173,7 +173,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 21 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 23 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -196,6 +196,8 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 19. `docs/architecture.md` 数据链路那一节写的"N 条单测"必须等于 `tests/java` 的实际用例数——这个数字长期没人回头改，读的人却会拿它当覆盖率依据
 20. `ShizukuBridge` 里那条启动命令的顺序必须保留：`pkill`(TERM) → 等旧 `fpsd` 退出 ≤3 秒（`[ $n -lt 15 ]`）→ `pkill -9` 兜底 → 再确认 ≤1 秒（`[ $m -lt 5 ]`）→ `setsid` 起守护；两个等待上限还得与 `architecture.md` 7.5 的"15 × 0.2 秒""1 秒确认"对得上。这条是 1.7.11 复审的教训：`pkill -9` 被顺手删掉后编译照过、单测全绿，只在真机点「启动采集」时表现为"6 秒没心跳"
 21. PC 端浮窗启动脚本（`tools/pc-overlay/手机帧率显示_启动.ps1`）必须推齐 `scripts/` 下 8 个设备端文件（2 个 sh + 6 个 awk，少一个 `fpsd.sh` 就会在解析器自检处退出），`pkill` / `pgrep` 必须锚定整行（`^sh /data/local/tmp/fpsd\.sh$`，宽匹配会杀掉或数到执行命令的 `sh -c` 自己），README 必须提到 `tools/pc-overlay/`。这条是 2026-12-16 code review 的教训：新脚本只推 2 个脚本、用宽匹配，干净设备上起不来，自检还永远报"运行中"
+22. `tools/`、`tests/` 下所有 `.ps1` 必须以 UTF-8 BOM 开头：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 ANSI 解码中文，直接解析报错（`check.ps1` 与 `migrate-history.ps1` 都踩过，pwsh 7 下却一切正常）
+23. README 与 `tools/pc-overlay/` 脚本清单双向一致：目录里每个 `.ps1` / `.cmd` 都要在 README 里出现，README「PC 端替代方案」一节里点名的 `.ps1` 必须真实存在（防删了旧监视器，文档还留着引用）
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

@@ -4,15 +4,18 @@
 
     特点：
       - 1 秒采样一次，读取 SurfaceFlinger 真实帧数，不装 App、不改游戏
+      - 显示 FPS / 刷新率 / 5% 低帧 / 抖动% / 大核频率 / 电池温度 + 最近 180 秒曲线
+        （原 dfm-fps-monitor.ps1 的抖动%、大核 GHz 已并进来，旧监视器 2026-12-16 删除）
       - 断线自恢复：USB / 无线调试掉线后自动重连，不用管
       - 锁定游戏图层，避免图层切换导致的读数跳变
-      - 断点续跑：长时间挂着即可，CSV 按天写
+      - 断点续跑：长时间挂着即可，CSV 按天写（跨午夜自动换新一天的文件）
       - 托盘图标可显示/隐藏，位置会记住
 
     用法：
         pwsh -File .\dfm-fps-overlay.ps1                  # 浮窗（默认）
         pwsh -File .\dfm-fps-overlay.ps1 -Console         # 纯命令行
         pwsh -File .\dfm-fps-overlay.ps1 -IntervalMs 2000 # 想更省资源就 2 秒一次
+        pwsh -File .\dfm-fps-overlay.ps1 -Csv out.csv     # 指定 CSV（默认 fps-logs\fps-YYYYMMDD.csv）
 #>
 [CmdletBinding()]
 param(
@@ -168,6 +171,18 @@ function Get-BatteryTemp {
     $out = Invoke-Shell -Command "dumpsys battery | grep -i temperature"
     $m = [regex]::Match($out, 'temperature:\s*(\d+)')
     if ($m.Success) { return [math]::Round([int]$m.Groups[1].Value / 10.0, 1) }
+    return $null
+}
+
+function Get-CpuGHz {
+    # 大核当前频率（GHz）：不写死 policy7，取所有 cpufreq 策略当前频率的最大值；
+    # 没有 policy 目录的老内核退回 cpu*/cpufreq。读不到返回 $null
+    $out = Invoke-Shell -Command 'cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq 2>/dev/null | sort -n | tail -1'
+    $m = [regex]::Match($out, '(\d{4,})')
+    if ($m.Success) {
+        $ghz = [math]::Round([int64]$m.Groups[1].Value / 1000000.0, 2)
+        if ($ghz -gt 0) { return $ghz }
+    }
     return $null
 }
 
@@ -368,10 +383,12 @@ $prevTotal = $null
 $prevJank = $null
 $prevTime = $null
 $temp = $null
+$cpuGHz = $null
 $tick = 0
 $failStreak = 0
 $low5 = $null
 $fps = $null
+$jankRate = $null
 $hz = 0
 $lastClear = Get-Date
 $zeroStreak = 0
@@ -418,6 +435,8 @@ while (-not $script:ExitRequested) {
         if ($tick % 5 -eq 1) {
             $t = Get-BatteryTemp
             if ($null -ne $t) { $temp = $t }
+            $c = Get-CpuGHz
+            if ($null -ne $c) { $cpuGHz = $c }
         }
 
         $deltaNow = -1
@@ -432,6 +451,8 @@ while (-not $script:ExitRequested) {
                 $sampleOk = ($dt -ge 0.4 -and $dt -le 4.0 -and $fpsCand -ge 5 -and $fpsCand -le 180)
                 if ($sampleOk) {
                     $fps = $fpsCand
+                    # 抖动帧占比（原 dfm-fps-monitor.ps1 的"抖动%"）：这一拍 jankyFrames 增量 / 新增帧数
+                    $jankRate = if ($dj -ge 0) { [math]::Round(100.0 * $dj / $df, 1) } else { $null }
                     $null = $script:History.Add([double]$fps)
                     while ($script:History.Count -gt $script:MaxHistory) { $script:History.RemoveAt(0) }
 
@@ -480,7 +501,9 @@ while (-not $script:ExitRequested) {
 
         if ($null -ne $fps) {
             if ($Console) {
-                Write-Host ("[{0}] FPS {1,6} | {2,3}Hz | 5%低 {3,6} | 电池 {4}C" -f (Get-Date).ToString('HH:mm:ss'), $fps, $hz, $low5, $temp)
+                $jankText = if ($null -eq $jankRate) { '-' } else { "$jankRate%" }
+                $cpuText = if ($null -eq $cpuGHz) { '-' } else { "$cpuGHz" }
+                Write-Host ("[{0}] FPS {1,6} | {2,3}Hz | 5%低 {3,6} | 抖动 {4,6} | 大核 {5}GHz | 电池 {6}C" -f (Get-Date).ToString('HH:mm:ss'), $fps, $hz, $low5, $jankText, $cpuText, $temp)
             }
             $rowTime = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
             if ($csvAuto) {
@@ -507,6 +530,8 @@ while (-not $script:ExitRequested) {
                 $status.Text = '运行中'
                 $status.ForeColor = [System.Drawing.Color]::FromArgb(140, 200, 150)
                 $info = "5%低帧 $low5"
+                if ($null -ne $jankRate) { $info += "   抖动 $jankRate%" }
+                if ($null -ne $cpuGHz) { $info += "   大核 $cpuGHz GHz" }
                 if ($null -ne $temp) { $info += "   电池 $temp°C" }
                 $lblInfo.Text = $info
             }
