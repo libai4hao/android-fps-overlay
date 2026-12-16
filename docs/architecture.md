@@ -417,6 +417,8 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 5. `canRequestPackageInstalls()` 为假时跳 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`（`package:` 本应用），授权后返回再点安装；
 6. `ACTION_VIEW` + `application/vnd.android.package-archive` 交给系统安装器，读权限通过 `FLAG_GRANT_READ_URI_PERMISSION` 临时授予 `UpdateProvider`。
 
+更新状态（`UPD_*`、`updBusy`、`updCancel` 等）是 `SettingsActivity` 的**进程级静态字段**，页面只通过弱引用挂着当前存活实例，后台线程改完状态统一 `notifyUpdate()` 到主线程重画。效果：下载中退出设置页不会取消任务，再进来能接上实时进度，也不会回到空闲再点一次「下载并安装」；`AppUpdate.download()` 里另有进程级 `downloading` 锁兜底，同一时刻只允许一个线程写 `app.apk.part`。已下载状态（`UPD_DOWNLOADED`）主按钮是「安装 X」，旁边保留次要按钮「重新检查」——重新检查发现同一版本且缓存包还在时仍停在已下载状态，不强制重下；缓存被系统清掉则退回「检查更新」。
+
 `UpdateProvider` 只读：`exported=false`、`grantUriPermissions=true`，uri 只认 `content://com.libai4hao.fpsoverlay.update/app.apk` 一条，`openFile` 只允许 `"r"`，目标用 `getCanonicalFile` 钉死在 `cache/update/app.apk`；没有 AndroidX 的 FileProvider，这几条就是路径越权的全部边界。
 
 隐私影响：1.7.x 的「不申请网络权限」不再成立——manifest 新增 `INTERNET` 与 `REQUEST_INSTALL_PACKAGES`。网络只在点「检查更新」时访问 github.com / api.github.com（全 HTTPS，重定向手动逐跳校验协议，最多 5 跳），不轮询、不后台上报；不采集也不上传任何本地数据。装成新包后由系统发 `MY_PACKAGE_REPLACED`，`BootReceiver` 照旧把浮层服务拉起来。

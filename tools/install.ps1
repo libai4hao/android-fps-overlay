@@ -169,7 +169,7 @@ try {
 
     Write-Step '3/5 安装 APK（保留数据）'
     if ($apkVersion -and $installed -and (Compare-VersionString -Left $installed -Right $apkVersion) -eq 0 -and -not $Force) {
-        Write-Host "   手机已经是 $installed，跳过装包（-Force 可重装）"
+        Write-Host "   手机已经是 $installed，跳过装包（-Force 可重装；只比 versionName，换过签名或来源不同也请加 -Force）"
     } else {
         $apkArgs = @{ Apk = $apkFull; Adb = $adb; Serial = $dev }
         if ($UninstallLegacy) { $apkArgs['UninstallLegacy'] = $true }

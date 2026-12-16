@@ -152,8 +152,27 @@ final class AppUpdate {
      * 下载并校验：先取 app.apk.sha256，再流式下到 app.apk.part 并同步算 SHA-256，
      * 对不上就删掉半成品报错；对上了才改名成 app.apk 并写 version.txt。
      * 任何失败/取消都不会在缓存里留下半个"可安装"的包。
+     *
+     * 进程级单飞：同一时刻只允许一个下载写 app.apk.part（设置页里 updBusy 是第一道闸，
+     * 这里是兜底，任何调用方都不会把同一个 .part 写坏）。
      */
+    private static volatile boolean downloading;
+
     static void download(Context c, Release r, Progress p, Cancel cancel) throws Exception {
+        synchronized (AppUpdate.class) {
+            if (downloading) throw new IOException("已有更新包正在下载，请等它结束");
+            downloading = true;
+        }
+        try {
+            downloadInternal(c, r, p, cancel);
+        } finally {
+            synchronized (AppUpdate.class) {
+                downloading = false;
+            }
+        }
+    }
+
+    private static void downloadInternal(Context c, Release r, Progress p, Cancel cancel) throws Exception {
         String expected = fetchExpectedSha(r.shaUrl);
         File dir = updateDir(c);
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法创建缓存目录");

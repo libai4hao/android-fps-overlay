@@ -431,12 +431,13 @@ $updProvider = Read-Text 'app/src/com/libai4hao/fpsoverlay/UpdateProvider.java'
 $updHttpsOk = ($updApp -match '"https"') -and ($updApp -match '只允许 https') -and
               ($updApp -match 'parseSha256') -and ($updApp -match 'expected\.equals\(actual\)')
 $updProviderOk = ($updProvider -match '"r"\.equals\(mode\)') -and ($updProvider -match 'getCanonicalFile')
-$updRepoOk = ($updPolicy -match 'libai4hao/android-fps-overlay') -and ($manifest -match '1\.8\.0|1\.8\.\d+')
+# 版本号一致性由上面第 1 条（manifest versionName == 最新 CHANGELOG 标题）保证，这里不再钉死某个版本号
+$updRepoOk = ($updPolicy -match 'libai4hao/android-fps-overlay')
 $updDoc = ($readme -match '检查更新') -and ($arch -match '应用内更新') -and
           (-not ($readme -match '应用不申请网络权限'))
 Check '应用内更新：清单权限/只读 provider/HTTPS+sha256/文档一致' `
     ($updManifestOk -and $updHttpsOk -and $updProviderOk -and $updRepoOk -and $updDoc) `
-    "清单=$updManifestOk HTTPS+sha=$updHttpsOk provider=$updProviderOk 仓库/版本=$updRepoOk 文档=$updDoc"
+    "清单=$updManifestOk HTTPS+sha=$updHttpsOk provider=$updProviderOk 仓库=$updRepoOk 文档=$updDoc"
 
 # ---------- 21 一键安装：tools/install.ps1（+ install.cmd）串起装包/权限/部署 ----------
 # 一键安装的价值就在"一步到位"：少调 install-apk（换签名丢数据）、少调 start-mobile

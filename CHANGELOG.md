@@ -10,11 +10,12 @@
 
 - **应用内更新（设置 → 应用更新）**：点「检查更新」才会联网（只在手动触发时访问 GitHub API，平时不联网、不后台上报）→ 取最新 Release → 有比当前 `versionName` 新的版本时显示「下载并安装」→ 下载 `app.apk` 到 `cache/update/` 并核对 `app.apk.sha256`（流式 SHA-256，对不上就丢弃半成品）→ 比对安装包与本机签名一致 → 交给系统安装器覆盖安装。首次安装会跳转「安装未知应用」授权页（`REQUEST_INSTALL_PACKAGES`），允许后返回再点一次即可；系统安装器仍会再让用户确认一次。覆盖安装保留悬浮窗权限、位置与历史；装完由 `MY_PACKAGE_REPLACED` 照旧自动拉起浮层。
 - **`tools/install.ps1`（双击 `tools/install.cmd`）一键安装**：新手机 / 重装一步到位——不需要 `gh` CLI，直接用 HTTPS 直链取最新 Release 的 `app.apk` 与 `app.apk.sha256` 并核对 SHA-256 → 调 `install-apk.ps1` 保数据装包（换签名自动备份/恢复位置与历史）→ 悬浮窗权限没开就跳到手机设置页并轮询等你打开（默认等 90 秒）→ 调 `start-mobile.ps1` 推送 8 个设备端文件、打开采集、拉起浮层并自检。支持 `-Apk`（本地包）、`-Tag`（指定版本）、`-Serial`、`-Package`、`-Force`、`-PermissionWaitSeconds` 等。
-- **可分享的安装包路径**：设置页「应用更新」说明文案与隐私说明同步更新——应用现在申请 `INTERNET`（仅用于手动检查更新）与 `REQUEST_INSTALL_PACKAGES`；`UpdateProvider` 以 `exported=false` + `grantUriPermissions=true` 只读地把自己缓存里的 `app.apk` 临时授权给系统安装器，不改动其他导出入口。
+- **权限与隐私边界更新**：设置页「应用更新」说明文案与隐私说明同步更新——应用现在申请 `INTERNET`（仅用于手动检查更新）与 `REQUEST_INSTALL_PACKAGES`；`UpdateProvider` 以 `exported=false` + `grantUriPermissions=true` 只读地把自己缓存里的 `app.apk` 临时授权给系统安装器，不改动其他导出入口。
 
 **修复 / 加固**
 
 - 应用内安装前先比签名：本地调试签名或改过的包会被提前拦下并提示改用电脑端 `tools/install.ps1`，不用等系统安装器报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。
+- 更新状态改为进程级并加单飞锁：下载中退出设置页再进来能看到实时进度（不会再冒出一个空闲的「下载并安装」和原线程抢同一个 `app.apk.part`）；已下载好新版时保留「重新检查」，期间要是又发了更新的 Release 不用先装旧的。
 - 下载只允许 https，重定向逐跳校验协议（最多 5 跳）；`sha256` 校验和解析失败即拒装；进度/取消不会在缓存里留下"可安装"的半成品。
 - `tools/update.ps1` 的 `sha256` 解析与悬浮窗授权判断改用 `Common.ps1` 的同名纯函数（与一键安装共用一份口径）。
 
