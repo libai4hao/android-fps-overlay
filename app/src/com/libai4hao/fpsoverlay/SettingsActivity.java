@@ -85,6 +85,8 @@ public class SettingsActivity extends Activity {
     private static volatile String updCachedVersion = "";
     private static volatile boolean updCancel;
     private static volatile boolean updBusy;
+    /** 「安装」点下后正在后台比签名，防连点拉起两次系统安装器 */
+    private static volatile boolean updInstalling;
     /** 当前还活着的设置页（弱引用：退出后自动失效，后台线程不会攥着旧 Activity 不放） */
     private static java.lang.ref.WeakReference<SettingsActivity> updScreen;
     private TextView updStatus;
@@ -692,7 +694,7 @@ public class SettingsActivity extends Activity {
     }
 
     private void doInstall() {
-        File apk = AppUpdate.apkFile(this);
+        final File apk = AppUpdate.apkFile(this);
         if (!apk.isFile()) {
             updState = UPD_ERROR;
             updMsg = "安装包不在了（可能被系统清理），请重新下载";
@@ -712,22 +714,41 @@ public class SettingsActivity extends Activity {
             }
             return;
         }
-        String problem = AppUpdate.signatureProblem(this, apk);
-        if (problem != null) {
-            updState = UPD_ERROR;
-            updMsg = problem;
-            renderUpdate();
-            return;
+        synchronized (UPD_LOCK) {
+            if (updInstalling) return;
+            updInstalling = true;
         }
-        try {
-            startActivity(AppUpdate.installIntent());
-            updMsg = "已交给系统安装器：按提示点「安装」；装完会自动重新拉起浮层";
-            renderUpdate();
-        } catch (Throwable t) {
-            updState = UPD_ERROR;
-            updMsg = "拉起系统安装器失败：" + AppUpdate.describe(t);
-            renderUpdate();
-        }
+        // 签名比对要解包读证书，放后台线程做，不卡主线程
+        final android.content.Context app = getApplicationContext();
+        updMsg = "正在校验安装包签名…";
+        renderUpdate();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String problem = AppUpdate.signatureProblem(app, apk);
+                UPD_MAIN.post(new Runnable() {
+                    @Override public void run() {
+                        synchronized (UPD_LOCK) {
+                            updInstalling = false;
+                        }
+                        SettingsActivity a = liveScreen();
+                        if (problem != null) {
+                            updState = UPD_ERROR;
+                            updMsg = problem;
+                            if (a != null && !a.isFinishing()) a.renderUpdate();
+                            return;
+                        }
+                        try {
+                            app.startActivity(AppUpdate.installIntent());
+                            updMsg = "已交给系统安装器：按提示点「安装」；装完会自动重新拉起浮层";
+                        } catch (Throwable t) {
+                            updState = UPD_ERROR;
+                            updMsg = "拉起系统安装器失败：" + AppUpdate.describe(t);
+                        }
+                        if (a != null && !a.isFinishing()) a.renderUpdate();
+                    }
+                });
+            }
+        }, "update-verify").start();
     }
 
     /** collect.txt：off = 用户停掉了采集；其余（含文件不存在）都按 on */
