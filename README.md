@@ -22,6 +22,7 @@
 - **口径明确**：显示的是「该图层每秒真正上屏的帧数」，不是面板刷新率
 - **可切换**（1.7.0 起）：极简 / 标准 / 图表三档，默认极简；第二行的 `帧16.7ms` 是帧间隔 P95，与网络延时无关（见[显示形态](#显示形态)）
 - **能回看**（1.5.0 起）：打开 App 就是历史页，按时间 / 游戏 / 低帧筛；点一局看低帧段；明细与汇总都能导出 CSV（走系统文件选择器，零权限）
+- **能自己装新版**（1.8.0 起）：设置 → 应用更新 → 「检查更新」。只在你点它时联网：取 GitHub 最新 Release，下载 `app.apk` 并核对 sha256 与签名，再交给系统安装器覆盖安装（悬浮窗权限与历史数据保留）
 
 ## 显示形态
 
@@ -79,6 +80,8 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
    自检不只看"东西在不在"：读数还要格式合法、6 秒内更新过；连更新时间都取不到时按"未知"处理，同样不算通过。失败会以退出码 1 指出卡在哪一项
 5. **进游戏**：屏幕左上角出现小数字；退到桌面或读数失效（超过 6 秒没更新）浮层自动隐藏
 
+想一步到位（新手机 / 重装）：双击 `tools\install.cmd`（即 `tools\install.ps1`）——下载最新 Release 的 APK 并核对 sha256 → 保数据装包 → 打开悬浮窗权限页并等你打开 → 推送采集脚本、拉起浮层并自检。上面的第 2–4 步它都替你做（换签名时自动备份/恢复位置与历史），不需要 `gh` CLI。已经部署过只想升级 APK 时用 `tools\update.ps1`，或者直接在手机上点 设置 → 应用更新 → 「检查更新」（1.8.0 起，详见 [docs/build.md](docs/build.md#应用内更新180)）。
+
 不想连电脑的话，第 4 步可以换成手机本地启动（1.6.0 起）：手机装 [Shizuku](https://shizuku.rikka.app/) 并启动服务 → 打开 App → 设置 → **免电脑启动** → 点「用 Shizuku 启动采集」。它会授权一次、把随包脚本部署到 `/data/local/tmp` 并起守护，判活仍看 `fpsd.beat`。注意无 root 时 Shizuku 每次重启都要重新启动一次，所以这是"免电脑启动"，不是"开机自启"。
 
 脚本不写死任何路径和设备，`-Serial` / `-Package` 参数可覆盖（`-Package` 可空格分隔写多个游戏，只采前台那个）；只装了 `adb` 没配环境变量也能自动探测常见安装位置。
@@ -127,6 +130,7 @@ CSV 共十列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,p
 - **P95 有约 10 秒的滞后**：帧间隔/上屏延迟的 P95 是 10 秒滑动窗口的统计（1 秒窗口帧数太少、百分位不稳）。看"刚刚这一下卡不卡"用 `fps`/`note`，看整体手感用 `interval_p95`/`latency_p95`
 - **通知被关掉不影响浮层**：Android 13 起通知是运行时权限，首次打开会申请一次；拒绝后前台服务与浮层照常工作，只是通知栏没有常驻条目。通知栏那条带一个「关闭浮层」按钮（1.4.9 起），点它等于在菜单里选「关闭浮层」，`pos.txt` 一起写成 `off`，看护脚本不会再把浮层拉起来
 - **对局中偶发的 30 帧段来自系统切刷新率**：一加的场景策略会直接把游戏切到 60Hz（`OplusVrrScenePolicy`），持续 2–6 秒，CSV 里表现为 `fps≈30 / hz=60`。判断与缓解见 [docs/troubleshooting.md](docs/troubleshooting.md)
+- **应用内更新只能覆盖同签名的包**：手机上的包是发布签名时，应用内下载的发布包可直接覆盖；本地调试签名（或改过的包）会被签名校验提前拦下并提示，请改用电脑端 `tools\install.ps1`
 - **结算界面 ≈30 帧，别算进对局均值**：打完后停在结算/仓库界面，游戏锁 30fps、屏幕跑 60Hz，这段会明显拉低平均帧
 
 ## 目录结构
@@ -207,15 +211,17 @@ pwsh -File tools\publish-lanzou.ps1 -Tag v1.4.8            # 正式上传并回�
 
 ## 隐私
 
-- 应用不申请网络权限，不联网、不上传
+- 应用只在 设置 → 应用更新 → 「检查更新」里访问网络（`INTERNET` 权限只用于这一件事）：手动点一次才访问 GitHub API 与该仓库的 Release 资产（全 HTTPS，核对 sha256）；平时不联网、不后台检查、不上传任何数据
+- 应用内更新会申请「安装未知应用」（`REQUEST_INSTALL_PACKAGES`），只用于把下载并校验过的 `app.apk` 交给系统安装器，装不装仍由系统弹窗让你确认
 - 采集脚本只读系统统计，写入的文件留在手机本地
 - 仓库内不含任何设备序列号、IP、SSID、账号等标识
 
-对外只暴露三个入口：
+对外只暴露以下入口：
 
 - `MainActivity`：launcher 入口（普通打开转历史页）与 `--ez silent` 静默拉起；**不接受位置命令**（1.7.11 起）；
 - `WakeReceiver`：给 adb 用的唤醒 / 命令广播（`--es pos off` 等）。manifest 上挂 `android:permission="android.permission.DUMP"`——这是 signature|privileged 权限，只有 shell/root 持有，普通应用发不进来，所以它不能被第三方应用用来唤醒浮层或改位置；
-- `ShizukuProvider`（1.6.0 起）：Shizuku 客户端握手用的 provider，`exported=true` 但挂着 `android.permission.INTERACT_ACROSS_USERS_FULL`（signature|privileged），只有系统与 Shizuku 的 shell 进程够得着；它只做 binder 握手，不读也不写任何数据。
+- `ShizukuProvider`（1.6.0 起）：Shizuku 客户端握手用的 provider，`exported=true` 但挂着 `android.permission.INTERACT_ACROSS_USERS_FULL`（signature|privileged），只有系统与 Shizuku 的 shell 进程够得着；它只做 binder 握手，不读也不写任何数据；
+- `UpdateProvider`（1.8.0 起）：应用内更新用的只读 provider，`exported=false`、`grantUriPermissions=true`，只认 `content://com.libai4hao.fpsoverlay.update/app.apk` 一条路径、只读 `cache/update/app.apk`；只有拿到安装 Intent 临时读权限的系统安装器打得开。
 
 ## 许可
 

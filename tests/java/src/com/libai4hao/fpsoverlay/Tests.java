@@ -36,6 +36,7 @@ public final class Tests {
             historyLow();
             historyLowWithDroppedBeats();
             historyExport();
+            updatePolicy();
         } finally {
             deleteTree(root);
         }
@@ -480,6 +481,37 @@ public final class Tests {
                 HistoryStore.summaryName("20261207", "20261211"));
         eq("history/session_name", "fps-dfm-20261211-1500.csv",
                 HistoryStore.sessionName("20261211", "com.tencent.tmgp.dfm", "15:00:00"));
+    }
+
+    /** 应用内更新：标签 → 版本、版本比较边界、sha256 校验和解析、大小格式 */
+    private static void updatePolicy() {
+        eq("update/tag_v", "1.8.0", UpdatePolicy.versionFromTag("v1.8.0"));
+        eq("update/tag_plain", "1.8", UpdatePolicy.versionFromTag(" 1.8 "));
+        eq("update/tag_upper_v", "2.0.0", UpdatePolicy.versionFromTag("V2.0.0"));
+        eq("update/tag_empty", "", UpdatePolicy.versionFromTag(null));
+        eq("update/tag_bare_v", "", UpdatePolicy.versionFromTag("v"));
+        eq("update/tag_suffix", "", UpdatePolicy.versionFromTag("v1.8.0-rc1"));
+        eq("update/tag_empty_part", "", UpdatePolicy.versionFromTag("v1..8"));
+        ok("update/newer_minor", UpdatePolicy.isNewer("1.8.0", "1.7.11"));
+        ok("update/newer_numeric_not_lexical", UpdatePolicy.isNewer("1.10.0", "1.9.0"));
+        ok("update/newer_extra_zero_equal", !UpdatePolicy.isNewer("1.8", "1.8.0"));
+        ok("update/newer_same", !UpdatePolicy.isNewer("1.8.0", "1.8.0"));
+        ok("update/newer_older", !UpdatePolicy.isNewer("1.7.10", "1.7.11"));
+        ok("update/newer_bad_remote", !UpdatePolicy.isNewer("", "1.7.11"));
+        ok("update/newer_bad_local", !UpdatePolicy.isNewer("1.8.0", "dev"));
+        ok("update/newer_big_segment", UpdatePolicy.isNewer("1.100000000000000000000", "1.99999999999999999999"));
+        String sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        eq("update/sha256_abc", sha, UpdatePolicy.sha256Hex("abc".getBytes(Charset.forName("UTF-8"))));
+        eq("update/sha_sidecar", sha, UpdatePolicy.parseSha256(sha + "  app.apk\n"));
+        eq("update/sha_sidecar_upper", sha, UpdatePolicy.parseSha256(sha.toUpperCase(java.util.Locale.US)));
+        eq("update/sha_bad_short", "", UpdatePolicy.parseSha256("abc  app.apk"));
+        eq("update/sha_bad_char", "", UpdatePolicy.parseSha256(sha.substring(0, 63) + "g  app.apk"));
+        eq("update/sha_empty", "", UpdatePolicy.parseSha256("  \n"));
+        eq("update/sha_null", "", UpdatePolicy.parseSha256(null));
+        eq("update/size_bytes", "512 B", UpdatePolicy.formatSize(512));
+        eq("update/size_kb", "310 KB", UpdatePolicy.formatSize(317102));
+        eq("update/size_mb", "1.5 MB", UpdatePolicy.formatSize(1572864));
+        eq("update/size_negative", "-", UpdatePolicy.formatSize(-1));
     }
 
     private static void eq(String name, Object want, Object got) {

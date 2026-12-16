@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.libai4hao.fpsoverlay"
-    android:versionCode="35"
-    android:versionName="1.7.11">
+    android:versionCode="36"
+    android:versionName="1.8.0">
 
     <!-- target 34：Android 14 起前台服务必须声明类型，否则启动即崩
          （MissingForegroundServiceTypeException）。这个服务是常驻悬浮窗读数，
@@ -17,6 +17,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- 1.8.0 应用内更新：只在设置页手动点「检查更新」时访问 GitHub API 与 Release 资产（全 HTTPS）；
+         平时不联网、不后台上报。REQUEST_INSTALL_PACKAGES 用于把下载校验过的 app.apk
+         交给系统安装器覆盖安装（系统仍会再让用户确认一次）。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Shizuku：免电脑在手机本地执行 shell（dumpsys 需要 shell 身份）。
          权限由 Shizuku 应用声明，用户授权一次；未安装/未运行/未授权时 App 全部照旧，
@@ -55,6 +61,16 @@
         <meta-data
             android:name="moe.shizuku.client.V3_SUPPORT"
             android:value="true" />
+
+        <!-- 1.8.0 应用内更新包只读 provider：没有 AndroidX 就没有 FileProvider，自己写一个。
+             只认 content://<authority>/app.apk 一条路径，只读 cache/update/app.apk。
+             exported=false + grantUriPermissions=true：外部应用直接访问被拒，
+             只有系统安装器凭安装 Intent 上临时授予的读权限能打开它。 -->
+        <provider
+            android:name=".UpdateProvider"
+            android:authorities="com.libai4hao.fpsoverlay.update"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <!-- 入口分发：命令/静默模式处理完立刻 finish，普通打开转 HistoryActivity。
              不再 excludeFromRecents：1.5.0 起它会 finish 掉自己，任务根变成历史页，

@@ -386,7 +386,8 @@ HistoryActivity   历史列表：时间（今天 / 昨天 / 近 7 天 / 选日�
                   只看低帧开关；底部两个导出按钮（明细 / 汇总）
 SessionActivity   单局详情：摘要 + 低帧段列表，可只导出这一局
 SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭浮层、停止/恢复采集、
-                  免电脑启动（Shizuku）、
+                  免电脑启动（Shizuku）、应用更新（1.8.0：检查 GitHub 最新 Release →
+                  下载校验 sha256/签名 → 系统安装器）、
                   状态自检（悬浮窗/通知权限、浮层服务、采集脚本、Shizuku 四态、
                   历史文件数与体积、最新数据时间）
 ```
@@ -401,6 +402,23 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 
 `采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）。
 
-数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，164 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
+数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，190 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
 
 导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。
+
+## 13. 应用内更新（1.8.0）
+
+设置页「应用更新」把升级做成手机上的两步（检查 → 下载并安装），全部只用手动触发：
+
+1. `AppUpdate.fetchLatest()` GET `https://api.github.com/repos/libai4hao/android-fps-overlay/releases/latest`（10s 连接 / 15s 读取超时），取 `tag_name`、`app.apk` 与 `app.apk.sha256` 两个资产的 `browser_download_url` 与大小；标签经 `UpdatePolicy.versionFromTag` 规范化；
+2. `UpdatePolicy.isNewer(remote, local)` 按数字段比较 `versionName`（比不出来、相同、更旧都不提示更新）；
+3. 点「下载并安装」：先取 `app.apk.sha256`（`UpdatePolicy.parseSha256` 必须给出 64 位十六进制），再流式下载到 `cache/update/app.apk.part` 边下边算 SHA-256，对不上就删掉半成品；对上了改名成 `cache/update/app.apk` 并写 `version.txt`（下载进度/取消只改 UI 状态，不留半截"可安装"的包）；
+4. `signatureProblem()` 用 `GET_SIGNING_CERTIFICATES`（API 26–27 退化到 `GET_SIGNATURES`）比对本机包与下载包的签名摘要：不一致（调试签名、改过的包）提前说明并建议用 PC 端 `tools/install.ps1`，不等系统安装器报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`；
+5. `canRequestPackageInstalls()` 为假时跳 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`（`package:` 本应用），授权后返回再点安装；
+6. `ACTION_VIEW` + `application/vnd.android.package-archive` 交给系统安装器，读权限通过 `FLAG_GRANT_READ_URI_PERMISSION` 临时授予 `UpdateProvider`。
+
+`UpdateProvider` 只读：`exported=false`、`grantUriPermissions=true`，uri 只认 `content://com.libai4hao.fpsoverlay.update/app.apk` 一条，`openFile` 只允许 `"r"`，目标用 `getCanonicalFile` 钉死在 `cache/update/app.apk`；没有 AndroidX 的 FileProvider，这几条就是路径越权的全部边界。
+
+隐私影响：1.7.x 的「不申请网络权限」不再成立——manifest 新增 `INTERNET` 与 `REQUEST_INSTALL_PACKAGES`。网络只在点「检查更新」时访问 github.com / api.github.com（全 HTTPS，重定向手动逐跳校验协议，最多 5 跳），不轮询、不后台上报；不采集也不上传任何本地数据。装成新包后由系统发 `MY_PACKAGE_REPLACED`，`BootReceiver` 照旧把浮层服务拉起来。
+
+已知边界：GitHub API 未登录限额 60 次/小时/IP（手动点一次远远够）；GitHub 不可达时给的是「连不上 GitHub / 超时」提示，可换网络或走 PC 端 `tools/install.ps1`；系统缓存可能清掉已下载的包（重新下载即可，`version.txt` 缺失时不会误报「已下载」）。

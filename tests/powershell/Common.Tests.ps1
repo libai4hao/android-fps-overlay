@@ -693,3 +693,66 @@ Describe 'Select-HistoryFreshLines' {
         $r.Dropped | Should -Be 1
     }
 }
+
+Describe 'Get-GitHubReleaseAssetUrl' {
+    It 'latest 用 /releases/latest/download/<asset>' {
+        Get-GitHubReleaseAssetUrl -Repo 'o/r' -Asset 'app.apk' |
+            Should -Be 'https://github.com/o/r/releases/latest/download/app.apk'
+    }
+
+    It '指定标签用 /releases/download/<tag>/<asset>' {
+        Get-GitHubReleaseAssetUrl -Repo 'o/r' -Asset 'app.apk.sha256' -Tag 'v1.8.0' |
+            Should -Be 'https://github.com/o/r/releases/download/v1.8.0/app.apk.sha256'
+    }
+
+    It '空标签按 latest 处理' {
+        Get-GitHubReleaseAssetUrl -Repo 'o/r' -Asset 'app.apk' -Tag '' |
+            Should -Be 'https://github.com/o/r/releases/latest/download/app.apk'
+    }
+
+    It '仓库名带 .. 或不是 owner/repo 直接拒绝' {
+        { Get-GitHubReleaseAssetUrl -Repo 'o/r/../evil' -Asset 'app.apk' } | Should -Throw
+        { Get-GitHubReleaseAssetUrl -Repo '../evil' -Asset 'app.apk' } | Should -Throw
+        { Get-GitHubReleaseAssetUrl -Repo 'o r' -Asset 'app.apk' } | Should -Throw
+    }
+
+    It '标签或资产名想拼路径直接拒绝' {
+        { Get-GitHubReleaseAssetUrl -Repo 'o/r' -Asset 'app.apk' -Tag '../../x' } | Should -Throw
+        { Get-GitHubReleaseAssetUrl -Repo 'o/r' -Asset 'a b.apk' } | Should -Throw
+        { Get-GitHubReleaseAssetUrl -Repo 'o/r' -Asset '..' } | Should -Throw
+    }
+}
+
+Describe 'ConvertFrom-Sha256Text' {
+    It 'sha256sum 格式取首 token 并转小写' {
+        $h = 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD'
+        ConvertFrom-Sha256Text -Text "$h  app.apk`n" | Should -Be $h.ToLowerInvariant()
+    }
+
+    It '只有哈希本身也认' {
+        $h = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+        ConvertFrom-Sha256Text -Text $h | Should -Be $h
+    }
+
+    It '太短、含非十六进制、空与 null 一律空串（调用方必须拒装）' {
+        ConvertFrom-Sha256Text -Text 'abc  app.apk' | Should -Be ''
+        ConvertFrom-Sha256Text -Text ('0' * 63 + 'g  app.apk') | Should -Be ''
+        ConvertFrom-Sha256Text -Text '   ' | Should -Be ''
+        ConvertFrom-Sha256Text -Text $null | Should -Be ''
+    }
+}
+
+Describe 'Test-OverlayPermissionAllowed' {
+    It 'allow 输出为已授权' {
+        Test-OverlayPermissionAllowed -AppOpsOutput 'SYSTEM_ALERT_WINDOW: allow' | Should -BeTrue
+        Test-OverlayPermissionAllowed -AppOpsOutput 'SYSTEM_ALERT_WINDOW: allow; time=+1s' | Should -BeTrue
+    }
+
+    It 'deny / ignore / 空 / 无此权限项都算未授权' {
+        Test-OverlayPermissionAllowed -AppOpsOutput 'SYSTEM_ALERT_WINDOW: deny' | Should -BeFalse
+        Test-OverlayPermissionAllowed -AppOpsOutput 'SYSTEM_ALERT_WINDOW: ignore' | Should -BeFalse
+        Test-OverlayPermissionAllowed -AppOpsOutput 'No operations.' | Should -BeFalse
+        Test-OverlayPermissionAllowed -AppOpsOutput '' | Should -BeFalse
+        Test-OverlayPermissionAllowed -AppOpsOutput $null | Should -BeFalse
+    }
+}

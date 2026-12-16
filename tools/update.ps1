@@ -103,7 +103,8 @@ if ($Apk) {
     if (-not (Test-Path -LiteralPath $apkFull)) { throw "下载失败：$apkFull 不存在" }
     $shaFile = Join-Path $tmp 'app.apk.sha256'
     if (Test-Path -LiteralPath $shaFile) {
-        $want = ((Get-Content -LiteralPath $shaFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+        $want = ConvertFrom-Sha256Text -Text (Get-Content -LiteralPath $shaFile -Raw)
+        if (-not $want) { throw "app.apk.sha256 格式不对：$shaFile" }
         $got = (Get-FileHash -LiteralPath $apkFull -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($want -ne $got) { throw "下载包 sha256 与发布值不一致：$got != $want" }
         Write-Step "sha256 一致：$got"
@@ -141,7 +142,7 @@ $nowVersion = Get-InstalledVersion
 Add-Result '版本' ([bool]$nowVersion) $nowVersion
 
 $op = Invoke-Shell "appops get $appPkg SYSTEM_ALERT_WINDOW"
-$permOk = ($op -match 'allow')
+$permOk = Test-OverlayPermissionAllowed -AppOpsOutput $op
 Add-Result '悬浮窗权限' $permOk ($(if ($permOk) { 'allow（不重装就不会丢）' } else { '未授权：需要手动开一次' }))
 
 $pos = Invoke-Shell "cat $posPath 2>/dev/null"

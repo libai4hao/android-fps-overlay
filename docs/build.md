@@ -157,6 +157,30 @@ pwsh -File tools\install-apk.ps1 build\app.apk -UninstallLegacy  # 顺手卸掉�
 - **包名换过一次**：1.7.5 起是 `com.libai4hao.fpsoverlay`，1.7.4 及更早是 `com.doubao.fpsoverlay`。这是两个互不相干的 App，从旧包升级必须 `adb uninstall com.doubao.fpsoverlay` 再装新鲜包。不卸载其实也能装上，但两版共用 `/data/local/tmp` 下的 `fpsd.sh`、`fpsd.pid`、`fpsd.beat`、`fps.txt`：后起的采集进程会被单实例自检让位，旧版浮层念的是自己目录里的旧文件，现场表现是"旧版点得开但没有数"，很容易被当成新版的 bug。`install-apk.ps1` 会先探旧包再决定是否提示，要连带卸载就加 `-UninstallLegacy`。
 - **签名换过两次**：v1.2 及更早的发布包是 CI 当场生成的调试签名；**1.7.3 又换过一次**（旧 keystore 的口令确认找不回来，`keytool` 直接报 `keystore password was incorrect`）。所以 1.7.2 及更早 → 1.7.3 及以后，必须卸载一次再装。`install-apk.ps1` 会自动认出这条路径并备份/恢复 `pos.txt`、`history/`、`mode.txt`（见上表）——但**1.7.3 当时还没有这层备份**，如果是从那个版本升上来的，历史 CSV 已经随卸载清掉了。之后同签名的版本都能直接覆盖安装；新 keystore 与口令务必离线存两份（`D:\keys` 一份、离线介质或密码管理器一份），**别再换第三次**。
 
+## 一键安装（`tools/install.ps1`，1.8.0）
+
+新手机或重装时不用再把「装包 → 开权限 → 部署脚本」拆成三步：
+
+```powershell
+pwsh -File tools\install.ps1                                   # 或双击 tools\install.cmd
+pwsh -File tools\install.ps1 -Apk build\app.apk                # 用本地包（不下载）
+pwsh -File tools\install.ps1 -Tag v1.8.0 -Serial emulator-5554 # 指定 Release 标签 / 设备
+```
+
+它按顺序做五件事，任何一步失败退出码非 0：
+
+1. 不加 `-Apk` 时用 HTTPS 直链下载 GitHub Releases 最新正式版的 `app.apk` 与 `app.apk.sha256`（不需要 `gh` CLI），核对 SHA-256 一致才继续；
+2. 调 `install-apk.ps1` 装包（同签名原地覆盖；换签名自动备份/恢复 `pos.txt`、`history/`、`mode.txt`；同版本跳过，`-Force` 可重装）；
+3. 查悬浮窗权限：没开就跳到手机的悬浮窗权限页并轮询等待（`-PermissionWaitSeconds`，默认 90 秒；`-NoOpenSettings` 不跳页）；
+4. 调 `start-mobile.ps1` 推送 8 个设备端文件、恢复采集开关、拉起浮层并自检读数；
+5. 打印汇总。悬浮窗权限没开时只做到第 3 步并退出码 1，在手机上打开后重跑即可（已装的包不会重装）。
+
+`update.ps1` 仍是「已经部署过、只升级 APK」的路径（要 `gh` CLI）；首次安装 / 换电脑 / 重装走 `install.ps1`。悬浮窗权限在 Android 17 上仍必须手动开，脚本只负责把页面打开并等你。
+
+### 应用内更新（1.8.0）
+
+装好之后手机也能自己升级：设置 → **应用更新** → 「检查更新」。只有点这个按钮才会联网（`INTERNET` 权限只给这一个用途）：取 `api.github.com` 的最新 Release → 显示版本 → 点「下载并安装」→ 下载 `app.apk` 到 `cache/update/` 并核对 `app.apk.sha256` → 比对安装包与本机签名一致 → 通过只读的 `UpdateProvider` 交给系统安装器。首次会跳「安装未知应用」授权页（`REQUEST_INSTALL_PACKAGES`），允许后返回再点一次安装即可；系统安装器仍会再让用户确认一次。覆盖安装保留悬浮窗权限、位置与历史。调试签名或改过的包会被签名校验拦下并提示改用 PC 端 `tools/install.ps1`。
+
 ### 补齐历史页（`tools/migrate-history.ps1`）
 
 换包名、换签名卸载重装之后，App 的 `files/history/` 是从零开始的，历史页只剩重装之后的对局。数据其实没丢：采集脚本一直双写到 `Download/DFM-FPS/`，那份不受卸载影响。一条命令搬回去：

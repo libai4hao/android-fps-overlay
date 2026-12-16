@@ -836,3 +836,60 @@ function Select-HistoryFreshLines {
     }
     return [pscustomobject]@{ Header = $header; Lines = $out.ToArray(); Dropped = $dropped }
 }
+
+function Get-GitHubReleaseAssetUrl {
+    <#
+    .SYNOPSIS GitHub Release 资产的直链（不需要 gh CLI，也走不通 API 限额）。
+    .DESCRIPTION
+        Tag 为 latest（默认）时用 /releases/latest/download/<asset>，由 GitHub 302 到最新正式版；
+        指定 Tag 时用 /releases/download/<tag>/<asset>。
+        仓库名 / 标签 / 资产名都只放行单段安全字符：不给拼 URL 的人留下改主机名或加 .. 的缝。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][string]$Asset,
+        [string]$Tag = 'latest'
+    )
+    if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or $Repo -match '\.\.') {
+        throw "非法仓库名：$Repo（应形如 owner/repo）"
+    }
+    if ($Asset -notmatch '^[A-Za-z0-9_.-]+$' -or $Asset -match '^\.+$') {
+        throw "非法资产名：$Asset"
+    }
+    if ([string]::IsNullOrWhiteSpace($Tag) -or $Tag -eq 'latest') {
+        return "https://github.com/$Repo/releases/latest/download/$Asset"
+    }
+    if ($Tag -notmatch '^[A-Za-z0-9_.-]+$' -or $Tag -match '^\.+$' -or $Tag -match '\.\.') {
+        throw "非法标签：$Tag"
+    }
+    return "https://github.com/$Repo/releases/download/$Tag/$Asset"
+}
+
+function ConvertFrom-Sha256Text {
+    <#
+    .SYNOPSIS 解析 app.apk.sha256（sha256sum 格式）：取首 token，必须 64 位十六进制，统一小写。
+    .DESCRIPTION
+        空、字数不对、含非十六进制字符一律返回空串 —— 调用方必须把空串当"校验失败"拒装，
+        不能跳过校验。
+    #>
+    [CmdletBinding()]
+    param([AllowNull()][AllowEmptyString()][string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    $first = ($Text.Trim() -split '\s+')[0]
+    if ($first -match '^[0-9A-Fa-f]{64}$') { return $first.ToLowerInvariant() }
+    return ''
+}
+
+function Test-OverlayPermissionAllowed {
+    <#
+    .SYNOPSIS 判 `appops get <pkg> SYSTEM_ALERT_WINDOW` 的输出是否已授权。
+    .DESCRIPTION
+        真机输出形如 "SYSTEM_ALERT_WINDOW: allow"；被拒是 "deny" / "ignore"；
+        没这个权限项的机器可能是 "No operations." 或空。只认 allow 这个模式。
+    #>
+    [CmdletBinding()]
+    param([AllowNull()][AllowEmptyString()][string]$AppOpsOutput)
+    if ([string]::IsNullOrWhiteSpace($AppOpsOutput)) { return $false }
+    return [bool]($AppOpsOutput -match '(?i)\ballow\b')
+}

@@ -65,6 +65,23 @@ public class SettingsActivity extends Activity {
     /** 自检区里 Shizuku 那一行的右值，后台取到状态后就地改它，不整页重画 */
     private TextView shzValue;
 
+    // ---- 应用更新（1.8.0）：手动检查 GitHub 最新 Release → 下载校验 → 系统安装器 ----
+    private static final int UPD_IDLE = 0;
+    private static final int UPD_CHECKING = 1;
+    private static final int UPD_LATEST = 2;
+    private static final int UPD_FOUND = 3;
+    private static final int UPD_DOWNLOADING = 4;
+    private static final int UPD_DOWNLOADED = 5;
+    private static final int UPD_ERROR = 6;
+    private int updState = UPD_IDLE;
+    private String updMsg = "";
+    private AppUpdate.Release updRelease;
+    private String updCachedVersion = "";
+    private volatile boolean updCancel;
+    private volatile boolean updBusy;
+    private TextView updStatus;
+    private TextView updBtn;
+
     /** Shizuku 授权结果回来时刷新自检区（授权框是另一个应用画的，只能等回调） */
     private final Shizuku.OnRequestPermissionResultListener permListener =
             new Shizuku.OnRequestPermissionResultListener() {
@@ -233,6 +250,25 @@ public class SettingsActivity extends Activity {
         }));
         body.addView(shz);
 
+        // ---- 应用更新：手动检查 GitHub 最新 Release → 下载 → 校验 sha256 与签名 → 系统安装器
+        body.addView(section("应用更新"));
+        LinearLayout upd = card();
+        TextView udesc = tv("点「检查更新」才会联网：从 GitHub 取最新发布包，下载后校验 sha256 与签名，"
+                + "再交给系统安装器覆盖安装（悬浮窗权限与历史数据保留）。", 12, C_DIM, false);
+        udesc.setPadding(0, 0, 0, dp(8));
+        upd.addView(udesc);
+        updStatus = tv("", 12, C_DIM, false);
+        updStatus.setPadding(0, 0, 0, dp(8));
+        upd.addView(updStatus);
+        updBtn = btn("检查更新", C_TEXT, 0x227BD88F, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                onUpdateClick();
+            }
+        });
+        upd.addView(updBtn);
+        body.addView(upd);
+        initUpdate();
+
         // ---- 状态自检
         body.addView(section("状态自检"));
         statusBox = new LinearLayout(this);
@@ -248,8 +284,9 @@ public class SettingsActivity extends Activity {
         body.addView(section("关于"));
         LinearLayout about = card();
         about.addView(tv("帧率浮层 " + version(), 13, C_TEXT, false));
-        TextView desc = tv("不申请存储权限、不联网、不采集内容：只读系统帧统计与前台包名，"
-                + "数据全部留在本机。历史文件保留 30 天后自动清理。", 12, C_DIM, false);
+        TextView desc = tv("不申请存储权限、不采集内容；平时不联网，只有点「应用更新 → 检查更新」时"
+                + "才会访问 GitHub 下载安装包。数据全部留在本机。历史文件保留 30 天后自动清理。",
+                12, C_DIM, false);
         desc.setPadding(0, dp(6), 0, dp(6));
         about.addView(desc);
         TextView dir = tv("历史目录：\n" + new File(OverlayService.dataDir(this), "history").getAbsolutePath(),
@@ -420,6 +457,228 @@ public class SettingsActivity extends Activity {
         addStatus("最新数据", newest > 0
                 ? new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(newest))
                 : "还没有数据", newest > 0 ? C_TEXT : C_WARN, null);
+        renderUpdate();
+    }
+
+    // ================= 应用更新 =================
+
+    /** 进入设置页时按缓存里已下载的包初始化更新区：有比本机新的包就直接给「安装」 */
+    private void initUpdate() {
+        String cur = AppUpdate.currentVersion(this);
+        String cached = AppUpdate.downloadedVersion(this);
+        if (cached.length() > 0 && UpdatePolicy.isNewer(cached, cur)) {
+            updCachedVersion = cached;
+            updState = UPD_DOWNLOADED;
+            updMsg = "已下载 " + cached + "（sha256 校验通过），点下面安装";
+        } else {
+            updState = UPD_IDLE;
+            updMsg = "当前版本 " + (cur.length() > 0 ? cur : "未知") + "，点下面检查 GitHub 最新发布";
+        }
+        renderUpdate();
+    }
+
+    private void renderUpdate() {
+        if (updStatus == null || updBtn == null) return;
+        String txt = updMsg;
+        String btnText = "检查更新";
+        int color = C_TEXT;
+        int bg = 0x227BD88F;
+        switch (updState) {
+            case UPD_CHECKING:
+                txt = "正在检查更新…"; btnText = "检查中…"; color = C_DIM; bg = 0x14FFFFFF; break;
+            case UPD_LATEST:
+                btnText = "重新检查"; break;
+            case UPD_FOUND:
+                btnText = "下载并安装 " + (updRelease != null ? updRelease.version : "新版本"); break;
+            case UPD_DOWNLOADING:
+                btnText = "取消下载"; color = C_DANGER; bg = 0x2AFF7B72; break;
+            case UPD_DOWNLOADED:
+                btnText = "安装 " + updCachedVersion; break;
+            case UPD_ERROR:
+                btnText = "重试"; break;
+            default:
+                break;
+        }
+        updStatus.setText(txt);
+        updStatus.setTextColor(updState == UPD_ERROR ? C_WARN : C_DIM);
+        updBtn.setText(btnText);
+        updBtn.setTextColor(color);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(bg);
+        g.setCornerRadius(dp(10));
+        updBtn.setBackground(g);
+    }
+
+    private void onUpdateClick() {
+        switch (updState) {
+            case UPD_DOWNLOADING:
+                updCancel = true;
+                updMsg = "正在取消下载…";
+                renderUpdate();
+                break;
+            case UPD_FOUND:
+                startDownload();
+                break;
+            case UPD_DOWNLOADED:
+                doInstall();
+                break;
+            case UPD_CHECKING:
+                break;
+            default:
+                startCheck();
+                break;
+        }
+    }
+
+    private void startCheck() {
+        if (updBusy) return;
+        updBusy = true;
+        updCancel = false;
+        updRelease = null;
+        updState = UPD_CHECKING;
+        updMsg = "";
+        renderUpdate();
+        final String localVersion = AppUpdate.currentVersion(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                AppUpdate.Release r = null;
+                String err = null;
+                try {
+                    r = AppUpdate.fetchLatest();
+                } catch (Throwable t) {
+                    err = AppUpdate.describe(t);
+                }
+                final AppUpdate.Release fr = r;
+                final String fe = err;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        updBusy = false;
+                        if (isFinishing()) return;
+                        if (fe != null) {
+                            updState = UPD_ERROR;
+                            updMsg = "检查失败：" + fe;
+                            renderUpdate();
+                            return;
+                        }
+                        if (UpdatePolicy.isNewer(fr.version, localVersion)) {
+                            updRelease = fr;
+                            updState = UPD_FOUND;
+                            updMsg = "发现新版本 " + fr.tag + "（" + UpdatePolicy.formatSize(fr.size) + "）";
+                        } else {
+                            updState = UPD_LATEST;
+                            updMsg = "已是最新版本（当前 " + localVersion + "，最新发布 " + fr.tag + "）";
+                        }
+                        renderUpdate();
+                    }
+                });
+            }
+        }, "update-check").start();
+    }
+
+    private void startDownload() {
+        if (updBusy || updRelease == null) return;
+        final AppUpdate.Release r = updRelease;
+        final android.content.Context app = getApplicationContext();
+        updBusy = true;
+        updCancel = false;
+        updState = UPD_DOWNLOADING;
+        updMsg = "正在下载 " + r.version + "… 0%";
+        renderUpdate();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                Throwable err = null;
+                boolean cancelled = false;
+                try {
+                    AppUpdate.download(app, r, new AppUpdate.Progress() {
+                        private int last = -1;
+                        @Override public void onProgress(final int pct, final long done, final long total) {
+                            if (pct == last) return;
+                            last = pct;
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    if (isFinishing() || updState != UPD_DOWNLOADING) return;
+                                    updMsg = "正在下载 " + r.version + "… " + pct + "%（"
+                                            + UpdatePolicy.formatSize(done) + " / "
+                                            + UpdatePolicy.formatSize(total) + "）";
+                                    renderUpdate();
+                                }
+                            });
+                        }
+                    }, new AppUpdate.Cancel() {
+                        @Override public boolean cancelled() {
+                            return updCancel;
+                        }
+                    });
+                } catch (AppUpdate.Cancelled ce) {
+                    cancelled = true;
+                } catch (Throwable t) {
+                    err = t;
+                }
+                final Throwable fe = err;
+                final boolean fc = cancelled;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        updBusy = false;
+                        if (isFinishing()) return;
+                        if (fc) {
+                            updState = UPD_IDLE;
+                            updMsg = "已取消下载";
+                            renderUpdate();
+                            return;
+                        }
+                        if (fe != null) {
+                            updState = UPD_ERROR;
+                            updMsg = "下载失败：" + AppUpdate.describe(fe);
+                            renderUpdate();
+                            return;
+                        }
+                        updCachedVersion = r.version;
+                        updState = UPD_DOWNLOADED;
+                        updMsg = "已下载 " + r.version + "（sha256 校验通过），点下面安装";
+                        renderUpdate();
+                    }
+                });
+            }
+        }, "update-download").start();
+    }
+
+    private void doInstall() {
+        File apk = AppUpdate.apkFile(this);
+        if (!apk.isFile()) {
+            updState = UPD_ERROR;
+            updMsg = "安装包不在了（可能被系统清理），请重新下载";
+            renderUpdate();
+            return;
+        }
+        // Android 8+ 每个应用要单独允许"安装未知应用"；没有就先跳系统页，回来再点一次
+        if (!AppUpdate.canInstall(this)) {
+            try {
+                startActivity(AppUpdate.unknownSourcesIntent(this));
+                updMsg = "请先允许「帧率浮层」安装未知应用，返回后再点安装";
+                renderUpdate();
+            } catch (Throwable t) {
+                updState = UPD_ERROR;
+                updMsg = "打不开「安装未知应用」设置页，请到系统设置里手动允许";
+                renderUpdate();
+            }
+            return;
+        }
+        String problem = AppUpdate.signatureProblem(this, apk);
+        if (problem != null) {
+            updState = UPD_ERROR;
+            updMsg = problem;
+            renderUpdate();
+            return;
+        }
+        try {
+            startActivity(AppUpdate.installIntent());
+            updMsg = "已交给系统安装器：按提示点「安装」；装完会自动重新拉起浮层";
+            renderUpdate();
+        } catch (Throwable t) {
+            updState = UPD_ERROR;
+            updMsg = "拉起系统安装器失败：" + AppUpdate.describe(t);
+            renderUpdate();
+        }
     }
 
     /** collect.txt：off = 用户停掉了采集；其余（含文件不存在）都按 on */

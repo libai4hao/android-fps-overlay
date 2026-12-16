@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（23 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（25 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -33,6 +33,10 @@
           UTF-8 会按 ANSI 解码，中文乱码后直接解析报错）
      23. tools/pc-overlay/ 目录里的每个 .ps1/.cmd 都要在 README 里出现，README「PC 端替代方案」
          一节里点名的 .ps1 也必须真实存在（防删了旧监视器、文档还留着引用）
+     24. 应用内更新（1.8.0）：清单必须有 INTERNET / REQUEST_INSTALL_PACKAGES 与只读的 UpdateProvider
+         （exported=false + grantUriPermissions），AppUpdate 走 HTTPS + sha256 校验，文档有说明
+     25. 一键安装 tools/install.ps1（+ install.cmd）存在，串起 install-apk.ps1 / start-mobile.ps1，
+         下载走带 sha256 校验的 GitHub 直链，README 与 docs/build.md 都有说明
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -413,6 +417,40 @@ $pcDangling = @($pcMentioned | Where-Object { -not (Test-Path -LiteralPath (Join
 Check 'README 与 tools/pc-overlay 的脚本清单双向一致' `
     (($pcNotInReadme.Count -eq 0) -and ($pcDangling.Count -eq 0)) `
     "README 没提到=[$($pcNotInReadme -join ',')] 文档里不存在=[$($pcDangling -join ',')]"
+
+# ---------- 20 应用内更新（1.8.0）：清单权限 / 只读 provider / HTTPS + sha256 / 文档 ----------
+# 应用内更新要下载并拉起系统安装器，最容易悄悄回退的三件事：少了 INTERNET 或
+# REQUEST_INSTALL_PACKAGES（真机点了没反应）、UpdateProvider 被改成 exported=true 或
+# 放开写（任意应用能读/替换更新包）、下载不再核对 sha256（网络被劫持时装进改过的包）。
+$updManifestOk = ($manifest -match 'android\.permission\.INTERNET') -and
+                 ($manifest -match 'android\.permission\.REQUEST_INSTALL_PACKAGES') -and
+                 ($manifest -match '(?s)<provider[^>]*UpdateProvider.*?android:authorities="com\.libai4hao\.fpsoverlay\.update".*?android:exported="false".*?android:grantUriPermissions="true"')
+$updApp = Read-Text 'app/src/com/libai4hao/fpsoverlay/AppUpdate.java'
+$updPolicy = Read-Text 'app/src/com/libai4hao/fpsoverlay/UpdatePolicy.java'
+$updProvider = Read-Text 'app/src/com/libai4hao/fpsoverlay/UpdateProvider.java'
+$updHttpsOk = ($updApp -match '"https"') -and ($updApp -match '只允许 https') -and
+              ($updApp -match 'parseSha256') -and ($updApp -match 'expected\.equals\(actual\)')
+$updProviderOk = ($updProvider -match '"r"\.equals\(mode\)') -and ($updProvider -match 'getCanonicalFile')
+$updRepoOk = ($updPolicy -match 'libai4hao/android-fps-overlay') -and ($manifest -match '1\.8\.0|1\.8\.\d+')
+$updDoc = ($readme -match '检查更新') -and ($arch -match '应用内更新') -and
+          (-not ($readme -match '应用不申请网络权限'))
+Check '应用内更新：清单权限/只读 provider/HTTPS+sha256/文档一致' `
+    ($updManifestOk -and $updHttpsOk -and $updProviderOk -and $updRepoOk -and $updDoc) `
+    "清单=$updManifestOk HTTPS+sha=$updHttpsOk provider=$updProviderOk 仓库/版本=$updRepoOk 文档=$updDoc"
+
+# ---------- 21 一键安装：tools/install.ps1（+ install.cmd）串起装包/权限/部署 ----------
+# 一键安装的价值就在"一步到位"：少调 install-apk（换签名丢数据）、少调 start-mobile
+# （装完没脚本没浮层）、忘了校验 sha256（装到坏包/被改的包）任何一处都不算装好。
+$instPs1 = Read-Text 'tools/install.ps1'
+$instCmdOk = Test-Path -LiteralPath (Join-Path $repoRoot 'tools/install.cmd')
+$instChainOk = $instPs1.Contains("'install-apk.ps1'") -and $instPs1.Contains("'start-mobile.ps1'") -and
+               $instPs1.Contains('Get-GitHubReleaseAssetUrl') -and $instPs1.Contains('ConvertFrom-Sha256Text') -and
+               $instPs1.Contains('Test-OverlayPermissionAllowed') -and $instPs1.Contains('Get-FileHash')
+$buildText = Read-Text 'docs/build.md'
+$instDoc = ($readme -match 'tools\\install\.ps1|tools/install\.ps1') -and ($buildText -match 'install\.ps1')
+Check '一键安装 tools/install.ps1 串起下载校验/装包/权限/部署，文档有说明' `
+    ($instCmdOk -and $instChainOk -and $instDoc) `
+    "install.cmd=$instCmdOk 串接=$instChainOk 文档=$instDoc"
 
 Write-Host ''
 if ($failed -gt 0) {

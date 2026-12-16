@@ -7,11 +7,11 @@
 | 层 | 位置 | 依赖 | 覆盖内容 |
 | --- | --- | --- | --- |
 | awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、脚本语法与换行 |
-| Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测 |
-| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界、共享目录回退、pos.txt 与 mode.txt 原子写的成功与三条失败路径 |
+| Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测、GitHub 发布直链 / sha256 文本 / 悬浮窗 appops 输出（1.8.0） |
+| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界、共享目录回退、pos.txt 与 mode.txt 原子写的成功与三条失败路径、应用内更新的版本比较 / sha256 / 大小格式（1.8.0） |
 | 真机冒烟 | `tools/start-mobile.ps1` 第 5 步、`tools/verify-device.ps1` | 一台手机 | 部署自检（进程、守护、窗口、读数新鲜度 ≤6 秒；读数是 `--` 时按设计不刷新，不判新鲜度）；回归冒烟（心跳前进、`attached`、关闭不复活、恢复） |
 
-Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、目录回退）和 `PosFile`（原子写 pos.txt 与 mode.txt）不 import 任何 `android.*`，单独用 `javac` 编这几个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
+Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、目录回退）、`PosFile`（原子写 pos.txt 与 mode.txt）与 `UpdatePolicy`（1.8.0：版本比较 / sha256 校验和 / 大小格式）不 import 任何 `android.*`，单独用 `javac` 编这几个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
 
 ## 解析器的契约
 
@@ -100,7 +100,7 @@ shell 侧（211 条，全部不需要网络）：
 - 子 shell 假象：造一个"父进程 + 它 fork 的子进程"都在匹配列表里（真的父子关系），guard 不得记"发现 2 个"，也不得杀掉父进程
 - `sh -n` 语法检查；八个设备端文件不得含 CRLF
 
-Pester 侧（86 条）：
+Pester 侧（96 条）：
 
 - `adb devices` 输出解析：表头、守护进程日志、`offline` / `unauthorized` 都要正确处理
 - 设备选择：唯一在线、指定序列号、指定了离线设备、无设备、多台在线（后三种必须报错）
@@ -114,8 +114,9 @@ Pester 侧（86 条）：
 - 签名配置：默认调试签名；`-Release` 缺 keystore、缺口令、路径不存在都必须报错；keypass 默认跟随 storepass
 - `overlay.state` 解析（`ConvertFrom-OverlayState`）：完整五行；关闭中（`stopping=1`、`attached=0`、`retry=7`）；末尾换行、缺 `pos` 时 `Pos` 为空串；缺 `beat` 或 `beat` 非整数时返回 `$null`（那是"没有状态"，不能当成心跳 0 去比较）
 - 历史迁移的五个纯函数：日期识别只认 `fps-` + 8 位数字 + `.csv`（`fps-2026.csv`、`fps-2026121.csv`、`notes-fps-…` 一律 `$null`，不靠名字猜日期）；导入名 `-import` / `-import-2` 顺延且不占用采集侧的 `-v1` / `-2`；每天的源文件排成一个计划、跳过非历史文件、目标里已有的名字不重用；前五列拼 key 让九列与十列文件的同一拍相等（表头、空行、列数不够返回 `$null`）；按目标目录已有行与源内自比去重，重复跑返回 0 行、坏行计入丢弃
+- 应用内更新 / 一键安装的纯函数（1.8.0）：GitHub 发布直链（`latest` 与指定标签两种形态；仓库名带 `..`、不是 `owner/repo`、标签或资产名想拼路径都抛错）；sha256 侧车文本取首 token、大写转小写，太短 / 非十六进制 / 空 / `$null` 一律空串（调用方据此拒装）；`appops get … SYSTEM_ALERT_WINDOW` 输出只认 `allow`（`deny` / `ignore` / `No operations.` / 空 都不算授权）
 
-Java 侧（164 条，不需要设备与 `android.jar`）：
+Java 侧（190 条，不需要设备与 `android.jar`）：
 
 - `Reading.frameTime` 的边界：三列正常值四舍五入到一位（`16.06` → `16.1`）、整数 `16` → `16.0`；两列（`-- 0`，游戏不在前台）、第三列 `-` / 空串 / `null` / `0` / 负数一律不显示；`1000` 保留、`1000.4` 拒绝；非数字返回 `null`；多余列被忽略
 - `Reading.displayMode`（1.7.0）：`minimal` / `standard` / `chart` 三个合法值原样返回、大小写与首尾空白都能认、1.6.x 的 `compact` 折成 `standard`；空串 / `null` / 认不出来的值一律退到 `minimal`（默认档不能因为文件写坏变成"什么都不显示"）
@@ -128,6 +129,7 @@ Java 侧（164 条，不需要设备与 `android.jar`）：
 - `HistoryStore.sessions`：`exit_game` 收尾、相邻样本差 &gt; 30 秒断局、正好 30 秒不断、只有 exit_game 的空片段不生成局、`-2.csv` 与 `-v1.csv` 合并后同一局不被切开；**`pkg` 变化切局**（A→B 两局、A→B→A 三局）、`switch` 标记切局、老文件 `pkg` 为空串时不参与判断（一整天只有一局）
 - `HistoryStore.build` / 低帧口径（1.7.9 改）：先把大厅/结算这类「场外」秒摘掉（连续 ≥5 秒（缺一拍不算断）、`fps ≤ 基准帧率一半` 且 `hz ≤ 基准刷新率 75%`），再取 `lowTh = max(20, round(0.75 × 对局段 P90))`，**没有上限**（锁 30 帧的局线落在 23；120 局落在 89–90，掉到 50 才叫低帧）；场外秒不算低帧、不标没跑满、不进低帧线基准，但照旧计入时长与均值（`offSeconds` 写进局详情）；对局中系统临时切 60Hz 的 4 秒段太短、不归场外，仍算低帧；`isLow` 是 `fps &lt; lowTh`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ lowTh`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
 - 导出：明细只出有效帧行（不含 `exit_game`）、`lowOnly` 收窄到段内、汇总每局一行且表头 12 列、文件名带日期 / 包名短名 / `-low` 后缀
+- `UpdatePolicy`（1.8.0）：标签 `v1.8.0` / ` 1.8 ` / `V2.0.0` 规范化；`v` 单独、带后缀（`v1.8.0-rc1`）、空段（`v1..8`）返回空串；`isNewer` 按数字段比较（`1.8.0 > 1.7.11`、`1.10.0 > 1.9.0`、`1.8 == 1.8.0`、超长数字段不溢出），比不出来（空 / `dev`）不算新；`sha256Hex("abc")` 与已知值一致；`parseSha256` 认 `sha256sum` 格式并转小写，太短 / 非十六进制 / 空 / `$null` 返回空串；`formatSize` 的 B / KB / MB 与负数边界
 
 ## 本地运行
 
@@ -173,7 +175,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 23 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 25 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -198,6 +200,8 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 21. PC 端浮窗启动脚本（`tools/pc-overlay/手机帧率显示_启动.ps1`）必须推齐 `scripts/` 下 8 个设备端文件（2 个 sh + 6 个 awk，少一个 `fpsd.sh` 就会在解析器自检处退出），`pkill` / `pgrep` 必须锚定整行（`^sh /data/local/tmp/fpsd\.sh$`，宽匹配会杀掉或数到执行命令的 `sh -c` 自己），README 必须提到 `tools/pc-overlay/`。这条是 2026-12-16 code review 的教训：新脚本只推 2 个脚本、用宽匹配，干净设备上起不来，自检还永远报"运行中"
 22. `tools/`、`tests/` 下所有 `.ps1` 必须以 UTF-8 BOM 开头：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 ANSI 解码中文，直接解析报错（`check.ps1` 与 `migrate-history.ps1` 都踩过，pwsh 7 下却一切正常）
 23. README 与 `tools/pc-overlay/` 脚本清单双向一致：目录里每个 `.ps1` / `.cmd` 都要在 README 里出现，README「PC 端替代方案」一节里点名的 `.ps1` 必须真实存在（防删了旧监视器，文档还留着引用）
+24. 应用内更新（1.8.0）：清单必须有 `INTERNET` / `REQUEST_INSTALL_PACKAGES` 与只读 `UpdateProvider`（`exported=false` + `grantUriPermissions=true`），`AppUpdate` 只允许 https 且用 `parseSha256` 核对下载内容，`UpdateProvider` 只放行 `"r"` 且用 canonical 路径钉死目标；README / `architecture.md` 有说明且 README 不再声称"不申请网络权限"
+25. 一键安装 `tools/install.ps1`（+ `install.cmd`）存在，串起 `install-apk.ps1` / `start-mobile.ps1`，下载走带 sha256 校验的 GitHub 直链，README 与 `docs/build.md` 都有说明
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 
