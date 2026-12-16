@@ -27,13 +27,17 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Resolve-AdbPath {
+    # 与 tools/pc-overlay/手机帧率显示_启动.ps1 同一顺序：-Adb > ADB_PATH > PATH > 常见安装位置
     param([string]$Path)
-    if ($Path -and (Test-Path -LiteralPath $Path)) { return (Resolve-Path -LiteralPath $Path).Path }
+    if ($Path) {
+        if (-not (Test-Path -LiteralPath $Path)) { throw "指定的 adb 不存在: $Path" }
+        return (Resolve-Path -LiteralPath $Path).Path
+    }
+    if ($env:ADB_PATH -and (Test-Path -LiteralPath $env:ADB_PATH)) { return (Resolve-Path -LiteralPath $env:ADB_PATH).Path }
     $c = Get-Command adb -ErrorAction SilentlyContinue
     if ($c) { return $c.Source }
     $cands = @(
-        (Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'),
-        'D:\dev\androidSDK\platform-tools\adb.exe',
+        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe' }),
         'C:\platform-tools\adb.exe',
         'D:\platform-tools\adb.exe',
         'C:\Program Files\platform-tools\adb.exe'

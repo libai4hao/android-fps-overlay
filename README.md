@@ -83,6 +83,16 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
 
 脚本不写死任何路径和设备，`-Serial` / `-Package` 参数可覆盖（`-Package` 可空格分隔写多个游戏，只采前台那个）；只装了 `adb` 没配环境变量也能自动探测常见安装位置。
 
+## PC 端替代方案（不装 App）
+
+`tools/pc-overlay/` 下有一套不经 App、只用 adb 读 `dumpsys SurfaceFlinger --timestats` 的脚本，适合只想在电脑上看帧率的情况（目标包默认 `com.tencent.tmgp.dfm`，用 `-Package` 可改）：
+
+- **置顶浮窗**：双击 `tools/pc-overlay/启动帧率浮窗.cmd`（即 `dfm-fps-overlay.ps1`），1 秒一拍，显示 FPS / 刷新率 / 5% 低帧 / 电池温度与最近 180 秒曲线；CSV 默认追加到 `tools/pc-overlay/fps-logs/fps-YYYYMMDD.csv`，窗口位置记在同目录（运行态，不入库）。`-Console` 走纯命令行，`-Serial` 指定设备。
+- **一键部署 + 拉起 App**：双击 `tools/pc-overlay/启动手机帧率显示.cmd`（即 `手机帧率显示_启动.ps1`），与 `tools/start-mobile.cmd` 等价（精简版）：推 `scripts/` 下 8 个设备端文件（2 个 sh + 6 个 awk）到 `/data/local/tmp`，重启采集与守护，再静默拉起浮层 App。可传 `-Serial` 或 `-Wireless <ip:端口>`。
+- **旧版监视器**：`dfm-fps-monitor.ps1` 是更早的控制台 / `-Gui` 小窗版本，与浮窗功能重叠，按需选用。
+
+三个脚本查找 adb 的顺序一致：`-Adb` → `ADB_PATH` 环境变量 → `PATH` → 常见安装目录（`%LOCALAPPDATA%\Android\Sdk\platform-tools` 等）。
+
 ## 日志
 
 | 位置 | 说明 |
@@ -148,6 +158,7 @@ tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
   install-apk.ps1 / .cmd     装包并保住数据：能覆盖就覆盖，换签名时自动备份/恢复 files/
   update.ps1 / .cmd          一条命令更新：取最新 Release 覆盖安装，装完自检权限与配置
   publish-lanzou.ps1 / .cmd  发版后把 Release 资产镜像到蓝奏云，链接回写 Release 正文
+  pc-overlay/     PC 端独立浮窗与一键部署（不装 App，只经 adb 读 timestats；见"PC 端替代方案"）
 tests/          单测（不需要真机）
   shell/run.sh            awk/sh：解析、钳制、丢弃、换行
   powershell/*.Tests.ps1  Pester：设备选择、日志汇总、路径探测

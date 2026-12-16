@@ -37,13 +37,17 @@ $script:MaxHistory = 180
 $script:Layer = ''
 
 function Resolve-AdbPath {
+    # 与 tools/pc-overlay/手机帧率显示_启动.ps1 同一顺序：-Adb > ADB_PATH > PATH > 常见安装位置
     param([string]$Path)
-    if ($Path -and (Test-Path -LiteralPath $Path)) { return (Resolve-Path -LiteralPath $Path).Path }
+    if ($Path) {
+        if (-not (Test-Path -LiteralPath $Path)) { throw "指定的 adb 不存在: $Path" }
+        return (Resolve-Path -LiteralPath $Path).Path
+    }
+    if ($env:ADB_PATH -and (Test-Path -LiteralPath $env:ADB_PATH)) { return (Resolve-Path -LiteralPath $env:ADB_PATH).Path }
     $c = Get-Command adb -ErrorAction SilentlyContinue
     if ($c) { return $c.Source }
     $cands = @(
-        (Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'),
-        'D:\dev\androidSDK\platform-tools\adb.exe',
+        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe' }),
         'C:\platform-tools\adb.exe',
         'D:\platform-tools\adb.exe',
         'C:\Program Files\platform-tools\adb.exe'
@@ -184,7 +188,9 @@ $null = Invoke-Shell -Command 'dumpsys SurfaceFlinger --timestats -clear'
 
 # ---------------- CSV ----------------
 $csvPath = $Csv
-if (-not $csvPath) {
+$csvAuto = -not $csvPath
+$csvHeader = '时间,帧率,刷新率,5%低帧,电池温度C'
+if ($csvAuto) {
     $logDir = Join-Path $script:Dir 'fps-logs'
     if (-not (Test-Path -LiteralPath $logDir)) { $null = New-Item -ItemType Directory -Path $logDir }
     $csvPath = Join-Path $logDir ("fps-" + (Get-Date).ToString('yyyyMMdd') + ".csv")
@@ -193,7 +199,7 @@ elseif (-not [System.IO.Path]::IsPathRooted($csvPath)) {
     $csvPath = Join-Path $script:Dir $csvPath
 }
 if (-not (Test-Path -LiteralPath $csvPath)) {
-    "时间,帧率,刷新率,5%低帧,电池温度C" | Out-File -LiteralPath $csvPath -Encoding UTF8
+    $csvHeader | Out-File -LiteralPath $csvPath -Encoding UTF8
 }
 
 # ---------------- 浮窗 ----------------
@@ -477,6 +483,14 @@ while (-not $script:ExitRequested) {
                 Write-Host ("[{0}] FPS {1,6} | {2,3}Hz | 5%低 {3,6} | 电池 {4}C" -f (Get-Date).ToString('HH:mm:ss'), $fps, $hz, $low5, $temp)
             }
             $rowTime = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+            if ($csvAuto) {
+                # 默认按天写：跨午夜切到新一天的文件。路径只在启动时算一次的话，整晚都会追加进昨天的文件
+                $dayPath = Join-Path $logDir ("fps-" + (Get-Date).ToString('yyyyMMdd') + ".csv")
+                if ($dayPath -ne $csvPath) {
+                    $csvPath = $dayPath
+                    if (-not (Test-Path -LiteralPath $csvPath)) { $csvHeader | Out-File -LiteralPath $csvPath -Encoding UTF8 }
+                }
+            }
             if ($rowTime -ne $script:lastRowTime) {
                 $script:lastRowTime = $rowTime
                 $row = "{0},{1},{2},{3},{4}" -f $rowTime, $fps, $hz, $low5, $temp

@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（20 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（21 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -27,6 +27,8 @@
      19. architecture.md 里"N 条单测"必须等于 tests/java 的实际用例条数
      20. Shizuku 启动命令里 TERM → 等 3 秒 → KILL 兜底 → 确认 1 秒 → 起守护的顺序，
          与两个等待上限都必须保留，且与 architecture.md 7.5 的数字一致
+     21. PC 端浮窗启动脚本（tools/pc-overlay/手机帧率显示_启动.ps1）必须推齐 scripts/ 下
+         8 个设备端文件、pkill/pgrep 必须锚定整行，README 必须提到 tools/pc-overlay
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -355,6 +357,27 @@ $shzDoc = ($arch -match 'pkill -9') -and ($arch -match '15 × 0\.2') -and ($arch
 Check 'Shizuku 启动命令 TERM→KILL→确认 的顺序与等待上限和文档一致' `
     ($shzOrder -and $shzWaits -and $shzDoc) `
     "顺序对=$shzOrder 命中位置=[$($shzPos -join ',')] 等待上限=$shzWaits 文档=$shzDoc"
+
+# ---------- 17 PC 端浮窗启动脚本：8 个设备端文件齐推 + 锚定匹配 ----------
+# 12-15 并进来的 tools/pc-overlay/手机帧率显示_启动.ps1 一开始只推 2 个 shell 脚本（干净设备上
+# 少 6 个 awk，fpsd.sh 的解析器自检直接退出），pkill / ps|grep 用未锚定的宽匹配（命中执行命令的
+# `sh -c` 自己：pkill 把自己杀掉，自检永远报"运行中"）。这里钉住与 start-mobile.ps1 同一份
+# 文件清单与锚定写法，防它回潮。
+$pcLaunch = Read-Text 'tools/pc-overlay/手机帧率显示_启动.ps1'
+$pcNeed = @('fpsd.sh', 'fpsd_guard.sh', 'timestats.awk', 'select_layer.awk',
+    'fps_delta.awk', 'top_activity.awk', 'frame_pct.awk', 'jank_delta.awk')
+$pcMiss = @($pcNeed | Where-Object { -not $pcLaunch.Contains("'$_'") })
+$pcAnchor = $pcLaunch.Contains("'^sh /data/local/tmp/fpsd\.sh`$'") -and
+            $pcLaunch.Contains("'^sh /data/local/tmp/fpsd_guard\.sh`$'") -and
+            $pcLaunch.Contains("pkill -f '`$reGuard'") -and
+            $pcLaunch.Contains("pkill -f '`$reDaemon'") -and
+            $pcLaunch.Contains("pgrep -f '`$reDaemon'") -and
+            $pcLaunch.Contains("pgrep -f '`$reGuard'")
+$pcWide = ($pcLaunch -match "pkill -f 'sh ") -or ($pcLaunch -match 'ps -A -o ARGS \| grep -c')
+$pcDoc = $readme -match 'tools/pc-overlay'
+Check 'PC 端浮窗启动脚本推齐 8 个设备端文件、锚定匹配，README 有说明' `
+    (($pcMiss.Count -eq 0) -and $pcAnchor -and (-not $pcWide) -and $pcDoc) `
+    "缺文件=[$($pcMiss -join ',')] 锚定=$pcAnchor 宽匹配=$pcWide README=$pcDoc"
 
 Write-Host ''
 if ($failed -gt 0) {
