@@ -502,8 +502,8 @@ while (-not $script:ExitRequested) {
         if ($null -ne $fps) {
             if ($Console) {
                 $jankText = if ($null -eq $jankRate) { '-' } else { "$jankRate%" }
-                $cpuText = if ($null -eq $cpuGHz) { '-' } else { "$cpuGHz" }
-                Write-Host ("[{0}] FPS {1,6} | {2,3}Hz | 5%低 {3,6} | 抖动 {4,6} | 大核 {5}GHz | 电池 {6}C" -f (Get-Date).ToString('HH:mm:ss'), $fps, $hz, $low5, $jankText, $cpuText, $temp)
+                $cpuText = if ($null -eq $cpuGHz) { '-' } else { "$cpuGHz GHz" }
+                Write-Host ("[{0}] FPS {1,6} | {2,3}Hz | 5%低 {3,6} | 抖动 {4,6} | 大核 {5} | 电池 {6}C" -f (Get-Date).ToString('HH:mm:ss'), $fps, $hz, $low5, $jankText, $cpuText, $temp)
             }
             $rowTime = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
             if ($csvAuto) {
