@@ -200,3 +200,5 @@ if ($state.Passed) {
     Write-Host '自检未全部通过，退出码 1（CI/脚本可据此判断失败）。' -ForegroundColor Yellow
     exit 1
 }
+# 显式 exit 0：被别的脚本用 & 调用时，不写会保留上一条外部命令的 $LASTEXITCODE
+exit 0

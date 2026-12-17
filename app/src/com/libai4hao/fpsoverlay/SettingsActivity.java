@@ -529,8 +529,8 @@ public class SettingsActivity extends Activity {
         boolean newer = cached.length() > 0 && UpdatePolicy.isNewer(cached, cur);
         if (newer) {
             updCachedVersion = cached;
-            if (updState == UPD_IDLE || updState == UPD_LATEST || updState == UPD_ERROR
-                    || updState == UPD_FOUND) {
+            // 不覆盖 UPD_FOUND：已发现比缓存更新的 Release 时，不能被缓存里的旧包盖掉提示
+            if (updState == UPD_IDLE || updState == UPD_LATEST || updState == UPD_ERROR) {
                 updState = UPD_DOWNLOADED;
                 updMsg = "已下载 " + cached + "（sha256 校验通过），点下面安装";
             }
@@ -607,7 +607,7 @@ public class SettingsActivity extends Activity {
 
     private void startCheck() {
         synchronized (UPD_LOCK) {
-            if (updBusy) return;
+            if (updBusy || updInstalling) return;
             updBusy = true;
         }
         updCancel = false;
@@ -625,17 +625,29 @@ public class SettingsActivity extends Activity {
                     err = AppUpdate.describe(t);
                 }
                 updBusy = false;
+                // 缓存里校验过、且比本机新的包：即便这次检查失败/没查到更新，也还能直接装它
+                String cached = AppUpdate.downloadedVersion(app);
+                boolean hasCached = cached.length() > 0 && UpdatePolicy.isNewer(cached, localVersion);
                 if (err != null) {
-                    setUpdateState(UPD_ERROR, "检查失败：" + err);
+                    if (hasCached) {
+                        updCachedVersion = cached;
+                        setUpdateState(UPD_DOWNLOADED, "检查失败：" + err + "；已下载的 " + cached + " 仍可安装");
+                    } else {
+                        setUpdateState(UPD_ERROR, "检查失败：" + err);
+                    }
                     return;
                 }
                 if (UpdatePolicy.isNewer(r.version, localVersion)) {
                     updRelease = r;
-                    if (r.version.equals(updCachedVersion) && AppUpdate.apkFile(app).isFile()) {
+                    if (r.version.equals(cached) && AppUpdate.apkFile(app).isFile()) {
+                        updCachedVersion = cached;
                         setUpdateState(UPD_DOWNLOADED, "已下载 " + r.version + "（sha256 校验通过），点下面安装");
                     } else {
                         setUpdateState(UPD_FOUND, "发现新版本 " + r.tag + "（" + UpdatePolicy.formatSize(r.size) + "）");
                     }
+                } else if (hasCached) {
+                    updCachedVersion = cached;
+                    setUpdateState(UPD_DOWNLOADED, "已下载 " + cached + "（sha256 校验通过；最新发布 " + r.tag + "）");
                 } else {
                     setUpdateState(UPD_LATEST, "已是最新版本（当前 " + localVersion + "，最新发布 " + r.tag + "）");
                 }
@@ -645,7 +657,7 @@ public class SettingsActivity extends Activity {
 
     private void startDownload() {
         synchronized (UPD_LOCK) {
-            if (updBusy || updRelease == null) return;
+            if (updBusy || updInstalling || updRelease == null) return;
             updBusy = true;
         }
         final AppUpdate.Release r = updRelease;

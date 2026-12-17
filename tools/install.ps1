@@ -179,6 +179,9 @@ try {
     $nowVersion = Get-InstalledVersion
     if ($nowVersion) { Add-Result '已装版本' $true $nowVersion }
     else { Add-Result '已装版本' $false '读不到 versionName（手机没连上 / 安装没成功）' }
+    if ($nowVersion -and $apkVersion -and (Compare-VersionString -Left $nowVersion -Right $apkVersion) -ne 0) {
+        throw "装完版本不对：手机是 $nowVersion，安装包是 $apkVersion（可能被系统拦截，或装到了别的用户）"
+    }
 
     Write-Step '4/5 悬浮窗权限'
     $permOk = Get-OverlayPermission

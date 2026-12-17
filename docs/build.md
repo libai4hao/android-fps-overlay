@@ -196,13 +196,13 @@ pwsh -File tools\install.ps1 -Apk build\app.apk                # 用本地包（
 pwsh -File tools\install.ps1 -Tag v1.8.0 -Serial emulator-5554 # 指定 Release 标签 / 设备
 ```
 
-它按顺序做五件事，任何一步失败退出码非 0：
+它按顺序做五件事（对应控制台的 1/5 – 5/5），任何一步失败退出码非 0：
 
-1. 不加 `-Apk` 时用 HTTPS 直链下载 GitHub Releases 最新正式版的 `app.apk` 与 `app.apk.sha256`（不需要 `gh` CLI），核对 SHA-256 一致才继续；
-2. 调 `install-apk.ps1` 装包（同签名原地覆盖；换签名自动备份/恢复 `pos.txt`、`history/`、`mode.txt`；同版本跳过，`-Force` 可重装；同版本但换过签名/来源不同时提示加 `-Force`）；
-3. 查悬浮窗权限：没开就跳到手机的悬浮窗权限页并轮询等待（`-PermissionWaitSeconds`，默认 90 秒；`-NoOpenSettings` 不跳页）；
-4. 调 `start-mobile.ps1` 推送 8 个设备端文件、恢复采集开关、拉起浮层并自检读数；
-5. 打印汇总。悬浮窗权限没开时只做到第 3 步并退出码 1，在手机上打开后重跑即可（已装的包不会重装）。
+1. 查找 adb 与设备（`-Serial` 指定设备，多台在线时必填）；
+2. 获取安装包：不加 `-Apk` 时用 HTTPS 直链下载 GitHub Releases 最新正式版的 `app.apk` 与 `app.apk.sha256`（不需要 `gh` CLI），核对 SHA-256 一致才继续；`-Apk` 用本地包、跳过下载；
+3. 调 `install-apk.ps1` 装包（同签名原地覆盖；换签名自动备份/恢复 `pos.txt`、`history/`、`mode.txt`；同版本跳过，`-Force` 可重装；同版本但换过签名/来源不同时提示加 `-Force`）；装完若 aapt2 读得出包版本，会核对手机上的版本与安装包一致，对不上直接报错；
+4. 查悬浮窗权限：没开就跳到手机的悬浮窗权限页并轮询等待（`-PermissionWaitSeconds`，默认 90 秒；`-NoOpenSettings` 不跳页）；
+5. 调 `start-mobile.ps1` 推送 8 个设备端文件、恢复采集开关、拉起浮层并自检读数，最后打印汇总。悬浮窗权限没开时跳过第 5 步并退出码 1，在手机上打开后重跑即可（已装的包不会重装）。
 
 `update.ps1` 仍是「已经部署过、只升级 APK」的路径（要 `gh` CLI）；首次安装 / 换电脑 / 重装走 `install.ps1`。悬浮窗权限在 Android 17 上仍必须手动开，脚本只负责把页面打开并等你。
 

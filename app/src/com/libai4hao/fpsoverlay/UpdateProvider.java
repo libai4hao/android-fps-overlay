@@ -10,6 +10,7 @@ import android.provider.OpenableColumns;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.util.List;
 
 /**
  * 只读地把缓存目录里的更新包 app.apk 借给系统安装器读。
@@ -83,10 +84,11 @@ public final class UpdateProvider extends ContentProvider {
         throw new UnsupportedOperationException("read-only");
     }
 
-    /** 唯一合法目标：<cache>/update/app.apk；其它路径、不存在、符号链接逃逸都返回 null */
+    /** 唯一合法目标：<cache>/update/app.apk；路径必须恰好一段 app.apk，其它路径、不存在、符号链接逃逸都返回 null */
     private File resolve(Uri uri) {
         if (uri == null || uri.getQuery() != null) return null;
-        if (!SEGMENT.equals(uri.getLastPathSegment())) return null;
+        List<String> segs = uri.getPathSegments();
+        if (segs == null || segs.size() != 1 || !SEGMENT.equals(segs.get(0))) return null;
         try {
             File base = new File(getContext().getCacheDir(), "update").getCanonicalFile();
             File f = new File(base, SEGMENT).getCanonicalFile();
