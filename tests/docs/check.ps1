@@ -19,7 +19,7 @@
      12. fpsd.sh 的 CSV_HEADER 必须是十列，且与 data-format.md 里的示例逐字一致
      13. App 解析用的 HistoryStore.HEADER 必须与脚本写出的 CSV_HEADER 逐字相同
      14. 低帧与切局常量（45 / 30 / 3）必须与 data-format.md 写的一致
-     15. 汇总表头必须是 16 列（含对局/前台双口径与场外时长）、以 max_interval_p95 结尾，且 data-format.md 逐字出现
+     15. 汇总表头必须是 16 列（含对局/前台双口径与大厅时长）、以 max_interval_p95 结尾，且 data-format.md 逐字出现
      16. Shizuku 的清单四件套与 libs/ 里必需的 jar 必须都在
      17. 包名必须在清单 / 采集脚本 / 守护脚本 / 两个 tools 脚本 / 源码目录间一致，
          且仓库里不许再有旧包名残留（1.7.5 换过一次：com.doubao.* → com.libai4hao.*）
@@ -48,7 +48,7 @@
          应用内更新标「实验性」且三处文档/文案写明 sha256 只防传输损坏
      30. 发布证书指纹写死（UpdatePolicy.RELEASE_CERT_SHA256 出现在 build.md / architecture.md，
          AppUpdate.signatureProblem 先调 releaseSignerProblem(b)）+ 历史回拨按文件内行序解析
-     31. 历史统计双口径：对局口径排除场外、前台口径含整段前台，场外时长按时间跨度，
+     31. 历史统计双口径：对局口径排除局首/局尾大厅、前台口径含整段前台，大厅时长按时间跨度，
          data-format.md 有口径表，SessionActivity / HistoryActivity 标注对局 / 前台
      32. 连续零帧：fpsd.sh 的 update_zeros 在无效采样时清零且调用在合法基线分支外（zarg），shell 单测覆盖
          函数序列 0,0,unknown,0 / 0,0,0 与真实主循环"冻结—丢图层—恢复"不触发 need_clear
@@ -294,7 +294,7 @@ if ($sm.Success) {
     $summaryHeader = ((@([regex]::Matches($sm.Groups[1].Value, '"([^"]*)"') | ForEach-Object { $_.Groups[1].Value })) -join '')
 }
 $summaryCols = if ($summaryHeader) { ($summaryHeader -split ',').Count } else { 0 }
-Check '汇总表头 16 列（含对局/前台双口径与场外时长）且以 max_interval_p95 结尾' `
+Check '汇总表头 16 列（含对局/前台双口径与大厅时长）且以 max_interval_p95 结尾' `
     ($summaryCols -eq 16 -and $summaryHeader -eq 'date,start,end,pkg,frames,game_frames,avg_fps,min_fps,fg_avg_fps,fg_min_fps,off_seconds,jank,dropped,low_segments,low_seconds,max_interval_p95' -and
      $dataFmt.Contains($summaryHeader) -and $dataFmt.Contains('max_interval_p95')) `
     "SUMMARY_HEADER=[$summaryHeader] 列数=$summaryCols 文档逐字含=$($dataFmt.Contains($summaryHeader))"
@@ -579,23 +579,23 @@ Check '发布证书指纹写死（与文档一致）+ 历史回拨按文件内�
     "指纹=[$certPin] pin/文档=$certPinOk 回拨解析/调用=$historyOk"
 
 # ---------- 27 历史统计双口径（1.8.2 外审复核） ----------
-# 对局口径 = 排除场外（avg_fps / min_fps），前台口径 = 含整段前台（fg_avg_fps / fg_min_fps）；
-# 低帧线 / 低帧段 / 告警色都按对局口径；场外时长按时间跨度累计（不是样本条数）。
+# 对局口径 = 排除局首/局尾大厅（avg_fps / min_fps），前台口径 = 含整段前台（fg_avg_fps / fg_min_fps）；
+# 低帧线 / 低帧段 / 告警色都按对局口径；大厅时长按时间跨度累计（不是样本条数）。
 # 文档、纯函数、两个界面、汇总表头五处必须说同一套话。
 $hsStatsSrc = $hsSrc + "`n" + (Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryAnalyzer.java')
 $histStatsOk = ($hsStatsSrc -match 'double fgAvg') -and ($hsStatsSrc -match 'gameN\+\+') -and
                ($hsStatsSrc -match 'offEnd - offStart \+ 1') -and
                ($hsStatsSrc -match 'durationSec = last\.sec - first\.sec \+ 1') -and
                ($hsStatsSrc -match 'this\.fgAvgFps = fgAvgFps') -and ($hsStatsSrc -match 'this\.gameFrames = gameFrames') -and
-               ($dataFmt.Contains('对局平均')) -and ($dataFmt.Contains('前台平均')) -and ($dataFmt.Contains('场外时长')) -and
+               ($dataFmt.Contains('对局平均')) -and ($dataFmt.Contains('前台平均')) -and ($dataFmt.Contains('大厅时长')) -and
                ($dataFmt -match '末秒 − 首秒 \+ 1')
 $sessSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/SessionActivity.java'
 $histUiSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryActivity.java'
 $histUiOk = ($sessSrc.Contains('对局平均帧率')) -and ($sessSrc.Contains('对局最低帧率')) -and
             ($sessSrc.Contains('前台平均帧率')) -and ($sessSrc.Contains('前台最低帧率')) -and
-            ($sessSrc.Contains('场外时长')) -and ($histUiSrc.Contains('对局均')) -and
+            ($sessSrc.Contains('大厅时长')) -and ($histUiSrc.Contains('对局均')) -and
             ($histUiSrc -notmatch 's\.frames \+ " 秒"')
-Check '历史统计双口径（对局/前台）+ 场外按时长 + 界面标注一致' ($histStatsOk -and $histUiOk) `
+Check '历史统计双口径（对局/前台）+ 大厅按时长 + 界面标注一致' ($histStatsOk -and $histUiOk) `
     "HistoryStore=$histStatsOk UI=$histUiOk"
 
 # ---------- 28 连续零帧无效采样清零（1.8.2 外审复核，1.8.5 复审接线） ----------

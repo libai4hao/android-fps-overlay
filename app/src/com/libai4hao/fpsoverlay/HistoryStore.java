@@ -10,13 +10,14 @@ import java.util.List;
  *
  * 口径写死在 docs/data-format.md 的「切局」「低帧口径」「汇总口径」三节：
  * 真低 = 对局段里 fps &lt; 0.75×本局对局段 P90（下限 20，无上限；stall 天然落在里面，
- * 不重复计段）；大厅/结算这类"场外"秒（刷新率同时降档、连续 ≥5 秒）不算低帧；
+ * 不重复计段）；大厅与结算统一算「大厅」：合并跨度 ≥30 秒的局间大厅在切局时拆走，
+ * 紧贴局首/局尾且连续 ≥5 秒（刷新率同时降档）的大厅不算低帧；局中短掉档照常算低帧；
  * 没跑满只做判定、不切段（当前不进 UI 与摘要），连续 ≥3 秒的真低才成段，1–2 秒的算短时抖动只进摘要。
  *
  * 统计分两套口径（1.8.2 外审复核收口）：
- *   对局口径（avgFps / minFps）—— 排除场外样本，评估实际游戏性能；低帧线、低帧段、告警色都用它；
- *   前台口径（fgAvgFps / fgMinFps）—— 包含整段前台的场外样本，评估完整游戏会话。
- * 场外时长 offSeconds 按时间跨度累计（末秒 − 首秒 + 1，缺拍的空秒也计入），不是样本行数。
+ *   对局口径（avgFps / minFps）—— 排除局首/局尾大厅样本，评估实际游戏性能；低帧线、低帧段、告警色都用它；
+ *   前台口径（fgAvgFps / fgMinFps）—— 包含整段前台的大厅样本，评估完整游戏会话。
+ * 大厅时长 offSeconds 按时间跨度累计（末秒 − 首秒 + 1，缺拍的空秒也计入），不是样本行数。
  */
 final class HistoryStore {
 
@@ -28,17 +29,17 @@ final class HistoryStore {
     static final double LOW_RATIO = 0.75;
     /** 本局基准取 P90：代表"这一局跑得起来的时候能到多少"，不会被半局掉帧拉低 */
     static final int BASE_PCT = 90;
-    /** 场外段（大厅/结算）：帧率不高于基准的这个比例 */
+    /** 大厅候选段（大厅/结算）：帧率不高于基准的这个比例 */
     static final double OFF_FPS_RATIO = 0.5;
-    /** 场外段：刷新率也要降档（120Hz 局里系统把屏幕切回 60Hz 才命中） */
+    /** 大厅候选段：刷新率也要降档（120Hz 局里系统把屏幕切回 60Hz 才命中） */
     static final double OFF_HZ_RATIO = 0.75;
-    /** 连续这么多秒的"降档 + 低帧"才归为场外；更短的按对局算（对局中切刷新率实测 2–6 秒） */
+    /** 连续这么多秒的"降档 + 低帧"才是大厅；紧贴局首/局尾才标 off，局中短掉档照常算低帧 */
     static final int OFF_MIN_SEC = 5;
     /** 相邻两条有效样本差超过它就断档切局 */
     static final int GAP_SEC = 30;
     /**
-     * 长场外段（局间大厅/结算）：相邻场外块之间夹着的非场外空档 ≤ 这个秒数时并入同一段，
-     * 合并后的场外段跨度 ≥ 这个秒数就切成两局（2026-12-21 真机：局间大厅 169–405 秒，
+     * 局间大厅（大厅 / 结算统一算大厅）：相邻大厅块之间夹着的非大厅空档 ≤ 这个秒数时并入同一段，
+     * 合并后的大厅段跨度 ≥ 这个秒数就切成两局（2026-12-21 真机：局间大厅 169–405 秒，
      * 对局内临时掉档只有 5–18 秒）。边界行不归属任何一局，原始 CSV 不删行。
      */
     static final int OFF_SPLIT_SEC = 30;
@@ -69,9 +70,10 @@ final class HistoryStore {
         int sec;
 
         /**
-         * 这一秒是否属于"场外"（大厅 / 结算）：连续 ≥{@link #OFF_MIN_SEC} 秒、帧率不到本局基准的
-         * 一半、且刷新率同时降档。场外秒不算低帧、不算"没跑满"，也不进对局口径的均值 / 最低；
-         * 仍计入前台口径与局时长。
+         * 这一秒是否属于本局的「大厅」：只标紧贴局首 / 局尾的大厅（大厅与结算统一算大厅），
+         * 连续 ≥{@link #OFF_MIN_SEC} 秒、帧率不到本局基准的一半、且刷新率同时降档。
+         * 大厅秒不算低帧、不算"没跑满"，也不进对局口径的均值 / 最低；仍计入前台口径与局时长。
+         * 局中短掉档不标（不算大厅），照常算对局内低帧。
          */
         boolean off;
 
@@ -114,7 +116,7 @@ final class HistoryStore {
         int seconds() { return endSec - startSec + 1; }
     }
 
-    /** 一局（对局）：一次连续的游戏前台时段，内部 ≥{@link #OFF_SPLIT_SEC} 秒的局间场外段会被拆开 */
+    /** 一局（对局）：一次连续的游戏前台时段，内部 ≥{@link #OFF_SPLIT_SEC} 秒的局间大厅段会被拆开 */
     static final class Session {
         final String date;          // yyyyMMdd
         final String pkg;           // 空串 = 未知（老文件没有 pkg 列）
@@ -123,12 +125,12 @@ final class HistoryStore {
         final String startText;
         final String endText;
         final int durationSec;      // 局时长（秒）：endSec − startSec + 1，含缺拍的空秒
-        final int frames;           // 前台有效样本行数（含场外）
-        final int gameFrames;       // 对局有效样本行数（不含场外）
-        final double avgFps;        // 对局平均帧率（排除场外）
-        final int minFps;           // 对局最低帧率（排除场外）
-        final double fgAvgFps;      // 前台平均帧率（整段前台，含场外）
-        final int fgMinFps;         // 前台最低帧率（整段前台，含场外）
+        final int frames;           // 前台有效样本行数（含大厅）
+        final int gameFrames;       // 对局有效样本行数（不含局首/局尾大厅）
+        final double avgFps;        // 对局平均帧率（排除局首/局尾大厅）
+        final int minFps;           // 对局最低帧率（排除局首/局尾大厅）
+        final double fgAvgFps;      // 前台平均帧率（整段前台，含大厅）
+        final int fgMinFps;         // 前台最低帧率（整段前台，含大厅）
         final int lowTh;            // 本局的低帧线（自适应，见 lowThreshold）
         final int jank;             // 段/秒增量合计；没有数据的行不参与
         final int dropped;
@@ -136,7 +138,7 @@ final class HistoryStore {
         final List<Segment> segments;
         final int shortLowCount;    // 1–2 秒的真低：次数
         final int shortLowSeconds;  // 它们加起来多少秒
-        final int offSeconds;       // 场外时长（秒，按时间跨度累计；不是样本条数）
+        final int offSeconds;       // 大厅时长（秒，局首/局尾大厅+结算，按时间跨度累计；不是样本条数）
         final List<Row> rows;
 
         Session(String date, String pkg, int startSec, int endSec, String startText, String endText,

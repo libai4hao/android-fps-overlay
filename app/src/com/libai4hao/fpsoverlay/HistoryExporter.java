@@ -29,8 +29,8 @@ final class HistoryExporter {
 
     /**
      * 汇总导出：一局一行。
-     * frames / game_frames 是样本行数（前台含场外 / 对局不含场外）；avg_fps / min_fps 为对局口径，
-     * fg_avg_fps / fg_min_fps 为前台口径；off_seconds 是场外时长（时间跨度，不是样本条数）；
+     * frames / game_frames 是样本行数（前台含大厅 / 对局不含局首、局尾大厅）；avg_fps / min_fps 为对局口径，
+     * fg_avg_fps / fg_min_fps 为前台口径；off_seconds 是大厅时长（列名沿用兼容，秒，时间跨度，不是样本条数）；
      * max_interval_p95 是局内各秒的最大值，不是重算的分位数。
      */
     static String summaryCsv(List<HistoryStore.Session> sessions) {

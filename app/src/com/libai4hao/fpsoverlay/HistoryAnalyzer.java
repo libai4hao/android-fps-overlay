@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 历史分析（1.8.5 从 HistoryStore 拆出的 Analyzer）：切局、场外识别、低帧线、低帧段与双口径统计。
+ * 历史分析（1.8.5 从 HistoryStore 拆出的 Analyzer）：切局、大厅识别、低帧线、低帧段与双口径统计。
  * 口径写死在 docs/data-format.md 的「切局」「低帧口径」「汇总口径」三节。
  * 不 import android.*，普通 JVM 可单测（tests/java）。
  */
@@ -15,7 +15,7 @@ final class HistoryAnalyzer {
     /**
      * 切局：`exit_game` / `switch` 收尾；相邻有效样本差 &gt; 30 秒断开；
      * 样本的 pkg 变了也断开（多包名时两款游戏连着玩，中间没有 exit_game）；
-     * 一段连续前台会话内部还要按「长场外段」（局间大厅/结算，见 splitLongOff）再拆成多局。
+     * 一段连续前台会话内部还要按「局间大厅」（大厅/结算统一算大厅，见 splitLongOff）再拆成多局。
      *
      * 为什么 pkg 变化必须切：`build()` 取段里第一个非空 pkg 当整局的包名，采集侧又只把
      * "当前前台是哪个"写进 pkg 列。A 玩着直接切到 B 时，前台探针一直报"在游戏里"，
@@ -56,7 +56,7 @@ final class HistoryAnalyzer {
         return out;
     }
 
-    /** 一段连续前台会话先按长场外段拆成若干对局，再各自 build（每局重算自己的场外与低帧线） */
+    /** 一段连续前台会话先按「局间大厅」拆成若干对局，再各自 build（每局重算自己的大厅与低帧线） */
     private static void appendSessions(List<HistoryStore.Session> out, String date,
                                        List<HistoryStore.Row> seg) {
         for (List<HistoryStore.Row> part : splitLongOff(seg)) {
@@ -65,21 +65,22 @@ final class HistoryAnalyzer {
     }
 
     /**
-     * 把一段连续前台会话按「长场外段」（局间大厅/结算）拆成多局。
+     * 把一段连续前台会话按「局间大厅」拆成多局（大厅 / 结算统一算大厅）。
      *
      * 2026-12-21 真机：在游戏里连打 4 局、中间只回大厅/结算，进程一直是前台，
      * 没有 exit_game / 断档 / 换包名，旧规则把 91 分钟并成一局。这里先用整段 P90
-     * 按现有场外判据标场外，再把相邻场外块之间不超过 {@link HistoryStore#OFF_SPLIT_SEC} 秒的
-     * 短暂回升（如回到对局 6 秒、1 秒又退出）并入同一段；合并后的跨度达到
-     * {@link HistoryStore#OFF_SPLIT_SEC} 秒即视为局间边界，边界行（含被并进去的短回升）
-     * 不归属任何一局，原始 CSV 不删行。对局内部 5–18 秒的临时掉档不够长，仍留在局内当场外秒。
-     * 每段结果在 build() 里再按本局自己的 P90 重新标场外。
+     * 按大厅候选判据（连续 ≥5 秒低帧 + 降刷新率）标出候选段，再把相邻候选块之间
+     * 不超过 {@link HistoryStore#OFF_SPLIT_SEC} 秒的短暂回升（如回到对局 6 秒、1 秒又退出）
+     * 并入同一段；合并后的跨度达到 {@link HistoryStore#OFF_SPLIT_SEC} 秒即视为局间大厅，
+     * 切成两局，边界行（含被并进去的短回升）不归属任何一局，原始 CSV 不删行。
+     * 对局内部 5–18 秒的临时掉档不够长，留在局内照常统计（见 markOff：只有紧贴局首/局尾的
+     * 大厅/结算才算大厅，局中短掉档算对局内低帧）。
      */
     private static List<List<HistoryStore.Row>> splitLongOff(List<HistoryStore.Row> seg) {
         List<List<HistoryStore.Row>> parts = new ArrayList<List<HistoryStore.Row>>();
         if (seg.isEmpty()) return parts;
-        markOff(seg);
-        // 场外块 = 连续标 off 的行（缺一拍 ≤2 秒不算断，与 markOff 一致）；合并相隔很近的块
+        markCandidates(seg);
+        // 候选块 = 连续标 off 的行（缺一拍 ≤2 秒不算断）；合并相隔很近的块
         List<int[]> zones = new ArrayList<int[]>();
         int i = 0;
         while (i < seg.size()) {
@@ -101,7 +102,7 @@ final class HistoryAnalyzer {
             zones.add(new int[]{rs, re});
             i = re + 1;
         }
-        // 合并后跨度达到门槛的才切；不够长的场外块留在局内（不足 30 秒的结算 / 对局内掉档）
+        // 合并后跨度达到门槛的才切；不够长的候选块留在局内（对局内短掉档不算大厅，照常统计）
         int from = 0;
         boolean split = false;
         for (int[] z : zones) {
@@ -136,11 +137,11 @@ final class HistoryAnalyzer {
         }
         List<HistoryStore.Segment> segs = new ArrayList<HistoryStore.Segment>();
         int shortCount = 0, shortSecs = 0;
-        // 先标场外（大厅/结算），再算低帧线：结算界面那 30 帧不该进基准，也不该被当成低帧
+        // 只标紧贴局首 / 局尾的大厅（大厅/结算）；局间大厅已在 splitLongOff 里切走，局中短掉档算对局内低帧
         markOff(rows);
         int lowTh = lowThreshold(rows);
-        // 两套统计口径（见 HistoryStore 类注释）：对局口径排除场外，低帧线 / 低帧段 / 告警色也都按它；
-        // 前台口径包含整段前台样本。场外时长按时间跨度累计（缺拍的空秒也算），不是行数。
+        // 两套统计口径（见 HistoryStore 类注释）：对局口径排除局首/局尾大厅，低帧线 / 低帧段 / 告警色也都按它；
+        // 前台口径包含整段前台样本。大厅时长按时间跨度累计（缺拍的空秒也算），不是行数。
         int gameN = 0, gameSum = 0, gameMin = Integer.MAX_VALUE;
         int offSecs = 0, offStart = -1, offEnd = -1;
         for (HistoryStore.Row r : rows) {
@@ -159,8 +160,8 @@ final class HistoryAnalyzer {
         }
         if (offStart >= 0) offSecs += offEnd - offStart + 1;
         double fgAvg = (double) sum / rows.size();
-        // gameN 理论上不会为 0（markOff 的候选线是 P90 的一半，最高那一档样本永远不是场外）；
-        // 真出现全被标场外的极端数据时退回前台口径，不给 NaN / 0。
+        // gameN 理论上不会为 0（markOff 的候选线是 P90 的一半，最高那一档样本永远不是大厅）；
+        // 真出现全被标大厅的极端数据时退回前台口径，不给 NaN / 0。
         double avgFps = gameN > 0 ? (double) gameSum / gameN : fgAvg;
         int gameMinFps = gameN > 0 ? gameMin : min;
         int i = 0;
@@ -199,19 +200,14 @@ final class HistoryAnalyzer {
     }
 
     /**
-     * 标出"场外"秒（大厅 / 结算）：连续 ≥{@link HistoryStore#OFF_MIN_SEC} 秒、帧率不高于本局 P90 的
-     * {@link HistoryStore#OFF_FPS_RATIO}，且这段的刷新率也不高于本局基准刷新率（P90）的
-     * {@link HistoryStore#OFF_HZ_RATIO}。
-     *
-     * 为什么要先分场外：一局其实是"一段前台时间"，大厅和结算都在里面。结算界面游戏锁 30 帧、
-     * 屏幕回到 60Hz，旧口径会把它整段标成低帧；而对局里从 120 掉到 50（刷新率没降）反而不标。
-     * 两个信号一起用才分得开：结算必然伴随着系统把刷新率切回去。
-     *
-     * 阈值故意保守（≥5 秒、帧率≤一半）：对局中系统临时切 60Hz 的那种段实测 2–6 秒，
-     * 宁可多报几条低帧，也不要把真实的 30 帧对局段藏起来。刷新率数据缺失（hz=0）的秒不参与。
+     * 大厅 / 结算在整段前台会话里统一按「大厅」处理：把连续 ≥{@link HistoryStore#OFF_MIN_SEC} 秒、
+     * 帧率不高于本段 P90 的 {@link HistoryStore#OFF_FPS_RATIO}、且刷新率不高于本段基准刷新率（P90）的
+     * {@link HistoryStore#OFF_HZ_RATIO} 的候选段全部标 off（仅 splitLongOff 用来识别局间大厅）。
+     * 缺一拍不算断（相邻行差 ≤2 秒）：真机约 1 秒一拍，dumpsys 慢的那秒会整拍丢失，
+     * 按 ≤1 秒算会把一段长大厅切碎成过不了 5 秒门槛的碎片（2026-12-12 真机踩过）。
+     * 刷新率数据缺失（hz=0）的秒不参与。
      */
-    private static void markOff(List<HistoryStore.Row> rows) {
-        // 切局前会在整段会话上先标一次，拆出的子局要按自己的 P90 重标：先清掉旧标记
+    private static void markCandidates(List<HistoryStore.Row> rows) {
         for (HistoryStore.Row r : rows) r.off = false;
         int refFps = p90(rows, false);
         int refHz = baseHz(rows);
@@ -220,9 +216,6 @@ final class HistoryAnalyzer {
         while (i < rows.size()) {
             if (!offCandidate(rows.get(i), refFps, refHz)) { i++; continue; }
             int j = i;
-            // 缺一拍不算断：采样约 1.06 秒一拍（1 秒锚点 + 每拍约 60ms 开销），dumpsys 慢的秒会整拍跳过。按"差 ≤1 才算连续"
-            // 会把一段 90 秒的结算切成 3–4 秒的碎片，碎片过不了 5 秒门槛、反倒被当成低帧段
-            // （2026-12-12 真机数据里就是这么碎的）。
             while (j + 1 < rows.size() && offCandidate(rows.get(j + 1), refFps, refHz)
                     && rows.get(j + 1).sec - rows.get(j).sec <= 2) {
                 j++;
@@ -231,6 +224,51 @@ final class HistoryAnalyzer {
                 for (int k = i; k <= j; k++) rows.get(k).off = true;
             }
             i = j + 1;
+        }
+    }
+
+    /**
+     * 标出本局的一局大厅：只认**紧贴局首或局尾**的大厅候选段（大厅/结算，连续
+     * ≥{@link HistoryStore#OFF_MIN_SEC} 秒、`fps ≤ 本局基准 × {@link HistoryStore#OFF_FPS_RATIO}`、
+     * `hz ≤ 本局基准 × {@link HistoryStore#OFF_HZ_RATIO}`，缺一拍不算断）。
+     *
+     * 为什么要按位置区分：真机（2026-12-21）同一局里 120fps 对局会穿插 5–18 秒的
+     * 60Hz/30fps 掉档（开地图/背包/系统切档），它们不是大厅——以前只要持续 ≥5 秒就一律
+     * 标"场外"，把对局里真实的低帧从均值/最低/低帧段里藏掉了（一局 56 秒）。现在：
+     * - 局间大厅（合并后 ≥30 秒）已在切局时拆走，不进入任何一局；
+     * - 拆完剩下的局首/局尾大厅（不足 30 秒的开局大厅 / 结算，或会话本身首尾）仍标 off，
+     *   不算低帧、不进低帧线基准，也不进**对局口径**均值/最低，但计入前台口径与局时长；
+     * - 局中短掉档不标 off，照常算低帧段（`fps < lowTh`）与对局口径。
+     */
+    private static void markOff(List<HistoryStore.Row> rows) {
+        // 切局前会在整段会话上先标一次，拆出的子局要按自己的 P90 重标：先清掉旧标记
+        for (HistoryStore.Row r : rows) r.off = false;
+        if (rows.isEmpty()) return;
+        int refFps = p90(rows, false);
+        int refHz = baseHz(rows);
+        if (refFps <= 0 || refHz <= 0) return;
+        // 局首大厅
+        if (offCandidate(rows.get(0), refFps, refHz)) {
+            int j = 0;
+            while (j + 1 < rows.size() && offCandidate(rows.get(j + 1), refFps, refHz)
+                    && rows.get(j + 1).sec - rows.get(j).sec <= 2) {
+                j++;
+            }
+            if (rows.get(j).sec - rows.get(0).sec + 1 >= HistoryStore.OFF_MIN_SEC) {
+                for (int k = 0; k <= j; k++) rows.get(k).off = true;
+            }
+        }
+        // 局尾大厅 / 结算（从末尾往前找同一条候选段，缺一拍不算断）
+        int last = rows.size() - 1;
+        if (offCandidate(rows.get(last), refFps, refHz)) {
+            int i = last;
+            while (i - 1 >= 0 && offCandidate(rows.get(i - 1), refFps, refHz)
+                    && rows.get(i).sec - rows.get(i - 1).sec <= 2) {
+                i--;
+            }
+            if (rows.get(last).sec - rows.get(i).sec + 1 >= HistoryStore.OFF_MIN_SEC) {
+                for (int k = i; k <= last; k++) rows.get(k).off = true;
+            }
         }
     }
 
@@ -256,7 +294,7 @@ final class HistoryAnalyzer {
      *
      * 1.7.9 去掉 45 的上限：120 帧的局里低帧线落到 89，对局中掉到 50 才算低帧——
      * 以前卡在 45，掉一半反而"不算低"。锁 30 帧的局仍按本局自己的 P90 换算（线落到 22），
-     * 不会因为跑得慢就整局告警。场外段（大厅/结算）不参与这条线。
+     * 不会因为跑得慢就整局告警。局首/局尾大厅不参与这条线。
      */
     static int lowThreshold(List<HistoryStore.Row> rows) {
         if (p90(rows, true) <= 0) return HistoryStore.LOW_MIN_FPS;
@@ -267,7 +305,7 @@ final class HistoryAnalyzer {
 
     /**
      * 有效样本的 P90（最近秩法，样本少时自然落到最大值）；没有样本时返回 0。
-     * skipOff=true 时跳过场外秒（低帧线只按对局段定）。
+     * skipOff=true 时跳过大厅秒（低帧线只按对局段定）。
      */
     private static int p90(List<HistoryStore.Row> rows, boolean skipOff) {
         int n = 0;
@@ -293,7 +331,7 @@ final class HistoryAnalyzer {
         return r.sample() && !r.off && r.fps < lowTh;
     }
 
-    /** 没跑满：< 0.75×hz 但不算真低；不切段、不进 UI 标注与摘要（目前只有单测调用）。场外秒不标（结算跑 30/60 不是"没跑满"） */
+    /** 没跑满：< 0.75×hz 但不算真低；不切段、不进 UI 标注与摘要（目前只有单测调用）。大厅秒不标（结算跑 30/60 不是"没跑满"） */
     static boolean isSubTarget(HistoryStore.Row r, int lowTh) {
         return r.sample() && !r.off && r.hz > 0 && r.fps >= lowTh && r.fps * 4 < r.hz * 3;
     }

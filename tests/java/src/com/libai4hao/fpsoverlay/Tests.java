@@ -636,17 +636,36 @@ public final class Tests {
         eq("history/long_off_avg_2", "100.0", HistoryStore.fmt1(ss.get(1).avgFps));
         eq("history/long_off_avg_3", "112.0", HistoryStore.fmt1(ss.get(2).avgFps));
 
-        // 对局内 18 秒的 60Hz/30fps 掉档不够长：不切局，仍按场外秒留在局内
+        // 对局内 18 秒的 60Hz/30fps 掉档：不够长、不在局首/局尾，不算大厅，照常算对局内低帧段
         lines = new java.util.ArrayList<String>();
         lines.add(HistoryStore.HEADER);
         t = 0;
         for (int s = 0; s < 10; s++) addHistorySample(lines, t++, 118, 120);
         for (int s = 0; s < 18; s++) addHistorySample(lines, t++, 30, 60);
         for (int s = 0; s < 10; s++) addHistorySample(lines, t++, 118, 120);
-        HistoryStore.Session one = HistoryStore.sessions("20261221", HistoryStore.parse(lines)).get(0);
-        eq("history/short_off_no_split", 1, HistoryStore.sessions("20261221", HistoryStore.parse(lines)).size());
-        eq("history/short_off_seconds", 18, one.offSeconds);
-        eq("history/short_off_game_frames", 20, one.gameFrames);
+        List<HistoryStore.Session> dipSs = HistoryStore.sessions("20261221", HistoryStore.parse(lines));
+        HistoryStore.Session one = dipSs.get(0);
+        eq("history/short_dip_no_split", 1, dipSs.size());
+        eq("history/short_dip_off_seconds", 0, one.offSeconds);
+        eq("history/short_dip_frames", 38, one.frames);
+        eq("history/short_dip_game_frames", 38, one.gameFrames);
+        eq("history/short_dip_low_segments", 1, one.segments.size());
+        eq("history/short_dip_low_seconds", 18, one.segments.get(0).seconds());
+        eq("history/short_dip_avg_included", HistoryStore.fmt1(one.fgAvgFps), HistoryStore.fmt1(one.avgFps));
+
+        // 局首大厅 / 局尾结算：紧贴会话首尾且 ≥5 秒，仍按大厅排除出对局口径
+        lines = new java.util.ArrayList<String>();
+        lines.add(HistoryStore.HEADER);
+        t = 0;
+        for (int s = 0; s < 6; s++) addHistorySample(lines, t++, 30, 60);    // 局首大厅
+        for (int s = 0; s < 10; s++) addHistorySample(lines, t++, 118, 120);
+        for (int s = 0; s < 7; s++) addHistorySample(lines, t++, 30, 60);    // 局尾结算
+        HistoryStore.Session edge = HistoryStore.sessions("20261221", HistoryStore.parse(lines)).get(0);
+        eq("history/edge_hall_off_seconds", 13, edge.offSeconds);
+        eq("history/edge_hall_frames", 23, edge.frames);
+        eq("history/edge_hall_game_frames", 10, edge.gameFrames);
+        eq("history/edge_hall_avg", "118.0", HistoryStore.fmt1(edge.avgFps));
+        eq("history/edge_hall_no_low", 0, edge.segments.size());
     }
 
     /** 低帧：连续 3 秒成段、1–2 秒只进摘要、断档打断、没跑满不切段、低帧线按本局水平自适应 */
@@ -699,18 +718,18 @@ public final class Tests {
         eq("history/locked30_game_frames", 4, one.gameFrames);
         eq("history/locked30_fg_avg", "30.0", HistoryStore.fmt1(one.fgAvgFps));
 
-        // 场外（大厅/结算）：120 局的结算界面锁 30 帧、屏幕回到 60Hz，连续 5 秒 —— 不算低帧，
+        // 局尾大厅 / 结算：120 局的结算界面锁 30 帧、屏幕回到 60Hz，连续 5 秒 —— 不算低帧，
         // 也不进低帧线的基准（这正是"低帧口径不适合三角洲"的账：以前整段会被标成低帧）
         one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
                 HistoryStore.HEADER,
                 "17:00:00,118,120,120.0,ok,0,0,16,20,g",
                 "17:00:01,119,120,120.0,ok,0,0,16,20,g",
-                "17:00:02,30,60,30.0,ok,0,0,33,50,g",
+                "17:00:02,118,120,120.0,ok,0,0,16,20,g",
                 "17:00:03,30,60,30.0,ok,0,0,33,50,g",
                 "17:00:04,30,60,30.0,ok,0,0,33,50,g",
                 "17:00:05,30,60,30.0,ok,0,0,33,50,g",
-                "17:00:06,29,60,30.0,ok,0,0,33,50,g",
-                "17:00:07,118,120,120.0,ok,0,0,16,20,g"))).get(0);
+                "17:00:06,30,60,30.0,ok,0,0,33,50,g",
+                "17:00:07,29,60,30.0,ok,0,0,33,50,g"))).get(0);
         eq("history/off_settlement_seconds", 5, one.offSeconds);
         eq("history/off_settlement_no_segment", 0, one.segments.size());
         eq("history/off_settlement_low_th", 89, one.lowTh);
@@ -723,25 +742,23 @@ public final class Tests {
         eq("history/off_settlement_fg_min", 29, one.fgMinFps);
         eq("history/off_settlement_duration", 8, one.durationSec);
 
-        // 采样缺一拍不算断：真机约 1.06 秒一拍（1 秒锚点 + 每拍约 60ms 开销），dumpsys 慢的秒会整拍丢掉。按"差 ≤1 才连续"
-        // 会把一段结算切成 3–4 秒的碎片，碎片过不了 5 秒门槛，反倒被当成低帧段
+        // 采样缺一拍不算断：局尾结算里缺一拍（01..05 只有 4 条）仍算连续 5 秒大厅
         one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
                 HistoryStore.HEADER,
                 "20:00:00,118,120,120.0,ok,0,0,16,20,g",
                 "20:00:01,30,60,30.0,ok,0,0,33,50,g",
                 "20:00:02,30,60,30.0,ok,0,0,33,50,g",
                 "20:00:04,30,60,30.0,ok,0,0,33,50,g",
-                "20:00:05,30,60,30.0,ok,0,0,33,50,g",
-                "20:00:06,118,120,120.0,ok,0,0,16,20,g"))).get(0);
-        // 场外时长按时间跨度算（01..05 = 5 秒）：中间缺的 03 秒虽然只有 4 条样本，也占着时间
+                "20:00:05,30,60,30.0,ok,0,0,33,50,g"))).get(0);
+        // 大厅时长按时间跨度算（01..05 = 5 秒）：中间缺的 03 秒虽然只有 4 条样本，也占着时间
         eq("history/off_gap_tolerated_seconds", 5, one.offSeconds);
         eq("history/off_gap_tolerated_no_segment", 0, one.segments.size());
         eq("history/off_gap_game_avg", "118.0", HistoryStore.fmt1(one.avgFps));
         eq("history/off_gap_game_min", 118, one.minFps);
-        eq("history/off_gap_fg_avg", "59.3", HistoryStore.fmt1(one.fgAvgFps));
+        eq("history/off_gap_fg_avg", "47.6", HistoryStore.fmt1(one.fgAvgFps));
         eq("history/off_gap_fg_min", 30, one.fgMinFps);
 
-        // 场外分两段（中间夹回对局样本）：时长各按各自跨度累加，中间的对局秒不计入场外
+        // 对局中两块 5 秒短掉档（中间夹回对局样本）：不算大厅，照常算两段低帧、计入对局口径
         one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
                 HistoryStore.HEADER,
                 "21:00:00,118,120,120.0,ok,0,0,16,20,g",
@@ -757,9 +774,10 @@ public final class Tests {
                 "21:00:10,30,60,30.0,ok,0,0,33,50,g",
                 "21:00:11,30,60,30.0,ok,0,0,33,50,g",
                 "21:00:12,118,120,120.0,ok,0,0,16,20,g"))).get(0);
-        eq("history/off_two_blocks_seconds", 10, one.offSeconds);
-        eq("history/off_two_blocks_game_frames", 3, one.gameFrames);
-        eq("history/off_two_blocks_game_avg", "118.0", HistoryStore.fmt1(one.avgFps));
+        eq("history/mid_dips_not_hall_seconds", 0, one.offSeconds);
+        eq("history/mid_dips_game_frames", 13, one.gameFrames);
+        eq("history/mid_dips_low_segments", 2, one.segments.size());
+        eq("history/mid_dips_first_low_seconds", 5, one.segments.get(0).seconds());
 
         // 对局里从 120 掉到 50、刷新率没降：这就是低帧，旧口径卡在 45 反而漏了
         one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
