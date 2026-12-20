@@ -46,8 +46,9 @@ final class HistoryStore {
     /** 一行样本；`exit_game` / `switch` 这类没有帧率的行 sample() 为 false */
     static final class Row {
         final String raw;
-        final String time;
-        final int tod;              // 当天内的秒（0..86399）
+        /** 显示用 HH:MM:SS；大幅回拨被顺延后改成顺延后的时刻，避免出现「17:00–16:50」这种倒挂 */
+        String time;
+        final int tod;              // 当天内的秒（0..86399），原始墙上时钟
         final int fps;              // -1 = 这一行没有帧率
         final int hz;
         final String note;
@@ -56,7 +57,7 @@ final class HistoryStore {
         final int intervalP95;      // -1 = 没有数据
         final String pkg;           // 空串 = 老文件没有 pkg 列
 
-        /** 排序归一后的当天秒（同一天内单调不减；不做跨午夜 +24h 折算，一局不跨日） */
+        /** 有效秒：同一天内单调不减；文件内大幅回拨按行序顺延，不做跨午夜 +24h 折算 */
         int sec;
 
         /**
@@ -189,28 +190,70 @@ final class HistoryStore {
     }
 
     /**
-     * 解析若干行（可以来自同一天多个文件），按当天时间排序、去重、把校时回拨的秒钳成单调不减。
-     * 坏行（列不够、时间不合法、既没有帧率又不是 exit_game）直接跳过，不抛异常——
-     * 采集侧正在写的最后一行可能是半截的。
+     * 解析单个文本流（一行一个源文件，比如单测或单个 CSV）。文件内按写入行序处理：
+     * 大幅回拨的行顺延到上一有效秒 +1，不再按 tod 全局排序。
      */
     static List<Row> parse(List<String> lines) {
+        return parseDay(Collections.singletonList(lines));
+    }
+
+    /**
+     * 解析同一天的多个文件（`-2.csv` / `-v1.csv` / `-import.csv` 等）。
+     *
+     * 1.8.2 修正（M5）：每个文件各自解析、保留文件内行序。采集进程是顺序追加的，
+     * 系统时钟大幅回拨（>10 秒）时行序仍然是真的，只是 tod 倒退了；旧实现先按 tod 全局排序，
+     * 回拨后的行会被插到更早的那一局中间、把两局揉碎。现在文件内遇到 tod 倒退就按
+     * `prev + 1` 顺延（和采集脚本 next_stamp 处理小幅回拨同一思路），显示时间也改用顺延后的值。
+     * 多个文件之间用「有效秒」稳定合并（同秒保持读取先后），再做完全重复行去重——
+     * 这样 `-2.csv` 的轮转续写、`-v1.csv` 的老表头留档和 `-import.csv` 的迁移导入都不依赖文件名字典序，
+     * 也不按文件硬拆对局。
+     */
+    static List<Row> parseDay(List<List<String>> files) {
         List<Row> rows = new ArrayList<Row>();
-        Cols cols = new Cols();
-        for (String line : lines) {
-            if (line == null) continue;
-            String s = line.trim();
-            if (s.length() == 0) continue;
-            if (s.startsWith("time,")) { cols = Cols.of(s); continue; }
-            Row r = row(s, cols);
-            if (r != null) rows.add(r);
+        if (files == null) return rows;
+        for (List<String> lines : files) {
+            rows.addAll(parseOneFile(lines));
         }
-        // 合并 -2.csv / -v1.csv 后可能乱序：按当天秒稳定排序，同秒内保留原始先后
+        // 稳定排序：同 sec 的不同文件行保持原读取顺序；每个文件内部已经单调，排序不会打乱行序
         Collections.sort(rows, new Comparator<Row>() {
-            @Override public int compare(Row a, Row b) { return a.tod - b.tod; }
+            @Override public int compare(Row a, Row b) { return a.sec - b.sec; }
         });
         dedupe(rows);
         normalize(rows);
         return rows;
+    }
+
+    private static List<Row> parseOneFile(List<String> lines) {
+        List<Row> rows = new ArrayList<Row>();
+        Cols cols = new Cols();
+        if (lines != null) {
+            for (String line : lines) {
+                if (line == null) continue;
+                String s = line.trim();
+                if (s.length() == 0) continue;
+                if (s.startsWith("time,")) { cols = Cols.of(s); continue; }
+                Row r = row(s, cols);
+                if (r != null) rows.add(r);
+            }
+        }
+        // 行序就是采集写入顺序：时钟大幅回拨时后续行的 tod 更小，但在时间上仍然在后。
+        // 不能回退，否则会和上一局交错；按上一有效秒 +1 顺延，显示时间同步改成顺延后的 HH:MM:SS。
+        int prev = -1;
+        for (Row r : rows) {
+            if (prev >= 0 && r.tod < prev) {
+                r.sec = prev + 1;
+                r.time = fmtHms(r.sec);
+            } else {
+                r.sec = r.tod;
+            }
+            prev = r.sec;
+        }
+        return rows;
+    }
+
+    private static String fmtHms(int sec) {
+        int s = ((sec % 86400) + 86400) % 86400;
+        return String.format(Locale.US, "%02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
     }
 
     private static Row row(String s, Cols c) {
@@ -239,18 +282,20 @@ final class HistoryStore {
     }
 
     /**
-     * 合并 -2.csv / -v1.csv 后按当天秒排序；同秒多行（校时回拨）不制造断档。
-     * 一局不跨日：文件按天命名、按日期分组解析，午夜那一局在文件边界处切开，
+     * 跨文件合并后的最后一道保险：按有效秒保证单调不减（单个文件内部已在 parseOneFile 顺延过）。
+     * 同秒多行不制造断档；一局不跨日：文件按天命名、按日期分组解析，午夜那一局在文件边界处切开，
      * 不做"加 24 小时接起来"的折算——跨文件续写（2MB 换号、老表头留档）仍在同一天内，
      * 真正跨天的数据本来就在另一个文件里。
      */
     private static void normalize(List<Row> rows) {
         int prev = -1;
         for (Row r : rows) {
-            int abs = r.tod;
-            if (prev >= 0 && abs < prev) abs = prev;
-            r.sec = abs;
-            prev = abs;
+            // 不能拿原始 tod 覆盖 parseOneFile 顺延后的有效秒；这里只保底不让有效秒回退
+            if (prev >= 0 && r.sec < prev) {
+                r.sec = prev + 1;
+                r.time = fmtHms(r.sec);
+            }
+            prev = r.sec;
         }
     }
 

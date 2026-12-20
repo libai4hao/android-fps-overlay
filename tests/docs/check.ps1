@@ -527,6 +527,28 @@ Check 'pos 白名单 / UPD_BLOCKED 终态 / version.txt 写失败删包 / 实验
     ($posOk -and $blockedOk -and $saveOk -and $trustDoc) `
     "白名单=$posOk 缺=$($posMiss -join ',') UPD_BLOCKED=$blockedOk 条件行=[$updCond] version.txt=$saveOk 文案=$trustDoc"
 
+# ---------- 26 发布证书指纹写死 + 历史回拨按文件内行序（1.8.2） ----------
+# (a) 应用内更新的签名校验必须先要求下载包恰好由写死的官方发布证书签名（防"本机装的就是别人签的包"），
+#     指纹必须与 docs/build.md 里写给发版人核对的 64 位小写十六进制一致；
+# (b) 历史解析必须按文件内行序顺延大幅回拨（parseDay），代码里不许再出现按原始 tod 全局排序；
+#     HistorySource 必须把一个文件一个行列表传给 parseDay，不能退回调 parse(lines)。
+$updPolicy = Read-Text 'app/src/com/libai4hao/fpsoverlay/UpdatePolicy.java'
+$certPin = if ($updPolicy -match 'RELEASE_CERT_SHA256\s*=\s*"([0-9a-f]{64})"') { $Matches[1] } else { '' }
+$certPinOk = ($certPin -ne '') -and
+             ($updPolicy -match 'releaseSignerProblem\s*\(\s*List<String>\s+digests\s*\)') -and
+             ($updApp -match 'releaseSignerProblem\s*\(\s*b\s*\)') -and
+             $buildText.Contains($certPin) -and ($buildText -match 'RELEASE_CERT_SHA256') -and
+             ($arch -match 'RELEASE_CERT_SHA256')
+$hsSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryStore.java'
+$histSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistorySource.java'
+$historyOk = ($hsSrc -match 'static List<Row> parseDay\(List<List<String>>\s+files\)') -and
+             ($hsSrc -match 'r\.sec = prev \+ 1') -and ($hsSrc -match 'r\.time = fmtHms\(r\.sec\)') -and
+             ($hsSrc -notmatch 'a\.tod\s*-\s*b\.tod') -and
+             ($histSrc -match 'HistoryStore\.parseDay\(dayFiles\)') -and
+             ($histSrc -notmatch 'HistoryStore\.parse\s*\(\s*lines\s*\)')
+Check '发布证书指纹写死（与文档一致）+ 历史回拨按文件内行序解析' ($certPinOk -and $historyOk) `
+    "指纹=[$certPin] pin/文档=$certPinOk 回拨解析/调用=$historyOk"
+
 Write-Host ''
 if ($failed -gt 0) {
     Write-Host "文档一致性：通过 $passed，失败 $failed" -ForegroundColor Red

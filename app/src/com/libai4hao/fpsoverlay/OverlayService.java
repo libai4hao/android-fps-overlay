@@ -408,6 +408,12 @@ public class OverlayService extends Service {
         // （InputManager 的 maximum obscuring opacity）时才放行，超过会被系统直接丢弃，
         // FLAG_NOT_TOUCHABLE 也救不了——游戏在这块区域会"点不动"。
         lp.alpha = 0.8f;
+        if (Build.VERSION.SDK_INT >= 28) {
+            // 刘海/挖孔屏：允许浮层延伸到短边 cutout 区域。不设时部分 ROM 横屏会把浮层从刘海一侧
+            // 整体挤开，top_left 贴不到真实左上角；目标机是居中打孔，横屏时挖孔在短边中间，不挡角落读数。
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
 
         root = box;
         root.setVisibility(View.GONE);   // 有读数才显示

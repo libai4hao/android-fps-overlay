@@ -116,7 +116,7 @@ Pester 侧（96 条）：
 - 历史迁移的五个纯函数：日期识别只认 `fps-` + 8 位数字 + `.csv`（`fps-2026.csv`、`fps-2026121.csv`、`notes-fps-…` 一律 `$null`，不靠名字猜日期）；导入名 `-import` / `-import-2` 顺延且不占用采集侧的 `-v1` / `-2`；每天的源文件排成一个计划、跳过非历史文件、目标里已有的名字不重用；前五列拼 key 让九列与十列文件的同一拍相等（表头、空行、列数不够返回 `$null`）；按目标目录已有行与源内自比去重，重复跑返回 0 行、坏行计入丢弃
 - 应用内更新 / 一键安装的纯函数（1.8.0）：GitHub 发布直链（`latest` 与指定标签两种形态；仓库名带 `..`、不是 `owner/repo`、标签或资产名想拼路径都抛错）；sha256 侧车文本取首 token、大写转小写，太短 / 非十六进制 / 空 / `$null` 一律空串（调用方据此拒装）；`appops get … SYSTEM_ALERT_WINDOW` 输出只认 `allow`（`deny` / `ignore` / `No operations.` / 空 都不算授权）
 
-Java 侧（234 条，不需要设备与 `android.jar`）：
+Java 侧（252 条，不需要设备与 `android.jar`）：
 
 - `Reading.readIntervalMs`（1.8.2 性能项）：有读数（`fps ≥ 0`，含 `0` 卡死读数）返回 500ms，空闲（`fps = -1`，即 `--` / 读数过期 / 无文件）返回 2000ms——读线程据此退避，`overlay.state` 心跳仍每 2 秒写一次
 - `Reading.overlayBeat`（1.8.2）：overlay.state 实际是单行空格分隔 `beat=… attached=… retry=… stopping=… pos=…`，单行 / 只有 `beat=N` / 前导空白都能取到；缺 `beat=`、`xbeat=99`（非整 token）、`beat=` 空值、`beat=abc`、`null` 一律返回 -1。真机验证发现旧实现按整行 `substring(5)` 解析会被 ` attached=1…` 噎住，设置页「浮层服务」永远显示未运行
@@ -131,11 +131,11 @@ Java 侧（234 条，不需要设备与 `android.jar`）：
 - `Reading.tempSource`（1.7.7）：`BAT` / `SOC` / `CPU` 原样（大小写都能认、首尾空白 trim）、只有五列（老脚本）→ `null`（调用方按电池显示）、`-` 与 `null` → `null`、认不出来的标签（如 `SKIN`）→ `null`
 - `Reading.dirOr`：`getExternalFilesDir()` 有值就用它，返回 `null` 时退回 `/sdcard/Android/data/<包名>/files`（App 与服务必须落到同一个目录）
 - `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`；带文件名重载（`mode.txt`）走同一套流程、不碰 `pos.txt`
-- `HistoryStore.parse`：十列表头按列名定位（不是硬编码下标）、九列老文件把 `pkg` 当空串、`exit_game` 行留名不留帧、坏行（列不够 / 时间非法 / 既无 fps 又不是 exit_game）跳过、按当天秒排序、相邻重复行只留一条、同秒回拨不制造断档
+- `HistoryStore.parse` / `parseDay`（1.8.2 M5）：十列表头按列名定位（不是硬编码下标）、九列老文件把 `pkg` 当空串、`exit_game` 行留名不留帧、坏行（列不够 / 时间非法 / 既无 fps 又不是 exit_game）跳过；单个文件按写入行序，`time` 倒退（回拨）时有效秒顺延为上一有效秒 +1、显示时间同步改成顺延后的 `HH:MM:SS`（原始 `tod` 保留），相邻重复行只留一条；同日多文件 `parseDay` 每个文件各自顺延，再按有效秒稳定合并（同秒保持输入文件顺序），不再按原始 `tod` 全局排序
 - `HistoryStore.sessions`：`exit_game` 收尾、相邻样本差 &gt; 30 秒断局、正好 30 秒不断、只有 exit_game 的空片段不生成局、`-2.csv` 与 `-v1.csv` 合并后同一局不被切开；**`pkg` 变化切局**（A→B 两局、A→B→A 三局）、`switch` 标记切局、老文件 `pkg` 为空串时不参与判断（一整天只有一局）
 - `HistoryStore.build` / 低帧口径（1.7.9 改）：先把大厅/结算这类「场外」秒摘掉（连续 ≥5 秒（缺一拍不算断）、`fps ≤ 基准帧率一半` 且 `hz ≤ 基准刷新率 75%`），再取 `lowTh = max(20, round(0.75 × 对局段 P90))`，**没有上限**（锁 30 帧的局线落在 23；120 局落在 89–90，掉到 50 才叫低帧）；场外秒不算低帧、不标没跑满、不进低帧线基准，但照旧计入时长与均值（`offSeconds` 写进局详情）；对局中系统临时切 60Hz 的 4 秒段太短、不归场外，仍算低帧；`isLow` 是 `fps &lt; lowTh`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ lowTh`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
 - 导出：明细只出有效帧行（不含 `exit_game`）、`lowOnly` 收窄到段内、汇总每局一行且表头 12 列、文件名带日期 / 包名短名 / `-low` 后缀；汇总文件名（1.8.2）同样带游戏标签与 `-low`（同日 `fps-summary-all-20261211.csv`、跨日带短包名、低帧带 `-low`），不同筛选导出不再同名互盖
-- `UpdatePolicy`（1.8.0）：标签 `v1.8.0` / ` 1.8 ` / `V2.0.0` 规范化；`v` 单独、带后缀（`v1.8.0-rc1`）、空段（`v1..8`）返回空串；`isNewer` 按数字段比较（`1.8.0 > 1.7.11`、`1.10.0 > 1.9.0`、`1.8 == 1.8.0`、超长数字段不溢出），比不出来（空 / `dev`）不算新；`sha256Hex("abc")` 与已知值一致；`parseSha256` 认 `sha256sum` 格式并转小写，太短 / 非十六进制 / 空 / `$null` 返回空串；`formatSize` 的 B / KB / MB 与负数边界
+- `UpdatePolicy`（1.8.0）：标签 `v1.8.0` / ` 1.8 ` / `V2.0.0` 规范化；`v` 单独、带后缀（`v1.8.0-rc1`）、空段（`v1..8`）返回空串；`isNewer` 按数字段比较（`1.8.0 > 1.7.11`、`1.10.0 > 1.9.0`、`1.8 == 1.8.0`、超长数字段不溢出），比不出来（空 / `dev`）不算新；`sha256Hex("abc")` 与已知值一致；`parseSha256` 认 `sha256sum` 格式并转小写，太短 / 非十六进制 / 空 / `$null` 返回空串；`formatSize` 的 B / KB / MB 与负数边界；`releaseSignerProblem`（1.8.2）：官方发布证书指纹单签名通过（大小写不敏感），调试证书、空列表、`$null`、多签名（官方 + 另一张）全部拒绝
 
 ## 本地运行
 
@@ -181,7 +181,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 29 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 30 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -212,6 +212,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 27. 采集脚本版本对齐（1.8.2）：`fpsd.sh` 的 `SCRIPT_VER=` 必须等于 manifest 的 `versionName`，脚本写 `/data/local/tmp/fpsd.ver`，`SettingsActivity` 读 `fpsd.ver` 并含「采集脚本需重新部署」，`data-format.md` 列出该文件
 28. Shizuku 脚本投递（1.8.2）：`ShizukuBridge.java` 不许再出现 `scriptsDir` / `syncScripts` / `cp -f`，必须经 `getOutputStream()` 的 stdin 直写（`cat > … .new`），`architecture.md` 写明 stdin 与 `.new`
 29. 自检与更新边界（1.8.2）：`WakeReceiver` 调用 `PosFile.isValidPos(pos)` 且六个位置名在 `PosFile` 与 `SettingsActivity` 两边一致；`UPD_BLOCKED` 终态存在且 `syncUpdateCache` 的覆盖条件行不含它；`AppUpdate` 检查 `version.txt` 写返回值；README / build.md / 设置页三处写「只防传输损坏」，README 与设置页标「实验性」
+30. 发布证书指纹与历史回拨解析（1.8.2）：`UpdatePolicy.RELEASE_CERT_SHA256` 必须是 64 位小写十六进制并出现在 `docs/build.md` 和 `architecture.md`，`AppUpdate.signatureProblem` 必须先调用 `releaseSignerProblem(b)`；`HistoryStore` 必须有 `parseDay(List<List<String>> files)`、文件内回拨 `r.sec = prev + 1` 与 `r.time = fmtHms(r.sec)`，且不再出现 `a.tod - b.tod` 全局排序；`HistorySource` 必须调用 `HistoryStore.parseDay(dayFiles)` 而不是 `parse(lines)`
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

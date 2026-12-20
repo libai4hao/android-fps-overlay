@@ -1,6 +1,7 @@
 package com.libai4hao.fpsoverlay;
 
 import java.security.MessageDigest;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -15,6 +16,16 @@ final class UpdatePolicy {
     static final String API_LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest";
     static final String APK_ASSET = "app.apk";
     static final String SHA_ASSET = "app.apk.sha256";
+
+    /**
+     * 官方发布证书的 SHA-256 指纹（证书 DER 的摘要，小写十六进制）。
+     * 来源：发布 keystore（alias=fps）的证书，与 tools/build-apk.ps1 -Release / release.yml 用的是同一把钥匙。
+     * 1.8.2 加固：应用内更新不能只比"下载包签名 == 本机已装签名"——本机装的是别人签的包时
+     * 这个基准就失效了；先要求下载包恰好由官方发布证书签名，再比本机。换发布 keystore 时
+     * 必须同步改这里（以及 docs/build.md 的说明），否则旧版本 App 无法应用内升级到新钥匙签的包。
+     */
+    static final String RELEASE_CERT_SHA256 =
+            "2357e8869fabf168020f52a0cf639f9738f18be27cb522a05bc173a3a24a8a29";
 
     private UpdatePolicy() { }
 
@@ -120,6 +131,22 @@ final class UpdatePolicy {
             sb.append(Integer.toHexString(v));
         }
         return sb.toString();
+    }
+
+    /**
+     * 下载包的签名证书必须恰好只有一张，且等于官方发布证书指纹。
+     * 返回 null 表示通过；否则返回直接给用户看的原因。多签名（一张官方 + 一张别的）也拒绝，
+     * 避免把"包含官方证书"误当成"由官方单独签名"。
+     */
+    static String releaseSignerProblem(List<String> digests) {
+        if (digests == null || digests.size() != 1) {
+            return "安装包签名证书数量异常，已拒绝安装（请改用电脑端 tools/update.ps1）";
+        }
+        String d = digests.get(0);
+        if (d == null || !RELEASE_CERT_SHA256.equalsIgnoreCase(d.trim())) {
+            return "安装包不是官方发布证书签的（调试包或被改过的包），已拒绝安装";
+        }
+        return null;
     }
 
     /** 字节数给人看：512 B / 310 KB / 1.5 MB */

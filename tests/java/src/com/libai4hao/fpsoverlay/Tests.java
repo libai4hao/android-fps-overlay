@@ -261,7 +261,7 @@ public final class Tests {
         eq("overlayBeat/null", -1L, Reading.overlayBeat(null));
     }
 
-    /** CSV 解析：十列/九列/五列/无表头、坏行跳过、排序去重、跨午夜累加 */
+    /** CSV 解析：十列/九列/五列/无表头、坏行跳过、文件内回拨顺延、同日多文件稳定合并 */
     private static void historyParse() {
         List<String> v3 = Arrays.asList(
                 HistoryStore.HEADER,
@@ -296,15 +296,39 @@ public final class Tests {
         eq("history/no_header_rows", 1, HistoryStore.parse(
                 Collections.singletonList("21:00:00,60,60,60.0,ok")).size());
 
-        // 合并 -2.csv 后乱序：按当天时间排序；完全重复的行去重
+        // M5：单个文件内按行序保留，大幅回拨的行顺延而不是按 tod 插回前面；显示时间同步顺延。
+        // 相邻重复行仍然去重。
         List<HistoryStore.Row> mixed = HistoryStore.parse(Arrays.asList(
                 HistoryStore.HEADER,
                 "23:59:58,60,60,60.0,ok,0,0,16,20,p",
-                "00:00:01,60,60,60.0,ok,0,0,16,20,p",
-                "23:59:58,60,60,60.0,ok,0,0,16,20,p"));
-        eq("history/dedupe", 2, mixed.size());
-        eq("history/sorted_first", 1, mixed.get(0).sec);
-        eq("history/sorted_second", 86398, mixed.get(1).sec);
+                "23:59:58,60,60,60.0,ok,0,0,16,20,p",
+                "00:00:01,60,60,60.0,ok,0,0,16,20,p"));
+        eq("history/rollback_rows", 2, mixed.size());
+        eq("history/rollback_first_sec", 86398, mixed.get(0).sec);
+        eq("history/rollback_second_sec", 86399, mixed.get(1).sec);
+        eq("history/rollback_second_time", "23:59:59", mixed.get(1).time);
+        eq("history/rollback_second_tod_kept", 1, mixed.get(1).tod);
+
+        // 同一天多个文件：每个文件内部各自顺延（A 文件回拨后不会把 B 文件里的行打乱），
+        // 文件之间按有效秒稳定合并；输入列表故意按文件名字典序（base / -import / -v1）乱传。
+        List<List<String>> multi = Arrays.<List<String>>asList(
+                Arrays.asList(HistoryStore.HEADER,
+                        "23:00:05,60,60,60.0,ok,0,0,16,20,a",
+                        "22:59:00,61,61,61.0,ok,0,0,16,20,a"),
+                Arrays.asList(HistoryStore.HEADER,
+                        "22:58:00,62,62,62.0,ok,0,0,16,20,imp"),
+                Arrays.asList(HistoryStore.HEADER,
+                        "23:00:05,63,63,63.0,ok,0,0,16,20,old"));
+        List<HistoryStore.Row> merged = HistoryStore.parseDay(multi);
+        eq("history/multifile_rows", 4, merged.size());
+        eq("history/multifile_first_pkg", "imp", merged.get(0).pkg);
+        eq("history/multifile_second_pkg", "a", merged.get(1).pkg);
+        eq("history/multifile_second_sec", 23 * 3600 + 5, merged.get(1).sec);
+        eq("history/multifile_third_pkg", "old", merged.get(2).pkg);
+        eq("history/multifile_third_sec", 23 * 3600 + 5, merged.get(2).sec);
+        eq("history/multifile_fourth_pkg", "a", merged.get(3).pkg);
+        eq("history/multifile_fourth_sec", 23 * 3600 + 6, merged.get(3).sec);
+        eq("history/multifile_rollback_time", "23:00:06", merged.get(3).time);
 
         eq("history/sec_of_day", 75827, HistoryStore.secOfDay("21:03:47"));
         eq("history/sec_of_day_bad", -1, HistoryStore.secOfDay("24:00:00"));
@@ -580,6 +604,19 @@ public final class Tests {
         eq("update/sha_bad_char", "", UpdatePolicy.parseSha256(sha.substring(0, 63) + "g  app.apk"));
         eq("update/sha_empty", "", UpdatePolicy.parseSha256("  \n"));
         eq("update/sha_null", "", UpdatePolicy.parseSha256(null));
+
+        // 发布证书指纹写死：只接受恰好一张官方发布证书，调试包/改过的包/多签名都拒
+        eq("update/cert_pin_len", 64, UpdatePolicy.RELEASE_CERT_SHA256.length());
+        eq("update/cert_pin_ok", null, UpdatePolicy.releaseSignerProblem(
+                Collections.singletonList(UpdatePolicy.RELEASE_CERT_SHA256)));
+        eq("update/cert_pin_upper_ok", null, UpdatePolicy.releaseSignerProblem(
+                Collections.singletonList(UpdatePolicy.RELEASE_CERT_SHA256.toUpperCase(java.util.Locale.US))));
+        ok("update/cert_pin_wrong", UpdatePolicy.releaseSignerProblem(
+                Collections.singletonList("c4010de7483671954f00c15c2c72f9eaac1fe999eeb20549b9d5fae92638eeeb")) != null);
+        ok("update/cert_pin_empty", UpdatePolicy.releaseSignerProblem(Collections.<String>emptyList()) != null);
+        ok("update/cert_pin_null", UpdatePolicy.releaseSignerProblem(null) != null);
+        ok("update/cert_pin_multi", UpdatePolicy.releaseSignerProblem(Arrays.asList(
+                UpdatePolicy.RELEASE_CERT_SHA256, "c4010de7483671954f00c15c2c72f9eaac1fe999eeb20549b9d5fae92638eeeb")) != null);
         eq("update/size_bytes", "512 B", UpdatePolicy.formatSize(512));
         eq("update/size_kb", "310 KB", UpdatePolicy.formatSize(317102));
         eq("update/size_mb", "1.5 MB", UpdatePolicy.formatSize(1572864));

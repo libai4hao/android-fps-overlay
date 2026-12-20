@@ -143,7 +143,10 @@ flags = NOT_FOCUSABLE                   // 不抢输入焦点
       | NOT_TOUCHABLE                   // 不拦截任何触摸，游戏照常操作
       | LAYOUT_IN_SCREEN | LAYOUT_NO_LIMITS;  // 可以贴到屏幕最边缘
 alpha = 0.8f;
+layoutInDisplayCutoutMode = SHORT_EDGES; // API 28+：允许延伸到短边刘海/挖孔区域
 ```
+
+`layoutInDisplayCutoutMode = SHORT_EDGES`（1.8.2 加）是为了横屏游戏：不设时部分 ROM 会把悬浮窗从刘海一侧整体挤开，`top_left` 贴不到屏幕真实左上角。目标机（PKG110，居中打孔）横屏时挖孔在短边中间，不挡左上角读数；左刘海机型则让浮层能按用户选择贴住左上角，是否被刘海遮住由用户换位置规避。minSdk 26，API 26–27 没有这个字段，用版本判断跳过。
 
 位置用 `gravity + offset` 表达（左上/右上/左下/右下/顶部居中/右侧居中），改位置只需改 `LayoutParams` 再 `updateViewLayout`，不重建窗口。
 
@@ -407,7 +410,7 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 
 `采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）；版本不一致时改为提示用「用 Shizuku 启动采集」或电脑端重新部署。
 
-数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，234 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
+数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，252 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
 
 导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。
 
@@ -418,13 +421,13 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 1. `AppUpdate.fetchLatest()` GET `https://api.github.com/repos/libai4hao/android-fps-overlay/releases/latest`（10s 连接 / 15s 读取超时），取 `tag_name`、`app.apk` 与 `app.apk.sha256` 两个资产的 `browser_download_url` 与大小；标签经 `UpdatePolicy.versionFromTag` 规范化；
 2. `UpdatePolicy.isNewer(remote, local)` 按数字段比较 `versionName`（比不出来、相同、更旧都不提示更新）；
 3. 点「下载并安装」：先取 `app.apk.sha256`（`UpdatePolicy.parseSha256` 必须给出 64 位十六进制），再流式下载到 `cache/update/app.apk.part` 边下边算 SHA-256，对不上就删掉半成品；对上了改名成 `cache/update/app.apk` 并写 `version.txt`（下载进度/取消只改 UI 状态，不留半截"可安装"的包）；
-4. `signatureProblem()` 用 `GET_SIGNING_CERTIFICATES`（API 26–27 退化到 `GET_SIGNATURES`）比对本机包与下载包的签名摘要：不一致（调试签名、改过的包）提前说明并建议用 PC 端 `tools/install.ps1`，不等系统安装器报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`；
+4. `signatureProblem()` 用 `GET_SIGNING_CERTIFICATES`（API 26–27 退化到 `GET_SIGNATURES`）取本机包与下载包的签名证书摘要：先要求下载包**恰好只有一张**签名证书且 SHA-256 等于 `UpdatePolicy.RELEASE_CERT_SHA256`（写死的官方发布证书指纹，`releaseSignerProblem`），再要求与本机已装包签名一致；任一不过（调试签名、改过的包、多签名、本机装的是别的签名包）都提前说明并建议用 PC 端 `tools/install.ps1`，不等系统安装器报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`；
 5. `canRequestPackageInstalls()` 为假时跳 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`（`package:` 本应用），授权后返回再点安装；
 6. `ACTION_VIEW` + `application/vnd.android.package-archive` 交给系统安装器，读权限通过 `FLAG_GRANT_READ_URI_PERMISSION` 临时授予 `UpdateProvider`。
 
-更新状态（`UPD_*`、`updBusy`、`updCancel` 等）是 `SettingsActivity` 的**进程级静态字段**，页面只通过弱引用挂着当前存活实例，后台线程改完状态统一 `notifyUpdate()` 到主线程重画。效果：下载中退出设置页不会取消任务，再进来能接上实时进度，也不会回到空闲再点一次「下载并安装」；`AppUpdate.download()` 里另有进程级 `downloading` 锁兜底，同一时刻只允许一个线程写 `app.apk.part`。已下载状态（`UPD_DOWNLOADED`）主按钮是「安装 X」，旁边保留次要按钮「重新检查」——重新检查发现同一版本且缓存包还在时仍停在已下载状态，不强制重下；缓存被系统清掉则退回「检查更新」。点「安装」后的签名比对在后台线程做（`updInstalling` 单飞防连点重复拉起安装器），不卡主线程。
+更新状态（`UPD_*`、`updBusy`、`updCancel` 等）是 `SettingsActivity` 的**进程级静态字段**，`updBusy` 的读写统一在 `UPD_LOCK` 锁内（1.8.2 统一锁风格，后台线程结束时也在锁内清闸），页面只通过弱引用挂着当前存活实例，后台线程改完状态统一 `notifyUpdate()` 到主线程重画。效果：下载中退出设置页不会取消任务，再进来能接上实时进度，也不会回到空闲再点一次「下载并安装」；`AppUpdate.download()` 里另有进程级 `downloading` 锁兜底，同一时刻只允许一个线程写 `app.apk.part`。已下载状态（`UPD_DOWNLOADED`）主按钮是「安装 X」，旁边保留次要按钮「重新检查」——重新检查发现同一版本且缓存包还在时仍停在已下载状态，不强制重下；缓存被系统清掉则退回「检查更新」。点「安装」后的签名比对在后台线程做（`updInstalling` 单飞防连点重复拉起安装器），不卡主线程。
 
-**信任模型（1.8.2 写明）**：`app.apk.sha256` 与 `app.apk` 来自同一个 Release、同一条 HTTPS 链路，所以 sha256 只能防传输损坏，防不了发布源（仓库或 Release 资产）被篡改；真正的防线是两步——App 内 `signatureProblem()` 比对"下载包签名 == 本机已装包签名"，以及系统安装器自己的同签名检查。比对基数是本机已装的包：如果本机装的本来就是别人签的包，比对就失去意义，所以不要把"校验通过"理解成"包一定来自官方"。`version.txt` 写失败时 `AppUpdate.download()` 会把 `app.apk` 一起删掉并报错（1.8.2 起），不留没有版本标记的包。
+**信任模型（1.8.2 写明并加固）**：`app.apk.sha256` 与 `app.apk` 来自同一个 Release、同一条 HTTPS 链路，所以 sha256 只能防传输损坏，防不了发布源（仓库或 Release 资产）被篡改；真正的防线是三层——App 内 `signatureProblem()` 先要求下载包恰好由写死的官方发布证书签名（`UpdatePolicy.RELEASE_CERT_SHA256`），再比对本机已装包签名，最后系统安装器还会做自己的同签名检查。写死指纹后，即使本机已装的是别人签的包，下载包也无法仅凭"与本机同签名"过关；不要把"校验通过"理解成"发布源一定没被篡改"的替代品，指纹只保护"这个包确实是官方 keystore 签的"。换发布 keystore 时必须同步更新该常量：旧版本 App 内置旧指纹，无法应用内升级到新钥匙签的包，只能走电脑端卸载重装流程。`version.txt` 写失败时 `AppUpdate.download()` 会把 `app.apk` 一起删掉并报错（1.8.2 起），不留没有版本标记的包。
 
 **签名被拦是终态（1.8.2）**：`signatureProblem()` 非空时进入 `UPD_BLOCKED`（不是 `UPD_ERROR`）。`syncUpdateCache()` 只在空闲 / 已是最新 / 普通出错时按缓存切状态，不会把 `UPD_BLOCKED` 覆盖成 `UPD_DOWNLOADED`——1.8.0/1.8.1 里签名不符的提示一离开设置页就被"已下载可安装"顶掉，回来还能再点一次安装。现在只有用户点「重新检查」才会离开这个状态。
 

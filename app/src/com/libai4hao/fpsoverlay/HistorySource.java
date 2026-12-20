@@ -195,21 +195,25 @@ final class HistorySource {
                 }
             });
             String curDate = null;
-            List<String> lines = new ArrayList<String>();
+            // 每个文件单独一个行列表：文件内按行序还原（大幅回拨顺延），跨文件再按有效秒稳定合并。
+            // 文件名排序只用于让同一天的文件聚在一起、按日期递增分组，不再代表同一天内的先后。
+            List<List<String>> dayFiles = new ArrayList<List<String>>();
             for (File f : files) {
                 String date = dateOf(f.getName());
                 if (date == null) continue;
                 if (date.compareTo(from) < 0 || date.compareTo(to) > 0) continue;
                 if (curDate != null && !curDate.equals(date)) {
-                    out.addAll(HistoryStore.sessions(curDate, HistoryStore.parse(lines)));
-                    lines = new ArrayList<String>();
+                    out.addAll(HistoryStore.sessions(curDate, HistoryStore.parseDay(dayFiles)));
+                    dayFiles = new ArrayList<List<String>>();
                 }
                 curDate = date;
+                List<String> lines = new ArrayList<String>();
                 read(f, lines, failed);
+                dayFiles.add(lines);
                 attempted++;
             }
             if (curDate != null) {
-                out.addAll(HistoryStore.sessions(curDate, HistoryStore.parse(lines)));
+                out.addAll(HistoryStore.sessions(curDate, HistoryStore.parseDay(dayFiles)));
             }
         }
         // 新的在前：日期倒序，同一天按开局时间倒序

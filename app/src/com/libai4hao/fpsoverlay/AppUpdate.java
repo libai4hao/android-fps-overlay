@@ -252,7 +252,11 @@ final class AppUpdate {
                 Uri.parse("package:" + c.getPackageName()));
     }
 
-    /** 缓存里安装包的签名与本机版本不一致时返回说明，一致返回 null */
+    /**
+     * 下载包的签名校验：先核对它是否恰好由写死的官方发布证书签名（防止本机已装的是
+     * 别人签的包时"同签名"比较失去基准），再要求与本机已装版本同签名以允许覆盖安装。
+     * 通过返回 null，否则返回给用户看的说明。
+     */
     static String signatureProblem(Context c, File apk) {
         try {
             PackageManager pm = c.getPackageManager();
@@ -265,6 +269,8 @@ final class AppUpdate {
             List<String> a = signerDigests(mine);
             List<String> b = signerDigests(theirs);
             if (a.isEmpty() || b.isEmpty()) return "读不到签名信息，无法确认能否覆盖安装";
+            String pin = UpdatePolicy.releaseSignerProblem(b);
+            if (pin != null) return pin;
             if (!a.equals(b)) {
                 return "安装包签名与本机版本不一致，系统会拒绝覆盖安装（调试包或改过的包）。"
                         + "请改用电脑端 tools/install.ps1 安装";

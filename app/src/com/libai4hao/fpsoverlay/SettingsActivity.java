@@ -301,11 +301,11 @@ public class SettingsActivity extends Activity {
         body.addView(section("应用更新（实验性）"));
         LinearLayout upd = card();
         // 措辞要点（1.8.2）：sha256 与 APK 来自同一个 Release、同一条 HTTPS 链路，只能防传输损坏，
-        // 防不了发布源被篡改。真正的防线是"下载包的签名 == 本机已装包的签名"加上系统安装器
-        // 自己的同签名检查——别让用户把 sha256 当成签名校验。
+        // 防不了发布源被篡改。真正的防线是：下载包必须恰好由 App 里写死的官方发布证书指纹签名，
+// 且与本机已装包的签名一致，再加上系统安装器自己的同签名检查——别让用户把 sha256 当成签名校验。
         TextView udesc = tv("（实验性）点「检查更新」才会联网：从 GitHub 取最新发布包，下载后核对 app.apk.sha256"
-                + "（与安装包同源，只防传输损坏），再比对安装包签名与本机已装版本一致，"
-                + "才交给系统安装器覆盖安装（悬浮窗权限与历史数据保留）。签名比对与系统安装器的同签名检查"
+                + "（与安装包同源，只防传输损坏），再核对安装包是否由官方发布证书签名且与本机已装版本一致，"
+                + "才交给系统安装器覆盖安装（悬浮窗权限与历史数据保留）。证书指纹比对与系统安装器的同签名检查"
                 + "才是防篡改的防线；没把握时优先用电脑端 tools/update.ps1。", 12, C_DIM, false);
         udesc.setPadding(0, 0, 0, dp(8));
         upd.addView(udesc);
@@ -704,7 +704,9 @@ public class SettingsActivity extends Activity {
      */
     private void syncUpdateCache() {
         updScreen = new java.lang.ref.WeakReference<SettingsActivity>(this);
-        if (updBusy) {
+        boolean busy;
+        synchronized (UPD_LOCK) { busy = updBusy; }
+        if (busy) {
             // 检查 / 下载还在后台跑：先按静态状态画出当前进度（或「检查中…」），进度更新会继续刷
             renderUpdate();
             return;
@@ -812,7 +814,7 @@ public class SettingsActivity extends Activity {
                 } catch (Throwable t) {
                     err = AppUpdate.describe(t);
                 }
-                updBusy = false;
+                synchronized (UPD_LOCK) { updBusy = false; }
                 // 缓存里校验过、且比本机新的包：即便这次检查失败/没查到更新，也还能直接装它
                 String cached = AppUpdate.downloadedVersion(app);
                 boolean hasCached = cached.length() > 0 && UpdatePolicy.isNewer(cached, localVersion);
@@ -878,7 +880,7 @@ public class SettingsActivity extends Activity {
                 } catch (Throwable t) {
                     err = t;
                 }
-                updBusy = false;
+                synchronized (UPD_LOCK) { updBusy = false; }
                 if (cancelled) {
                     setUpdateState(UPD_IDLE, "已取消下载");
                     return;
