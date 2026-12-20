@@ -152,13 +152,14 @@ pwsh -File tools\install-apk.ps1 app.apk -AllowDowngrade # versionCode 更低又
 pwsh -File tools\install-apk.ps1 build\app.apk -UninstallLegacy  # 顺手卸掉换包名前的旧版
 ```
 
-它先试 `adb install -r`；只有输出里出现签名不一致时才走「备份 → 卸载 → 安装 → 恢复」。备份清单就三样，都是"卸载会清、App 也不会自己重建"的：
+它先试 `adb install -r`；只有输出里出现签名不一致时才走「备份 → 卸载 → 安装 → 恢复」。备份清单如下，都是"卸载会清、App 也不会自己重建"的：
 
 | 数据 | 处理 | 为什么 |
 | --- | --- | --- |
 | `pos.txt`（浮层位置） | 读出值 → `am broadcast -n <pkg>/.WakeReceiver --es pos <位置>` 让 App 自己写回 | 位置必须由 App 写：`adb push` 过去的 `pos.txt` 属主是 shell、权限 666，App 之后改名覆盖会被 FUSE 的属主检查拦掉（真机实测能读不能改）。命令只走 `WakeReceiver`（挂 `android.permission.DUMP`，只有 shell/root 发得进）；1.7.11 起 `MainActivity` 不再接受 `--es pos` |
 | `files/history/`（历史 CSV） | 整个目录 `adb pull` 下来，装完 `adb push` 回去，权限补到 `2775` / `664` | App 历史页只读这一份；`Download/DFM-FPS/` 那份卸载不会删，但 App 不会从那边自愈，不备份就等于升一次丢一整个历史页 |
-| `mode.txt`（显示形态） | `adb push` 回去（没有命令入口，只能这样写） | 属主是 shell，但 App 下次保存走"临时文件 + 改名（失败再删了改名）"，只需要目录写权限，能覆盖 |
+| `mode.txt`（显示形态） | `adb push` 回去（没有命令入口，只能这样写） | 属主是 shell，但 App 下次保存走 `PosFile.replace`（临时文件 + 旧目标挪 `.bak` 再换入），只需要目录写权限，能覆盖 |
+| `collect.txt`（采集开关）/ `target.txt`（目标包名） | 校验取值合法后 `adb push` 回去（同样没有命令入口） | `collect=off` 是用户主动点了「停止采集」，丢了会被当成默认 `on`、看护又把采集拉起来；`target.txt` 是 `start-mobile.ps1 -Package` 写的自定义包名，丢了脚本退回默认包 |
 | `overlay.state` / `fps.txt` | 只备份留档，**不恢复** | 过程文件，Service 和采集脚本起来就重写 |
 
 结束时它会提示哪些东西没法用 adb 恢复（Android 17 上 `appops` / `pm grant` 都会以缺权限被拒，悬浮窗权限必须在手机上手动重开）。备份留在 `%TEMP%\fps-apk-backup-<时间戳>`，要回滚可以直接拿。
@@ -166,7 +167,7 @@ pwsh -File tools\install-apk.ps1 build\app.apk -UninstallLegacy  # 顺手卸掉�
 **一次性注意（两条）**：
 
 - **包名换过一次**：1.7.5 起是 `com.libai4hao.fpsoverlay`，1.7.4 及更早是 `com.doubao.fpsoverlay`。这是两个互不相干的 App，从旧包升级必须 `adb uninstall com.doubao.fpsoverlay` 再装新鲜包。不卸载其实也能装上，但两版共用 `/data/local/tmp` 下的 `fpsd.sh`、`fpsd.pid`、`fpsd.beat`、`fps.txt`：后起的采集进程会被单实例自检让位，旧版浮层念的是自己目录里的旧文件，现场表现是"旧版点得开但没有数"，很容易被当成新版的 bug。`install-apk.ps1` 会先探旧包再决定是否提示，要连带卸载就加 `-UninstallLegacy`。
-- **签名换过两次**：v1.2 及更早的发布包是 CI 当场生成的调试签名；**1.7.3 又换过一次**（旧 keystore 的口令确认找不回来，`keytool` 直接报 `keystore password was incorrect`）。所以 1.7.2 及更早 → 1.7.3 及以后，必须卸载一次再装。`install-apk.ps1` 会自动认出这条路径并备份/恢复 `pos.txt`、`history/`、`mode.txt`（见上表）——但**1.7.3 当时还没有这层备份**，如果是从那个版本升上来的，历史 CSV 已经随卸载清掉了。之后同签名的版本都能直接覆盖安装；新 keystore 与口令务必离线存两份（`D:\keys` 一份、离线介质或密码管理器一份），**别再换第三次**。
+- **签名换过两次**：v1.2 及更早的发布包是 CI 当场生成的调试签名；**1.7.3 又换过一次**（旧 keystore 的口令确认找不回来，`keytool` 直接报 `keystore password was incorrect`）。所以 1.7.2 及更早 → 1.7.3 及以后，必须卸载一次再装。`install-apk.ps1` 会自动认出这条路径并备份/恢复 `pos.txt`、`history/`、`mode.txt`、`collect.txt`、`target.txt`（见上表）——但**1.7.3 当时还没有这层备份**，如果是从那个版本升上来的，历史 CSV 已经随卸载清掉了。之后同签名的版本都能直接覆盖安装；新 keystore 与口令务必离线存两份（`D:\keys` 一份、离线介质或密码管理器一份），**别再换第三次**。
 
 ### 补齐历史页（`tools/migrate-history.ps1`）
 
@@ -211,7 +212,7 @@ pwsh -File tools\install.ps1 -Tag v1.8.0 -Serial emulator-5554 # 指定 Release 
 
 1. 查找 adb 与设备（`-Serial` 指定设备，多台在线时必填）；
 2. 获取安装包：不加 `-Apk` 时用 HTTPS 直链下载 GitHub Releases 最新正式版的 `app.apk` 与 `app.apk.sha256`（不需要 `gh` CLI），核对 SHA-256 一致才继续；`-Apk` 用本地包、跳过下载；
-3. 调 `install-apk.ps1` 装包（同签名原地覆盖；换签名自动备份/恢复 `pos.txt`、`history/`、`mode.txt`；同版本跳过，`-Force` 可重装；同版本但换过签名/来源不同时提示加 `-Force`）；装完若 aapt2 读得出包版本，会核对手机上的版本与安装包一致，对不上直接报错；
+3. 调 `install-apk.ps1` 装包（同签名原地覆盖；换签名自动备份/恢复 `pos.txt`、`history/`、`mode.txt`、`collect.txt`、`target.txt`；同版本跳过，`-Force` 可重装；同版本但换过签名/来源不同时提示加 `-Force`）；装完若 aapt2 读得出包版本，会核对手机上的版本与安装包一致，对不上直接报错；
 4. 查悬浮窗权限：没开就跳到手机的悬浮窗权限页并轮询等待（`-PermissionWaitSeconds`，默认 90 秒；`-NoOpenSettings` 不跳页）；
 5. 调 `start-mobile.ps1` 推送 8 个设备端文件、恢复采集开关、拉起浮层并自检读数，最后打印汇总。悬浮窗权限没开时跳过第 5 步并退出码 1，在手机上打开后重跑即可（已装的包不会重装）。
 

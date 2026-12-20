@@ -181,7 +181,9 @@ New-Item -ItemType Directory -Path $backup -Force | Out-Null
 
 # 备份清单：卸载会连 /sdcard/Android/data/<pkg>/files 一起清掉，所以这里列的是
 # "卸载后拿不回来、App 也不会自己重建"的东西。分三类：
-#   pos.txt / mode.txt     用户自己的选择（浮层位置、显示形态），必须原样恢复；
+#   pos.txt / mode.txt / collect.txt / target.txt
+#                          用户自己的选择（浮层位置、显示形态、采集开关、目标包名），必须原样恢复；
+#                          collect=off 是用户明确点了「停止采集」，丢了会被当成默认 on 又被看护拉起；
 #   history/               App 历史页的数据源，脚本双写进来的持续 CSV。Download/DFM-FPS
 #                          那份不会被卸载清掉，但 App 历史页只读这一份，不会从那边自愈；
 #   overlay.state / fps.txt 过程文件：Service 与采集脚本起来就重写，备份只为留档，不恢复。
@@ -190,7 +192,7 @@ $hasData = ($ls.Ok -and $ls.Text -match '\S')
 $histDir = Join-Path $backup 'history'
 $histFiles = 0
 if ($hasData) {
-    foreach ($name in @('pos.txt', 'mode.txt', 'overlay.state', 'fps.txt')) {
+    foreach ($name in @('pos.txt', 'mode.txt', 'collect.txt', 'target.txt', 'overlay.state', 'fps.txt')) {
         if ($ls.Text -match [regex]::Escape($name)) {
             $pull = Invoke-Adb @('pull', "$dataDir/$name", (Join-Path $backup $name))
             if (-not $pull.Ok) { throw "备份 $name 失败：$($pull.Text)" }
@@ -290,7 +292,8 @@ if ($hasData) {
     }
 
     # mode.txt：显示形态没有命令入口（SettingsActivity 只能手点），只能 push。属主是 shell，
-    # 但 App 下次保存走的是"临时文件 + 改名（失败再删了改名）"，只需要目录写权限，能覆盖。
+    # 但 App 下次保存走的是"写临时文件 → 旧目标挪到 .bak → 临时文件换入"（PosFile.replace），
+    # 只需要目录写权限，能覆盖。
     $modeVal = ''
     $modeFile = Join-Path $backup 'mode.txt'
     if (Test-Path -LiteralPath $modeFile) { $modeVal = ((Get-Content -LiteralPath $modeFile -TotalCount 1) + '').Trim().ToLowerInvariant() }
@@ -312,6 +315,39 @@ if ($hasData) {
         }
     } elseif ($modeVal) {
         Write-Host "   备份里的显示形态不认识（[$modeVal]），跳过恢复" -ForegroundColor Yellow
+    }
+
+    # collect.txt / target.txt：同样是电脑端/设置页写进 files/ 的配置，没有命令入口，只能 push。
+    # collect=off 表示用户主动停了采集；target.txt 是 start-mobile.ps1 -Package 写的目标包名。
+    # 卸载后 App 不会重建它们（缺失时 collect 按 on、target 按脚本默认值），所以和 mode.txt 一样恢复。
+    foreach ($cfgName in @('collect.txt', 'target.txt')) {
+        $cfgFile = Join-Path $backup $cfgName
+        if (-not (Test-Path -LiteralPath $cfgFile)) { continue }
+        $cfgVal = ((Get-Content -LiteralPath $cfgFile -TotalCount 1) + '').Trim()
+        if ($cfgName -eq 'collect.txt') {
+            $cfgVal = $cfgVal.ToLowerInvariant()
+            $cfgOk = @('on', 'off') -contains $cfgVal
+        } else {
+            $cfgOk = ($cfgVal.Length -le 300) -and ($cfgVal -match '^[A-Za-z0-9._]+([ \t]+[A-Za-z0-9._]+)*$')
+        }
+        if (-not $cfgOk) {
+            Write-Host "   备份里的 $cfgName 值不认识（[$cfgVal]），跳过恢复" -ForegroundColor Yellow
+            continue
+        }
+        $p = Invoke-Adb @('push', $cfgFile, "$dataDir/$cfgName")
+        if ($p.Ok) {
+            Invoke-Adb @('shell', "chmod 664 $dataDir/$cfgName") | Out-Null
+            $back = (Invoke-Adb @('shell', "cat $dataDir/$cfgName 2>/dev/null")).Text.Trim()
+            $backCmp = if ($cfgName -eq 'collect.txt') { $back.ToLowerInvariant() } else { $back }
+            if ($backCmp -eq $cfgVal) {
+                $restored++
+                Write-Step "已恢复 $($cfgName)：$cfgVal"
+            } else {
+                Write-Host "   $cfgName 恢复没生效（当前读到 [$back]），在设置页或 start-mobile.ps1 重设一次即可" -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "   $cfgName 恢复失败：$($p.Text)" -ForegroundColor Yellow
+        }
     }
 }
 

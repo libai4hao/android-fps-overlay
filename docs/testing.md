@@ -51,7 +51,7 @@ Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、�
 
 ## 覆盖的用例
 
-shell 侧（238 条，全部不需要网络）：
+shell 侧（241 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -88,7 +88,7 @@ shell 侧（238 条，全部不需要网络）：
 - 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志
 - 跨午夜（假 `date` 按模拟时钟出日期）：00:00 之后新建的 CSV 第一行必须是表头
 - 守护脚本（假 `pgrep` / `pidof` / `sleep`，`pgrep` 按真实存活情况输出）：心跳新鲜、两份输出都旧 → 不重启；心跳超过 120 秒 → 重启；被 `SIGSTOP` 挂住的重复进程要先 `CONT` 才能杀掉；忽略 `TERM` 的旧进程必须被回读发现、记 `TERM 未生效`、补 `KILL`，最后只剩日志里那个保留实例；找采集进程用锚定匹配，部署命令那种命令行里带同一路径的进程不算采集进程
-- 双读数一致性：两份 `fps.txt` 内容相反、mtime 不同时，guard 必须挑出与 App `makeSample()` 相同的那份（新的那份有效就照样唤醒；旧的 `--` 不能挡住新的帧率）
+- 双读数一致性：两份 `fps.txt` 内容相反、mtime 不同时，guard 必须挑出与 App `OverlayReader.sample()` 相同的那份（新的那份有效就照样唤醒；旧的 `--` 不能挡住新的帧率）
 - Service 健康：`overlay.state` 心跳过期且 `stopping=0` → 直接 `am start-foreground-service` 拉起浮层服务，2 秒后心跳没恢复也只记日志、**不** `am start`；心跳新鲜 → 不动；`stopping=1`（用户关闭）→ 不拉起；状态文件缺失 → 只记一条"未知"，不拉起
 - 实例选择：`/proc/PID/stat` 的 starttime 排序（不是 pid 字符串大小）决定保留哪个；`fpsd.pid` 里命令行对得上、心跳在 10 秒内的实例优先；guard 与 `tools/keepalive.ps1` 的去重都必须是 starttime 排序
 - 表头迁移的边界：同一天第二次迁移不覆盖已有 `-v1.csv`（顺延成 `-v1-2.csv`）；改名失败时原文件原样保留、只记日志
@@ -119,7 +119,7 @@ Pester 侧（107 条）：
 - `Resolve-OverlayServiceStart`（1.8.5）：正常启动 → `none`；`not exported` / `Permission Denial` / `SecurityException` / `Requires permission` → `silent_activity` 且标记 `OldService`；`Not found; no service started`、空输出、非零退出、普通 Error/Exception → `fail`（不拉界面）；多行输出压成单行 `Trimmed`
 - 应用内更新 / 一键安装的纯函数（1.8.0）：GitHub 发布直链（`latest` 与指定标签两种形态；仓库名带 `..`、不是 `owner/repo`、标签或资产名想拼路径都抛错）；sha256 侧车文本取首 token、大写转小写，太短 / 非十六进制 / 空 / `$null` 一律空串（调用方据此拒装）；`appops get … SYSTEM_ALERT_WINDOW` 输出只认 `allow`（`deny` / `ignore` / `No operations.` / 空 都不算授权）
 
-Java 侧（434 条，不需要设备与 `android.jar`）：
+Java 侧（436 条，不需要设备与 `android.jar`）：
 
 - 读数首 token 与选择契约（1.8.5）：`Reading.readingTokenState` 区分有效（整数/小数/前后空白与 Tab）、空闲（精确 `--`）与非法（空/文本/`--foo`/负数/`.5`/`5.`/`1.2.3`/`NaN`）；`OverlayReader` 读取 `tests/contracts/reading_selection.tsv` 全部 12 个用例并与 guard 结果一致
 - `OverlayLifecycle`（1.8.5）：无权限时持续等待、可重试时返回 RETRY、达到上限返回 STOP_SELF；`pos=off` 关闭而正常位置不关闭；guard 恢复矩阵覆盖服务健康/状态未知/用户停止/权限拒绝/不在对局/退避窗口/无焦点拉起/进程缺失/进程冻结与 `pos=off`
@@ -227,7 +227,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 29. 自检与更新边界（1.8.2）：`WakeReceiver` 调用 `PosFile.isValidPos(pos)` 且六个位置名在 `PosFile` 与 `SettingsActivity` 两边一致；`UPD_BLOCKED` 终态存在（`UpdateCoordinator.BLOCKED`）且 `UpdateCoordinator.afterCacheSync` 的迁移分支不含 `BLOCKED`（`cache_blocked_kept` 单测）；`AppUpdate` 检查 `version.txt` 写返回值；README / build.md / 设置页三处写「只防传输损坏」，README 与设置页标「实验性」
 30. 发布证书指纹与历史回拨解析（1.8.2）：`UpdatePolicy.RELEASE_CERT_SHA256` 必须是 64 位小写十六进制并出现在 `docs/build.md` 和 `architecture.md`，`AppUpdate.signatureProblem` 必须先调用 `releaseSignerProblem(b)`；`HistoryStore` / `HistoryParser` 必须有 `parseDay(List<List<String>> files)`、文件内回拨 `r.sec = prev + 1` 与 `r.time = fmtHms(r.sec)`，且不再出现 `a.tod - b.tod` 全局排序；`HistorySource` 必须调用 `HistoryStore.parseDay(dayFiles)` 而不是 `parse(lines)`
 31. 历史统计双口径（1.8.2 外审复核）：`HistoryStore` / `HistoryAnalyzer` 必须区分对局口径（排除场外，`avgFps` / `minFps`）与前台口径（`fgAvgFps` / `fgMinFps`），场外时长按时间跨度（`offEnd - offStart + 1`）、`durationSec = last.sec - first.sec + 1`；`data-format.md` 有「对局平均 / 前台平均 / 场外时长」口径表与「末秒 − 首秒 + 1」；`SessionActivity` 同时出现「对局平均帧率 / 对局最低帧率 / 前台平均帧率 / 前台最低帧率 / 场外时长」，`HistoryActivity` 写「对局均」且不再把样本条数当秒数（`s.frames + " 秒"`）
-32. 连续零帧无效采样清零（1.8.2 外审复核）：`fpsd.sh` 必须有 `update_zeros()` 且主循环用 `update_zeros "$df"`，不再保留 `[ "$df" -eq 0 ]` 旧写法；`tests/shell/run.sh` 覆盖 `0 0 unknown 0` 不触发与 `0 0 0` 触发
+32. 连续零帧无效采样清零（1.8.2 外审复核，1.8.5 复审接线）：`fpsd.sh` 必须有 `update_zeros()`；主循环用 `zarg` 承载"本拍合法帧差"，只在有合法基线时赋 `df`，并在该分支**之外**调用 `update_zeros "$zarg"`（无效采样传空串），不再保留 `update_zeros "$df"` 与 `[ "$df" -eq 0 ]` 旧写法；`tests/shell/run.sh` 覆盖 `0 0 unknown 0` 不触发、`0 0 0` 触发，并跑真实主循环（冻结—丢图层—恢复）确认不触发 `need_clear`
 33. 配置原子覆盖不丢旧值（1.8.2 外审复核）：`PosFile` 有可注入的 `Ops`、`replace(File tmp, File dst, Ops ops)`、`ops.rename(dst, bak)` / `ops.rename(bak, dst)` 与 `bakOf(dst)`，且不再出现 `dst.delete()`；`OverlayStateStore` 写 `overlay.state` 调 `PosFile.replace(tmp, dst, PosFile.REAL_OPS)` 且不再有 `dst.delete()`；`Tests.java` 含 `pos.txt` / `mode.txt` / `collect.txt` 三个失败用例
 34. 更新包身份核对（1.8.2 外审复核）：`UpdatePolicy.packageProblem` 比对包名、versionName 与发布声明一致、versionCode 严格大于本机；`AppUpdate.signatureProblem` 调用 `UpdatePolicy.packageProblem(c.getPackageName(), theirs.packageName, downloadedVersion(c), ...)`、用 `getLongVersionCode()` 取版本号并保留 `releaseSignerProblem(b)`；`architecture.md` 写明包名 / versionName / versionCode，`testing.md` 与 `Tests.java` 覆盖错包名 / 错版本 / 降级
 35. Android 17 Shizuku 降级提示（1.8.2 外审复核）：`ShizukuPolicy` 的 `AUTH_BLOCKED_SDK = 37`、文案含「当前系统不支持授权」、有 `clickHint`；`SettingsActivity` 走 `ShizukuPolicy.stateText` / `ShizukuPolicy.clickHint` / `shzText(`；README / architecture / 设置页至少一处含该文案；Java 单测覆盖 `shizuku/blocked_no_permission` 与 `shizuku/click_blocked_hint`

@@ -70,8 +70,8 @@ final class SettingsRepository {
     }
 
     /**
-     * /data/local/tmp/fpsd.log 的最后 3 条非空行。日志只追加不轮转，所以从文件尾部 seek
-     * 取最后 4KB，绝不整份读进内存；尾部窗口第一行可能是半行，截断的不要。
+     * /data/local/tmp/fpsd.log 的最后 3 条非空行。日志由 guard 按大小轮转（旧内容挪到 fpsd.log.1），
+     * 这里只读当前文件，所以从文件尾部 seek 取最后 4KB，绝不整份读进内存；尾部窗口第一行可能是半行，截断的不要。
      * 单行超过 120 字符截断，避免一条长 dump 把卡片撑爆。
      */
     String readLogTail() {

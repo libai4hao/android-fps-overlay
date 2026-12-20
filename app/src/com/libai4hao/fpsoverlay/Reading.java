@@ -163,7 +163,7 @@ final class Reading {
         if (s == null || s.length() == 0 || "-".equals(s)) return null;
         try {
             float v = Float.parseFloat(s);
-            if (v <= 0 || v > 1000) return null;
+            if (Float.isNaN(v) || Float.isInfinite(v) || v <= 0 || v > 1000) return null;
             return String.format(Locale.US, "%.1f", v);
         } catch (Throwable t) {
             return null;
@@ -181,7 +181,7 @@ final class Reading {
         if (s == null || s.length() == 0 || "-".equals(s)) return null;
         try {
             float v = Float.parseFloat(s);
-            if (v < 0 || v > 100) return null;
+            if (Float.isNaN(v) || Float.isInfinite(v) || v < 0 || v > 100) return null;
             return String.format(Locale.US, "%.1f", v);
         } catch (Throwable t) {
             return null;

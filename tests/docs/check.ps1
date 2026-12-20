@@ -50,7 +50,8 @@
          AppUpdate.signatureProblem 先调 releaseSignerProblem(b)）+ 历史回拨按文件内行序解析
      31. 历史统计双口径：对局口径排除场外、前台口径含整段前台，场外时长按时间跨度，
          data-format.md 有口径表，SessionActivity / HistoryActivity 标注对局 / 前台
-     32. 连续零帧：fpsd.sh 的 update_zeros 在无效 df 时清零，shell 单测覆盖 0,0,unknown,0 与 0,0,0
+     32. 连续零帧：fpsd.sh 的 update_zeros 在无效采样时清零且调用在合法基线分支外（zarg），shell 单测覆盖
+         函数序列 0,0,unknown,0 / 0,0,0 与真实主循环"冻结—丢图层—恢复"不触发 need_clear
      33. 配置原子覆盖：PosFile 备份 .bak + 失败恢复、不再删旧目标，OverlayService 复用，三文件失败用例在
      34. 更新包身份校验：UpdatePolicy.packageProblem 核对包名 / versionName / versionCode，AppUpdate 接入
      35. Android 17 Shizuku 降级提示：ShizukuPolicy SDK 37 门槛、状态行「当前系统不支持授权」、点击提示电脑端
@@ -595,14 +596,18 @@ $histUiOk = ($sessSrc.Contains('对局平均帧率')) -and ($sessSrc.Contains('�
 Check '历史统计双口径（对局/前台）+ 场外按时长 + 界面标注一致' ($histStatsOk -and $histUiOk) `
     "HistoryStore=$histStatsOk UI=$histUiOk"
 
-# ---------- 28 连续零帧无效采样清零（1.8.2 外审复核） ----------
+# ---------- 28 连续零帧无效采样清零（1.8.2 外审复核，1.8.5 复审接线） ----------
 # 无效 df（空串 / "-" / 非数字）不是"仍然零帧"：必须打断连续计数，否则 0,0,unknown,0 会被拼成 3 秒冻结。
+# 1.8.5 复审发现调用仍留在合法基线分支内、无效采样走不到，改为 zarg 在分支外喂给 update_zeros。
 $zeroFn = $fpsd -match '(?ms)^update_zeros\(\)\s*\{.*?\n\}'
-$zeroCall = ($fpsd -match 'update_zeros "\$df"') -and ($fpsd -notmatch '\[ "\$df" -eq 0 \]')
+$zeroCall = ($fpsd -match '(?m)^\s*zarg=""') -and ($fpsd -match '(?m)^\s*zarg=\$df') -and
+            ($fpsd -match 'update_zeros "\$zarg"') -and ($fpsd -notmatch 'update_zeros "\$df"') -and
+            ($fpsd -notmatch '\[ "\$df" -eq 0 \]')
 $shellTest = Read-Text 'tests/shell/run.sh'
 $zeroTest = $shellTest.Contains('0 0 unknown 0') -and $shellTest.Contains('0 0 0') -and
-            $shellTest.Contains("update_zeros()")
-Check '连续零帧：无效采样清零 + shell 单测覆盖 0,0,unknown,0 / 0,0,0' ($zeroFn -and $zeroCall -and $zeroTest) `
+            $shellTest.Contains("update_zeros()") -and $shellTest.Contains('zerosinvalid') -and
+            $shellTest.Contains("NOLAYER_AT")
+Check '连续零帧：无效采样清零（分支外调用）+ shell 单测覆盖函数与真实主循环' ($zeroFn -and $zeroCall -and $zeroTest) `
     "函数=$zeroFn 调用=$zeroCall 单测=$zeroTest"
 
 # ---------- 29 配置原子覆盖不丢旧值（1.8.2 外审复核） ----------

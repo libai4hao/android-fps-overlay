@@ -83,6 +83,7 @@ public final class Tests {
         eq("frameTime/upper_bound_kept", "1000.0", Reading.frameTime(new String[]{"1", "60", "1000"}));
         eq("frameTime/upper_bound_rejected", null, Reading.frameTime(new String[]{"1", "60", "1000.4"}));
         eq("frameTime/not_a_number", null, Reading.frameTime(new String[]{"111", "120", "abc"}));
+        eq("frameTime/nan_rejected", null, Reading.frameTime(new String[]{"111", "120", "NaN"}));
         eq("frameTime/extra_columns_ignored", "18.3", Reading.frameTime(new String[]{"60", "60", "18.34", "junk"}));
     }
 
@@ -99,6 +100,7 @@ public final class Tests {
         eq("jank/three_columns", null, Reading.jankPercent(new String[]{"111", "120", "8.0"}));
         eq("jank/two_columns", null, Reading.jankPercent(new String[]{"--", "0"}));
         eq("jank/not_a_number", null, Reading.jankPercent(new String[]{"111", "120", "8.0", "x"}));
+        eq("jank/nan_rejected", null, Reading.jankPercent(new String[]{"111", "120", "8.0", "NaN"}));
         eq("jank/extra_columns_ignored", "2.5",
                 Reading.jankPercent(new String[]{"60", "60", "16.0", "2.46", "41"}));
     }

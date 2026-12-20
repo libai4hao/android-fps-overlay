@@ -4,6 +4,13 @@
 
 ## 1.8.5（2026-12-21）
 
+**发布后复审补修（同日）**
+
+- **连续零帧的"无效采样清零"真正接线**：1.8.2 只给 `update_zeros()` 加了清零逻辑，调用点仍留在"有上一拍基线"的合法分支里，没选出图层 / 新图层没基线等无效采样根本走不到它，`0,0,无效,0` 仍会拼成连续 3 秒并触发 `need_clear`（白做一次 `-clear`、丢 3–4 秒样本）。现在 `zarg` 只在合法分支内赋 `df`、在分支外喂给 `update_zeros`；shell 单测新增真实主循环模拟（冻结帧数—丢图层—重建基线—再零帧），旧脚本在该用例下确实触发 `need_clear`。
+- **读数解析拒绝 `NaN`**：`Reading.frameTime` / `jankPercent` 对 `Float.parseFloat("NaN")` 的比较全为 false，会把坏行显示成「帧NaNms / 卡NaN%」；现在与 `tempC` 一样拒绝 NaN / Infinity。
+- **换签名重装补回 `collect.txt` / `target.txt`**：`install-apk.ps1` 备份恢复清单加入这两个配置，避免用户点过「停止采集」或设过自定义包名后，换签名卸载重装被静默重置成默认值；`docs/build.md` 同步。
+- **清掉重构后遗留的过时注释与引用**：`docs/testing.md` 与 `fpsd_guard.sh` 里的 `OverlayService.makeSample()` 改为 `OverlayReader.sample()` 并补全读数选择规则说明；改正「日志不轮转」「空闲每分钟补 exit_game」「PosFile 失败删了改名」等已过时的描述。
+
 **结构治理（外审 P1/P2/P3 backlog，用户可见行为不变）**
 
 - **跨端读数契约统一**：App 的 `Reading` / `OverlayReader` 与 `fpsd_guard.sh` 的 `reading_active()` 对首 token 三态（精确 `--` 空闲 / 纯十进制非负数有效 / 其它非法跳过并试下一份）、6 秒新鲜度、候选顺序（mtime 从新到旧，平局 `/data/local/tmp/fps.txt` 优先）保持一致；修正 Java 端把 `.5` 当有效数字的边界。新增共享夹具 `tests/contracts/reading_selection.tsv`，Java 与 shell 单测跑同一组用例；规则写入 `docs/contracts/runtime-protocol.md`。
@@ -11,7 +18,7 @@
 - **历史与设置拆分**：`HistoryStore` 保留常量、模型与兼容委托入口；解析 / 统计 / 导出分别拆到 `HistoryParser` / `HistoryAnalyzer` / `HistoryExporter`，日期命名拆到 `HistoryNaming`。`SettingsActivity` 接入纯类 `UpdateCoordinator`（更新状态与迁移决策）与 `SettingsRepository`（设置/状态文件读写），并补充对应 Java 单测。
 - **PowerShell 纯函数拆分**：`tools/lib/Common.ps1` 改为兼容加载入口，按主题拆成 `BuildEnvironment.ps1` / `AndroidDevice.ps1` / `HistoryCsv.ps1` / `ReleaseSecurity.ps1` / `ShizukuDependencies.ps1`；`start-mobile.ps1` 的前台服务启动失败分类收敛到 `Resolve-OverlayServiceStart`，新增 Pester 覆盖。
 - **采集脚本注释（P3）**：`fpsd.sh` / `fpsd_guard.sh` 只补顶部状态转换速查、关键行为与故障日志说明，不拆运行脚本、不改采集逻辑。
-- **测试**：Java 434 条、Pester 107 条、shell 238 条、文档一致性 38 条；`tests/docs/check.ps1` 适配拆分后的源码位置与契约断言。
+- **测试**：Java 436 条、Pester 107 条、shell 241 条、文档一致性 38 条；`tests/docs/check.ps1` 适配拆分后的源码位置与契约断言。
 
 ## 1.8.4（2026-12-20）
 

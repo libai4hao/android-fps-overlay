@@ -375,6 +375,11 @@ fgp=${GAME_PKG:-com.tencent.tmgp.dfm}
 if [ -n "${GAME_PKG2:-}" ] && [ "${SWITCH_PKG_AT:--}" != "-" ] && [ "$now" -ge "$SWITCH_PKG_AT" ]; then
     fgp=$GAME_PKG2
 fi
+# NOLAYER_AT：模拟这一拍 dump 里没有目标图层（画面被系统弹窗/切屏事件吞掉、或图层重建的
+# 空档），fpsd.sh 会走"没选出图层"的无效采样分支。只持续 1 秒，下一拍恢复正常。
+if [ -n "${NOLAYER_AT:-}" ] && [ "$NOLAYER_AT" != "-" ] && [ "$now" -ge "$NOLAYER_AT" ] && [ "$now" -lt $((NOLAYER_AT + 500)) ]; then
+    exit 0
+fi
 if [ "$1" = "SurfaceFlinger" ]; then
     case "$*" in
         *-dump*)
@@ -441,13 +446,14 @@ FAKE
 # $1 名字，$2 离开游戏的模拟毫秒（"-" 表示一直在游戏里），$3 帧数冻结的模拟毫秒，
 # $4 模拟时钟起点（秒，默认 1000.000），$5 跑多少拍（默认 30），$6 换图层的模拟毫秒，
 # $7 目标包名，$8 切回游戏的模拟毫秒（"-"/空 表示不回来），$9 脚本被挂住一次的模拟毫秒，
-# $10 第二个目标包（给了才算多包名切换），$11 切到第二个包的模拟毫秒
+# $10 第二个目标包（给了才算多包名切换），$11 切到第二个包的模拟毫秒，
+# $12 这一拍 dump 里没有目标图层的模拟毫秒（"-"/空 表示不丢图层）
 sim_run() {
     printf '%s' "${4:-1000.000}" > "$s/clock_s"
     echo 0 > "$s/frames"
     ( cd "$s" && SIMROOT="$s" LEAVE_AT="$2" FREEZE_AT="$3" LIMIT="${5:-30}" SWITCH_AT="${6:--}" \
         GAME_PKG="${7:-com.tencent.tmgp.dfm}" RETURN_AT="${8:--}" SLOW_AT="${9:--}" \
-        GAME_PKG2="${10:-}" SWITCH_PKG_AT="${11:--}" \
+        GAME_PKG2="${10:-}" SWITCH_PKG_AT="${11:--}" NOLAYER_AT="${12:--}" \
         TEMP_ROOT="$s/thermal" PATH="$s/bin:$PATH" sh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
     sim_csv=$(ls "$s"/sdcard/Download/DFM-FPS/*.csv)
 }
@@ -680,9 +686,25 @@ for d in "" "-" 118; do update_zeros "$d"; done
 echo "$zeros"')
 eq '零帧：空串 / "-" / 正数都清零连续计数' '0' "$got"
 got=$(grep -c 'update_zeros "\$df"' "$root/scripts/fpsd.sh")
-eq '零帧：主循环经 update_zeros 更新计数' '1' "$got"
+eq '零帧：不再在合法基线分支内直接传 df' '0' "$got"
 got=$(grep -c '\[ "\$df" -eq 0 \]' "$root/scripts/fpsd.sh")
 eq '零帧：不再保留旧的算术比较写法' '0' "$got"
+got=$(grep -c 'update_zeros "\$zarg"' "$root/scripts/fpsd.sh")
+eq '零帧：主循环经 update_zeros 更新计数' '1' "$got"
+
+# 真实主循环里验证上面的"无效采样清零"：1.8.2 虽然给 update_zeros 加了清零逻辑，但调用点仍留在
+# "有上一拍基线"分支内部，没选出图层 / 没基线的无效采样根本走不到它，0,0,无效,0 依旧会拼成
+# 连续 3 秒并触发 need_clear（白丢样本）。这里冻结帧数后让其中一拍 dump 丢图层：
+#   1003、1004 两拍 delta=0（zeros=2）→ 1005 丢图层（无效采样，应清零）→ 1006 重建基线（-）→
+#   1007、1008 再零帧（修好后 zeros 只到 2，永远到不了 3；旧实现从 2 接着数，1007 就到 3 并触发）。
+# 只跑 9 拍（到 1008 为止）——冻结不解除，再多跑一拍两边都会真的连续 3 秒零帧。
+sim_setup zerosinvalid
+sim_run zerosinvalid - 1003000 1000.000 9 - com.tencent.tmgp.dfm - - - - 1005000
+got=$(grep -c ',stall,' "$sim_csv")
+[ "$got" -ge 2 ] && got='>=2'
+eq '零帧主循环：冻结期间照常出 stall 行（前提成立）' '>=2' "$got"
+got=$(grep -c 'need_clear' "$s/dlt/fpsd.log" 2>/dev/null | tr -d ' ')
+eq '零帧主循环：无效采样打断连续计数，不触发 need_clear' '0' "$got"
 
 # ---------- 温度列：机型差异全在这一列上 ----------
 #

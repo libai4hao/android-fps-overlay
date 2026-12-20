@@ -55,8 +55,8 @@ SERVICE_RETRY_GAP=120
 # 测试里指到临时目录；真机上就是 /sys/fs/cgroup
 CGROUP_ROOT=${CGROUP_ROOT:-/sys/fs/cgroup}
 
-# 日志用量：guard 与 fpsd 共用 fpsd.log，两边都没有轮转。旧版在 pos=off 时每 20 秒写一行
-# "不拉起浮层"，一天 4300 行；再叠上采集侧的 need_clear / 无图层提示，跑几天就能把
+# 日志用量：guard 与 fpsd 共用 fpsd.log，采集侧只追加，guard 统一在每轮顶部按 LOG_MAX 轮转。旧版两边都不轮转，
+# pos=off 时每 20 秒写一行"不拉起浮层"，一天 4300 行；再叠上采集侧的 need_clear / 无图层提示，跑几天就能把
 # /data/local/tmp 顶满，出事时那份日志也翻不动。
 # 两条约束：状态没变就不写（note），大小超了就挪成 .1（rotate_log）。
 # 大小检查放在每轮循环顶部，而不是只挂在写入路径上——状态稳定时根本不写日志，
@@ -271,13 +271,15 @@ is_frozen() {
   return 1
 }
 
-# 读数是否代表"游戏在前台"：文件新鲜（6 秒内）且不是 "--"。
+# 读数是否代表"游戏在前台"：文件新鲜（6 秒内）且首行不是 "--"。
 # 只在真要看浮层的时候才去解冻，免得游戏没开也每 20 秒把进程叫醒一次。
 #
-# 挑文件的规则必须和 App 的 OverlayService.makeSample() 完全一致：两份读数按 mtime 从新到旧，
-# 第一份"新鲜且非空"的说了算。旧版固定先看 external 再看 /data/local/tmp，见到第一份是 "--"
-# 就直接返回——而 App 可能正在读另一份已经更新成新帧率的文件。两边判断相反时，
-# App 显示正常、guard 认为游戏不在前台，被冻结的进程就永远等不到唤醒。
+# 挑文件的规则必须和 App 的 OverlayReader.sample() 完全一致：两份读数按 mtime 从新到旧，
+# 同一秒打平时 /data/local/tmp 那份优先（与 App 倒序排序平局时保留的顺序一致）；最新一份已过期就两份都算过期。
+# "--" 是空闲；无效行（空串 / --foo / abc / NaN 等）跳过试下一份；有效数字才算活跃。
+# 旧版固定先看 external 再看 /data/local/tmp，见到第一份不是数字就直接返回——而 App 可能
+# 正在读另一份已经更新成新帧率的文件。两边判断相反时，App 显示正常、guard 认为游戏不在前台，
+# 被冻结的进程就永远等不到唤醒。
 reading_active() {
   m1=$(file_mtime "$FPSFILE")
   m2=$(file_mtime "$FPSFILE2")
