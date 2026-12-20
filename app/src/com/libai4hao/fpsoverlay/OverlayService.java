@@ -304,6 +304,7 @@ public class OverlayService extends Service {
 
     private void buildOverlay() {
         win = new OverlayWindowController(this);
+        src = new OverlayReader(dir(), new File("/data/local/tmp/fps.txt"), STALE_MS);
         // 1.8.4：无读数时不再 setVisibility(GONE)。View.GONE 的窗口对系统等于"没有可见窗口"，
         // ColorOS / HyperOS 会把 App 进程冻进 freezer；进入对局后 fpsd 刚写出第一份读数时
         // 进程已经冻住，tick 无法回调，浮层永远出不来，只能靠抢焦点把游戏切走才能解冻。

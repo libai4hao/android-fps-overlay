@@ -694,6 +694,7 @@ $layoutOk = ($layoutSrc -match 'markFailed') -and
 $anchorOk = ($svcNode -match 'android:exported="true"') -and
             ($svcNode -match 'android:permission="android\.permission\.DUMP"') -and
             ($svc -match 'startReader\(\);') -and ($svc -match 'h\.post\(tick\);') -and
+            ($svc -match 'new OverlayReader\(dir\(\), new File\("/data/local/tmp/fps\.txt"\), STALE_MS\)') -and
             ($svc -match 'setCompactWindow') -and ($winSrc -match 'lp\.width = 1') -and
             ($geomSrc -notmatch 'root\.setVisibility\(View\.GONE\)') -and
             $layoutOk
