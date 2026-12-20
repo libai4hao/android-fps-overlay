@@ -11,7 +11,7 @@
   - **看护的无焦点拉起**：`OverlayService` 以 `android:permission="android.permission.DUMP"` 导出（只有 shell/root 能调），`fpsd_guard.sh` 在进程缺失或服务心跳过期时改用 `am start-foreground-service -n com.libai4hao.fpsoverlay/.OverlayService`；真机实测 `am force-stop` 后也能直接拉起服务，不创建 Activity、前台应用不变。若进程已经被冻在 freezer，ColorOS 会拒绝后台起服务（`Not found; no service started`），guard 只按 120 秒间隔无焦点重试并记日志，**对局中绝不 `am start`**；只有游戏不在前台（读数是 `--`）且旧版本服务未导出时，才退回原来的静默 Activity 启动。
 - **空闲时不再每分钟写 `exit_game`**：CSV 的 `exit_game` 只在离开对局那一刻写一条，不再在桌面/后台空窗期每分钟重复追加空行（此前跑一晚堆出几千行无意义记录）。`leave` 与切局语义不变。
 - **浮层位置更新失败可重试（外审复核）**：以前位置（`applyPos`）和紧凑/展开（`setCompactWindow`）各走一条 `updateViewLayout`，位置更新失败时 `curPos` 已改成新值，后续同位置样本被相等判断挡掉，窗口会停在旧位置；紧凑/展开那次瞬时失败也依赖另一个 `layoutSynced` 单独兜底。现在窗口几何（位置 + 紧凑/展开）统一到纯状态类 `OverlayLayout`，由 `OverlayService.syncWindowLayout()` 一次同步：成功标记已同步，同状态不重复调用；失败保留期望几何，按 500ms→4s 退避由每拍 tick 重试直到生效（未挂载时只更新 `lp`，等 `addView` 用最新参数挂载）。新增 Java 单测模拟位置/紧凑更新失败一次后恢复，确认新位置最终生效。
-- **部署与自检脚本优先走前台服务**：`tools/start-mobile.ps1`（失败先无焦点重试一次）、`tools/verify-device.ps1` 拉起浮层时先 `am start-foreground-service`；`start-mobile.ps1` 只有失败信息表明旧版本服务未导出时才退回静默 Activity，锁屏 Doze/进程冻结等其它失败只报告原因、不拉起界面；`verify-device.ps1` 在旧版本未导出或需要解冻冻结进程时才走静默 Activity。
+- **部署与自检脚本优先走前台服务**：`tools/start-mobile.ps1`（失败先无焦点重试一次）、`tools/verify-device.ps1` 拉起浮层时先 `am start-foreground-service`；`start-mobile.ps1` 只有失败信息表明旧版本服务未导出时才退回静默 Activity，锁屏 Doze/进程冻结等其它失败只报告原因、不拉起界面；`verify-device.ps1` 在旧版本未导出或需要解冻冻结进程时才走静默 Activity，且把前台服务失败后 `Invoke-Shell` 重试返回的空输出也视为失败（冻结态 `am` 报 `Error: Not found; no service started.` 并非 0 退出），修掉真机复验「关闭后重新拉起」一步因进程仍冻结、后续 WAKE 广播送不达而超时的问题。
 
 ## 1.8.3（2026-12-20）
 

@@ -697,9 +697,13 @@ $gNoStealOk = ($amStartCount -eq 1) -and
 $smSrc = Read-Text 'tools/start-mobile.ps1'
 $smOk = ($smSrc -match 'not exported\|Permission Denial\|SecurityException\|Requires permission') -and
         ($smSrc -match '不退回静默 Activity')
+# verify-device 不是对局中链路：前台服务因冻结失败（输出为空或报错）时必须回退静默 Activity 解冻
+$vdSrc = Read-Text 'tools/verify-device.ps1'
+$vdOk = ($vdSrc -match 'if \(-not \$out -or \$out -match') -and
+        ($vdSrc -match 'MainActivity --ez silent true')
 Check '不抢焦点防冻结（1.8.4）：OverlayService 导出+DUMP、无读数可见占位，guard 对局中不拉界面' `
-    ($anchorOk -and $gSvcOk -and $gNoStealOk -and $smOk) `
-    "导出+DUMP=$($svcNode -match 'android:exported="true"') 占位=$($svc -match 'setCompactWindow') 几何同步重试=$layoutOk guard服务=$gSvcOk amStart次数=$amStartCount start-mobile回退=$smOk"
+    ($anchorOk -and $gSvcOk -and $gNoStealOk -and $smOk -and $vdOk) `
+    "导出+DUMP=$($svcNode -match 'android:exported="true"') 占位=$($svc -match 'setCompactWindow') 几何同步重试=$layoutOk guard服务=$gSvcOk amStart次数=$amStartCount start-mobile回退=$smOk verify-device解冻回退=$vdOk"
 
 Write-Host ''
 if ($failed -gt 0) {
