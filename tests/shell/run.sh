@@ -1669,6 +1669,40 @@ got=$(grep -c 'sort -n -k1,1' "$root/tools/keepalive.ps1")
 eq 'Windows 看护的去重同样按 starttime 排序' '>=1' "$got"
 
 
+# 跨端读数选择契约（1.8.5）：直接抽 fpsd_guard.sh 的 reading_active()，跑与
+# tests/java 相同的 tests/contracts/reading_selection.tsv，两边 expectedActive 必须一致。
+guard_ra="$tmp/guard_ra.sh"
+{
+    sed -n '/^file_mtime()/,/^}/p' "$root/scripts/fpsd_guard.sh"
+    sed -n '/^file_age()/,/^}/p' "$root/scripts/fpsd_guard.sh"
+    sed -n '/^reading_active()/,/^}/p' "$root/scripts/fpsd_guard.sh"
+    printf 'if reading_active; then echo 1; else echo 0; fi\n'
+} > "$guard_ra"
+contract_tsv="$root/tests/contracts/reading_selection.tsv"
+contract_no=0
+while IFS=$(printf '\t') read -r cname tmp_age tmp_line ext_age ext_line expect || [ -n "$cname" ]; do
+    case "$cname" in ''|'#'*) continue ;; esac
+    contract_no=$((contract_no + 1))
+    cd="$tmp/contract_$contract_no"
+    mkdir -p "$cd/tmp" "$cd/files"
+    tmpf="$cd/tmp/fps.txt"
+    extf="$cd/files/fps.txt"
+    if [ "$tmp_age" != "missing" ]; then
+        if [ "$tmp_line" = "<empty>" ]; then : > "$tmpf"; else printf '%s\n' "$tmp_line" > "$tmpf"; fi
+        touch -d "$tmp_age seconds ago" "$tmpf"
+    fi
+    if [ "$ext_age" = "same" ]; then
+        if [ "$ext_line" = "<empty>" ]; then : > "$extf"; else printf '%s\n' "$ext_line" > "$extf"; fi
+        touch -r "$tmpf" "$extf"
+    elif [ "$ext_age" != "missing" ]; then
+        if [ "$ext_line" = "<empty>" ]; then : > "$extf"; else printf '%s\n' "$ext_line" > "$extf"; fi
+        touch -d "$ext_age seconds ago" "$extf"
+    fi
+    got=$(FPSFILE="$extf" FPSFILE2="$tmpf" sh "$guard_ra")
+    eq "跨端读数契约：$cname" "$expect" "$got"
+done < "$contract_tsv"
+eq '跨端读数契约夹具行数' '12' "$contract_no"
+
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do
     if sh -n "$f" 2>/dev/null; then
         pass=$((pass + 1)); printf 'PASS  语法检查 %s\n' "$(basename "$f")"

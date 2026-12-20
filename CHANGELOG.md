@@ -2,6 +2,17 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.5（2026-12-21）
+
+**结构治理（外审 P1/P2/P3 backlog，用户可见行为不变）**
+
+- **跨端读数契约统一**：App 的 `Reading` / `OverlayReader` 与 `fpsd_guard.sh` 的 `reading_active()` 对首 token 三态（精确 `--` 空闲 / 纯十进制非负数有效 / 其它非法跳过并试下一份）、6 秒新鲜度、候选顺序（mtime 从新到旧，平局 `/data/local/tmp/fps.txt` 优先）保持一致；修正 Java 端把 `.5` 当有效数字的边界。新增共享夹具 `tests/contracts/reading_selection.tsv`，Java 与 shell 单测跑同一组用例；规则写入 `docs/contracts/runtime-protocol.md`。
+- **服务拆分**：`OverlayService` 收敛为协调者，读数读取与样本解析拆到 `OverlayReader` / `OverlaySample`，`overlay.state` 写入拆到 `OverlayStateStore`，add 重试/停止与 guard 恢复策略矩阵抽到纯类 `OverlayLifecycle`（新增 Java 生命周期测试），窗口 View/LayoutParams 与几何同步拆到 `OverlayWindowController`。
+- **历史与设置拆分**：`HistoryStore` 保留常量、模型与兼容委托入口；解析 / 统计 / 导出分别拆到 `HistoryParser` / `HistoryAnalyzer` / `HistoryExporter`，日期命名拆到 `HistoryNaming`。`SettingsActivity` 接入纯类 `UpdateCoordinator`（更新状态与迁移决策）与 `SettingsRepository`（设置/状态文件读写），并补充对应 Java 单测。
+- **PowerShell 纯函数拆分**：`tools/lib/Common.ps1` 改为兼容加载入口，按主题拆成 `BuildEnvironment.ps1` / `AndroidDevice.ps1` / `HistoryCsv.ps1` / `ReleaseSecurity.ps1` / `ShizukuDependencies.ps1`；`start-mobile.ps1` 的前台服务启动失败分类收敛到 `Resolve-OverlayServiceStart`，新增 Pester 覆盖。
+- **采集脚本注释（P3）**：`fpsd.sh` / `fpsd_guard.sh` 只补顶部状态转换速查、关键行为与故障日志说明，不拆运行脚本、不改采集逻辑。
+- **测试**：Java 434 条、Pester 107 条、shell 238 条、文档一致性 38 条；`tests/docs/check.ps1` 适配拆分后的源码位置与契约断言。
+
 ## 1.8.4（2026-12-20）
 
 **修复**

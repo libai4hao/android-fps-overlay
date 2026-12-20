@@ -149,16 +149,17 @@ foreach ($doc in @(@('docs/architecture.md', $arch), @('docs/data-format.md', $d
     if (-not $line) { $missing += "$($doc[0]) 没有字段行"; continue }
     foreach ($f in $stateFields) { if ($line -notmatch [regex]::Escape($f)) { $missing += "$($doc[0]) 缺 $f" } }
 }
-# 代码侧必须真的写这五个字段
+# 代码侧必须真的写这五个字段（1.8.5 起由 OverlayStateStore 负责格式化与写入）
+$stateSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/OverlayStateStore.java'
 $svcMissing = @()
 foreach ($f in @('beat=', 'attached=', 'retry=', 'stopping=', 'pos=')) {
-    if ($svc -notmatch [regex]::Escape($f)) { $svcMissing += "OverlayService 没写 $f" }
+    if ($stateSrc -notmatch [regex]::Escape($f)) { $svcMissing += "OverlayStateStore 没写 $f" }
 }
 Check 'overlay.state 字段在文档与代码里一致' (($missing.Count + $svcMissing.Count) -eq 0) `
     (($missing + $svcMissing) -join '；')
 
 # ---------- 5 README 链接的 docs 文件 ----------
-$links = [regex]::Matches($readme, 'docs/([A-Za-z0-9_\-]+\.md)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+$links = [regex]::Matches($readme, 'docs/([A-Za-z0-9_\-/]+\.md)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 $lost = @()
 foreach ($l in $links) {
     if (-not (Test-Path -LiteralPath (Join-Path $repoRoot "docs/$l"))) { $lost += $l }
@@ -537,15 +538,19 @@ $posSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/PosFile.java'
 $posNames = @('top_left', 'top_right', 'bottom_left', 'bottom_right', 'top_center', 'mid_right')
 $posMiss = @($posNames | Where-Object { -not ($posSrc.Contains('"' + $_ + '"') -and $settingsSrc.Contains('"' + $_ + '"')) })
 $posOk = ($posSrc -match 'isValidPos') -and ($wakeSrc -match 'PosFile\.isValidPos\(pos\)') -and ($posMiss.Count -eq 0)
-$updCond = (@($settingsSrc -split "`r?`n") | Where-Object { $_ -match 'updState == UPD_IDLE' } | Select-Object -First 1)
-$blockedOk = ($settingsSrc -match 'UPD_BLOCKED\s*=\s*\d+') -and ($updCond -ne $null) -and
-             ($updCond -notmatch 'UPD_BLOCKED') -and ($settingsSrc -match 'updState = UPD_BLOCKED')
+$updCoordSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/UpdateCoordinator.java'
+$blockedOk = ($settingsSrc -match 'UPD_BLOCKED\s*=\s*UpdateCoordinator\.BLOCKED') -and
+             ($settingsSrc -match 'updState = UPD_BLOCKED') -and
+             # 缓存同步只在 IDLE/LATEST/ERROR（或已 DOWNLOADED）间迁移，BLOCKED 不进这些分支
+             ($updCoordSrc -match 'state == IDLE \|\| state == LATEST \|\| state == ERROR') -and
+             ($updCoordSrc -match 'else if \(state == DOWNLOADED\)') -and
+             ($updCoordSrc -match 'if \(state == DOWNLOADED\)')
 $saveOk = $updApp -match 'PosFile\.save\(dir, "version\.txt", r\.version\)\s*!=\s*PosFile\.Result\.OK'
 $trustDoc = ($readme -match '只防传输损坏') -and ($buildText -match '只防传输损坏') -and
             ($settingsSrc -match '只防传输损坏') -and ($readme -match '实验性') -and ($settingsSrc -match '实验性')
 Check 'pos 白名单 / UPD_BLOCKED 终态 / version.txt 写失败删包 / 实验性与信任模型文案' `
     ($posOk -and $blockedOk -and $saveOk -and $trustDoc) `
-    "白名单=$posOk 缺=$($posMiss -join ',') UPD_BLOCKED=$blockedOk 条件行=[$updCond] version.txt=$saveOk 文案=$trustDoc"
+    "白名单=$posOk 缺=$($posMiss -join ',') UPD_BLOCKED=$blockedOk version.txt=$saveOk 文案=$trustDoc"
 
 # ---------- 26 发布证书指纹写死 + 历史回拨按文件内行序（1.8.2） ----------
 # (a) 应用内更新的签名校验必须先要求下载包恰好由写死的官方发布证书签名（防"本机装的就是别人签的包"），
@@ -560,10 +565,11 @@ $certPinOk = ($certPin -ne '') -and
              $buildText.Contains($certPin) -and ($buildText -match 'RELEASE_CERT_SHA256') -and
              ($arch -match 'RELEASE_CERT_SHA256')
 $hsSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryStore.java'
+$hsParseSrc = $hsSrc + "`n" + (Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryParser.java')
 $histSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistorySource.java'
-$historyOk = ($hsSrc -match 'static List<Row> parseDay\(List<List<String>>\s+files\)') -and
-             ($hsSrc -match 'r\.sec = prev \+ 1') -and ($hsSrc -match 'r\.time = fmtHms\(r\.sec\)') -and
-             ($hsSrc -notmatch 'a\.tod\s*-\s*b\.tod') -and
+$historyOk = ($hsParseSrc -match 'static List<Row> parseDay\(List<List<String>>\s+files\)') -and
+             ($hsParseSrc -match 'r\.sec = prev \+ 1') -and ($hsParseSrc -match 'r\.time = fmtHms\(r\.sec\)') -and
+             ($hsParseSrc -notmatch 'a\.tod\s*-\s*b\.tod') -and
              ($histSrc -match 'HistoryStore\.parseDay\(dayFiles\)') -and
              ($histSrc -notmatch 'HistoryStore\.parse\s*\(\s*lines\s*\)')
 Check '发布证书指纹写死（与文档一致）+ 历史回拨按文件内行序解析' ($certPinOk -and $historyOk) `
@@ -573,10 +579,11 @@ Check '发布证书指纹写死（与文档一致）+ 历史回拨按文件内�
 # 对局口径 = 排除场外（avg_fps / min_fps），前台口径 = 含整段前台（fg_avg_fps / fg_min_fps）；
 # 低帧线 / 低帧段 / 告警色都按对局口径；场外时长按时间跨度累计（不是样本条数）。
 # 文档、纯函数、两个界面、汇总表头五处必须说同一套话。
-$histStatsOk = ($hsSrc -match 'double fgAvg') -and ($hsSrc -match 'gameN\+\+') -and
-               ($hsSrc -match 'offEnd - offStart \+ 1') -and
-               ($hsSrc -match 'durationSec = last\.sec - first\.sec \+ 1') -and
-               ($hsSrc -match 'this\.fgAvgFps = fgAvgFps') -and ($hsSrc -match 'this\.gameFrames = gameFrames') -and
+$hsStatsSrc = $hsSrc + "`n" + (Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryAnalyzer.java')
+$histStatsOk = ($hsStatsSrc -match 'double fgAvg') -and ($hsStatsSrc -match 'gameN\+\+') -and
+               ($hsStatsSrc -match 'offEnd - offStart \+ 1') -and
+               ($hsStatsSrc -match 'durationSec = last\.sec - first\.sec \+ 1') -and
+               ($hsStatsSrc -match 'this\.fgAvgFps = fgAvgFps') -and ($hsStatsSrc -match 'this\.gameFrames = gameFrames') -and
                ($dataFmt.Contains('对局平均')) -and ($dataFmt.Contains('前台平均')) -and ($dataFmt.Contains('场外时长')) -and
                ($dataFmt -match '末秒 − 首秒 \+ 1')
 $sessSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/SessionActivity.java'
@@ -604,7 +611,8 @@ Check '连续零帧：无效采样清零 + shell 单测覆盖 0,0,unknown,0 / 0,
 $posSafe = ($posSrc -match 'interface Ops') -and ($posSrc -match 'static Result replace\(File tmp, File dst, Ops ops\)') -and
            ($posSrc -match 'ops\.rename\(dst, bak\)') -and ($posSrc -match 'ops\.rename\(bak, dst\)') -and
            ($posSrc -notmatch 'dst\.delete\(\)') -and ($posSrc -match 'bakOf\(dst\)')
-$svcSafe = ($svc -match 'PosFile\.replace\(tmp, dst, PosFile\.REAL_OPS\)') -and ($svc -notmatch 'dst\.delete\(\)')
+$svcSafe = (($stateSrc -match 'PosFile\.replace\(tmp, dst, PosFile\.REAL_OPS\)') -and
+            ($stateSrc -notmatch 'dst\.delete\(\)'))
 $javaTestSrc = Read-Text 'tests/java/src/com/libai4hao/fpsoverlay/Tests.java'
 $posTest = $javaTestSrc.Contains('posReplace/fail_second_rename/pos.txt') -and
            $javaTestSrc.Contains('posReplace/fail_second_rename/mode.txt') -and
@@ -645,7 +653,7 @@ Check 'Android 17 Shizuku 降级提示（状态标明不支持授权 + 点击指
 # build-apk.ps1 在 javac 之前就核对依赖，缺了立刻停并提示 restore-deps.ps1。
 $restoreSrc = Read-Text 'tools/restore-deps.ps1'
 $buildSrc = Read-Text 'tools/build-apk.ps1'
-$commonSrc = Read-Text 'tools/lib/Common.ps1'
+$commonSrc = Read-Text 'tools/lib/ShizukuDependencies.ps1'
 $depGateIdx = $buildSrc.IndexOf('Get-ShizukuDepStatus')
 $javacIdx = $buildSrc.IndexOf('Write-Step ''javac 编译 Java 源码''')
 $depsOk = ($commonSrc -match 'function Get-ShizukuDeps') -and ($commonSrc -match 'function Get-ShizukuDepStatus') -and
@@ -673,18 +681,21 @@ Check '设计边界：文档写明不采集触摸/传感器/网络，不能定�
 $manifestSrc = Read-Text 'app/AndroidManifest.xml'
 $svcNode = [regex]::Match($manifestSrc, '(?s)<service\s+android:name="\.OverlayService".*?</service>').Value
 $layoutSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/OverlayLayout.java'
+$winSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/OverlayWindowController.java'
+$geomSrc = $svc + "`n" + $winSrc
 $layoutOk = ($layoutSrc -match 'markFailed') -and
             ($layoutSrc -match 'RETRY_MAX_MS = 4000') -and
             ($layoutSrc -match 'static Geometry geometry\(') -and
             ($svc -match 'syncWindowLayout') -and ($svc -match 'ensureWindowSynced') -and
-            ($svc -match 'layout\.wantPos') -and ($svc -match 'layout\.wantCompact') -and
+            ($geomSrc -match 'layout\.wantPos') -and ($geomSrc -match 'layout\.wantCompact') -and
             ($svc -notmatch 'applyPos') -and
             ($javaTestSrc -match 'overlayLayout/retry_applies_new_pos') -and
             ($javaTestSrc -match 'overlayLayout/backoff_cap_stays')
 $anchorOk = ($svcNode -match 'android:exported="true"') -and
             ($svcNode -match 'android:permission="android\.permission\.DUMP"') -and
-            ($svc -match 'setCompactWindow') -and ($svc -match 'lp\.width = 1') -and
-            ($svc -notmatch 'root\.setVisibility\(View\.GONE\)') -and
+            ($svc -match 'startReader\(\);') -and ($svc -match 'h\.post\(tick\);') -and
+            ($svc -match 'setCompactWindow') -and ($winSrc -match 'lp\.width = 1') -and
+            ($geomSrc -notmatch 'root\.setVisibility\(View\.GONE\)') -and
             $layoutOk
 $guardSrc = Read-Text 'scripts/fpsd_guard.sh'
 $gSvcOk = ($guardSrc -match 'am start-foreground-service') -and
@@ -695,7 +706,9 @@ $gNoStealOk = ($amStartCount -eq 1) -and
               ($guardSrc -match '(?s)elif reading_active; then.*?else.*?am start -n \$APP_PKG/\.MainActivity')
 # start-mobile 只在旧版本服务未导出的错误特征下才回退静默 Activity，其它失败不得拉界面
 $smSrc = Read-Text 'tools/start-mobile.ps1'
-$smOk = ($smSrc -match 'not exported\|Permission Denial\|SecurityException\|Requires permission') -and
+$androidDevSrc = Read-Text 'tools/lib/AndroidDevice.ps1'
+$smOk = ($androidDevSrc -match 'not exported\|Permission Denial\|SecurityException\|Requires permission') -and
+        ($smSrc -match 'Resolve-OverlayServiceStart') -and
         ($smSrc -match '不退回静默 Activity')
 # verify-device 不是对局中链路：前台服务因冻结失败（输出为空或报错）时必须回退静默 Activity 解冻
 $vdSrc = Read-Text 'tools/verify-device.ps1'

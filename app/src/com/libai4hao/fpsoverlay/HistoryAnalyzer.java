@@ -1,0 +1,230 @@
+package com.libai4hao.fpsoverlay;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 历史分析（1.8.5 从 HistoryStore 拆出的 Analyzer）：切局、场外识别、低帧线、低帧段与双口径统计。
+ * 口径写死在 docs/data-format.md 的「切局」「低帧口径」「汇总口径」三节。
+ * 不 import android.*，普通 JVM 可单测（tests/java）。
+ */
+final class HistoryAnalyzer {
+
+    private HistoryAnalyzer() { }
+
+    /**
+     * 切局：`exit_game` / `switch` 收尾；相邻有效样本差 &gt; 30 秒断开；
+     * 样本的 pkg 变了也断开（多包名时两款游戏连着玩，中间没有 exit_game）。
+     *
+     * 为什么 pkg 变化必须切：`build()` 取段里第一个非空 pkg 当整局的包名，采集侧又只把
+     * "当前前台是哪个"写进 pkg 列。A 玩着直接切到 B 时，前台探针一直报"在游戏里"，
+     * 不写 exit_game 也不写 leave，于是这一段会合成一局、包名记成 A，历史页按游戏筛选
+     * 与局详情就都串了（2026-12-12 复核发现）。老文件没有 pkg 列（空串）不参与判断。
+     *
+     * 只有 exit_game / switch、没有任何有效帧的片段不生成局。
+     */
+    static List<HistoryStore.Session> sessions(String date, List<HistoryStore.Row> rows) {
+        List<HistoryStore.Session> out = new ArrayList<HistoryStore.Session>();
+        List<HistoryStore.Row> cur = new ArrayList<HistoryStore.Row>();
+        int prevSec = -1;
+        String curPkg = "";
+        for (HistoryStore.Row r : rows) {
+            if (!r.sample()) {
+                if (HistoryParser.isBoundary(r.note) && !cur.isEmpty()) {
+                    out.add(build(date, cur));
+                    cur = new ArrayList<HistoryStore.Row>();
+                    prevSec = -1;
+                    curPkg = "";
+                }
+                continue;
+            }
+            boolean pkgChanged = curPkg.length() > 0 && r.pkg != null && r.pkg.length() > 0
+                    && !r.pkg.equals(curPkg);
+            boolean gap = !cur.isEmpty() && prevSec >= 0 && r.sec - prevSec > HistoryStore.GAP_SEC;
+            if (pkgChanged || gap) {
+                if (!cur.isEmpty()) out.add(build(date, cur));
+                cur = new ArrayList<HistoryStore.Row>();
+                prevSec = -1;
+                curPkg = "";
+            }
+            cur.add(r);
+            if (curPkg.length() == 0 && r.pkg != null && r.pkg.length() > 0) curPkg = r.pkg;
+            prevSec = r.sec;
+        }
+        if (!cur.isEmpty()) out.add(build(date, cur));
+        return out;
+    }
+
+    private static HistoryStore.Session build(String date, List<HistoryStore.Row> rows) {
+        int sum = 0, min = Integer.MAX_VALUE, jank = 0, dropped = 0, maxIp = -1;
+        String pkg = "";
+        for (HistoryStore.Row r : rows) {
+            sum += r.fps;
+            if (r.fps < min) min = r.fps;
+            if (r.jank >= 0) jank += r.jank;
+            if (r.dropped >= 0) dropped += r.dropped;
+            if (r.intervalP95 > maxIp) maxIp = r.intervalP95;
+            if (pkg.length() == 0 && r.pkg != null && r.pkg.length() > 0) pkg = r.pkg;
+        }
+        List<HistoryStore.Segment> segs = new ArrayList<HistoryStore.Segment>();
+        int shortCount = 0, shortSecs = 0;
+        // 先标场外（大厅/结算），再算低帧线：结算界面那 30 帧不该进基准，也不该被当成低帧
+        markOff(rows);
+        int lowTh = lowThreshold(rows);
+        // 两套统计口径（见 HistoryStore 类注释）：对局口径排除场外，低帧线 / 低帧段 / 告警色也都按它；
+        // 前台口径包含整段前台样本。场外时长按时间跨度累计（缺拍的空秒也算），不是行数。
+        int gameN = 0, gameSum = 0, gameMin = Integer.MAX_VALUE;
+        int offSecs = 0, offStart = -1, offEnd = -1;
+        for (HistoryStore.Row r : rows) {
+            if (r.off) {
+                if (offStart < 0) offStart = r.sec;
+                offEnd = r.sec;
+            } else {
+                if (offStart >= 0) {
+                    offSecs += offEnd - offStart + 1;
+                    offStart = -1;
+                }
+                gameN++;
+                gameSum += r.fps;
+                if (r.fps < gameMin) gameMin = r.fps;
+            }
+        }
+        if (offStart >= 0) offSecs += offEnd - offStart + 1;
+        double fgAvg = (double) sum / rows.size();
+        // gameN 理论上不会为 0（markOff 的候选线是 P90 的一半，最高那一档样本永远不是场外）；
+        // 真出现全被标场外的极端数据时退回前台口径，不给 NaN / 0。
+        double avgFps = gameN > 0 ? (double) gameSum / gameN : fgAvg;
+        int gameMinFps = gameN > 0 ? gameMin : min;
+        int i = 0;
+        while (i < rows.size()) {
+            if (!isLow(rows.get(i), lowTh)) { i++; continue; }
+            int j = i;
+            while (j + 1 < rows.size() && isLow(rows.get(j + 1), lowTh)
+                    && rows.get(j + 1).sec - rows.get(j).sec <= 2) {   // 缺一拍不算断，与 markOff 一致
+                j++;
+            }
+            HistoryStore.Row a = rows.get(i);
+            HistoryStore.Row z = rows.get(j);
+            int seconds = z.sec - a.sec + 1;
+            int minFps = Integer.MAX_VALUE, segJank = 0;
+            for (int k = i; k <= j; k++) {
+                HistoryStore.Row r = rows.get(k);
+                if (r.fps < minFps) minFps = r.fps;
+                if (r.jank >= 0) segJank += r.jank;
+            }
+            if (seconds >= HistoryStore.SEG_MIN_SEC) {
+                segs.add(new HistoryStore.Segment(a.sec, z.sec, a.time, z.time, minFps, segJank));
+            } else {
+                shortCount++;
+                shortSecs += seconds;
+            }
+            i = j + 1;
+        }
+        HistoryStore.Row first = rows.get(0);
+        HistoryStore.Row last = rows.get(rows.size() - 1);
+        int durationSec = last.sec - first.sec + 1;
+        return new HistoryStore.Session(date, pkg, first.sec, last.sec, first.time, last.time,
+                durationSec, rows.size(), gameN,
+                avgFps, gameMinFps, fgAvg, min,
+                lowTh, jank, dropped, maxIp, segs, shortCount,
+                shortSecs, offSecs, rows);
+    }
+
+    /**
+     * 标出"场外"秒（大厅 / 结算）：连续 ≥{@link HistoryStore#OFF_MIN_SEC} 秒、帧率不高于本局 P90 的
+     * {@link HistoryStore#OFF_FPS_RATIO}，且这段的刷新率也不高于本局基准刷新率（P90）的
+     * {@link HistoryStore#OFF_HZ_RATIO}。
+     *
+     * 为什么要先分场外：一局其实是"一段前台时间"，大厅和结算都在里面。结算界面游戏锁 30 帧、
+     * 屏幕回到 60Hz，旧口径会把它整段标成低帧；而对局里从 120 掉到 50（刷新率没降）反而不标。
+     * 两个信号一起用才分得开：结算必然伴随着系统把刷新率切回去。
+     *
+     * 阈值故意保守（≥5 秒、帧率≤一半）：对局中系统临时切 60Hz 的那种段实测 2–6 秒，
+     * 宁可多报几条低帧，也不要把真实的 30 帧对局段藏起来。刷新率数据缺失（hz=0）的秒不参与。
+     */
+    private static void markOff(List<HistoryStore.Row> rows) {
+        int refFps = p90(rows, false);
+        int refHz = baseHz(rows);
+        if (refFps <= 0 || refHz <= 0) return;
+        int i = 0;
+        while (i < rows.size()) {
+            if (!offCandidate(rows.get(i), refFps, refHz)) { i++; continue; }
+            int j = i;
+            // 缺一拍不算断：采样约 1.06 秒一拍（1 秒锚点 + 每拍约 60ms 开销），dumpsys 慢的秒会整拍跳过。按"差 ≤1 才算连续"
+            // 会把一段 90 秒的结算切成 3–4 秒的碎片，碎片过不了 5 秒门槛、反倒被当成低帧段
+            // （2026-12-12 真机数据里就是这么碎的）。
+            while (j + 1 < rows.size() && offCandidate(rows.get(j + 1), refFps, refHz)
+                    && rows.get(j + 1).sec - rows.get(j).sec <= 2) {
+                j++;
+            }
+            if (rows.get(j).sec - rows.get(i).sec + 1 >= HistoryStore.OFF_MIN_SEC) {
+                for (int k = i; k <= j; k++) rows.get(k).off = true;
+            }
+            i = j + 1;
+        }
+    }
+
+    private static boolean offCandidate(HistoryStore.Row r, int refFps, int refHz) {
+        return r.sample() && r.hz > 0
+                && r.fps <= refFps * HistoryStore.OFF_FPS_RATIO
+                && r.hz <= refHz * HistoryStore.OFF_HZ_RATIO;
+    }
+
+    /** 本局基准刷新率：有帧率、有刷新率那些秒的 P90（代表"对局时屏幕跑多快"）；没有时返回 0 */
+    private static int baseHz(List<HistoryStore.Row> rows) {
+        int n = 0;
+        for (HistoryStore.Row r : rows) if (r.sample() && r.hz > 0) n++;
+        if (n == 0) return 0;
+        int[] v = new int[n];
+        int k = 0;
+        for (HistoryStore.Row r : rows) if (r.sample() && r.hz > 0) v[k++] = r.hz;
+        return p90Of(v, n);
+    }
+
+    /**
+     * 本局的低帧线：0.75×本局<b>对局段</b>的 P90，只夹下限 {@link HistoryStore#LOW_MIN_FPS}，不再有上限。
+     *
+     * 1.7.9 去掉 45 的上限：120 帧的局里低帧线落到 89，对局中掉到 50 才算低帧——
+     * 以前卡在 45，掉一半反而"不算低"。锁 30 帧的局仍按本局自己的 P90 换算（线落到 22），
+     * 不会因为跑得慢就整局告警。场外段（大厅/结算）不参与这条线。
+     */
+    static int lowThreshold(List<HistoryStore.Row> rows) {
+        if (p90(rows, true) <= 0) return HistoryStore.LOW_MIN_FPS;
+        int th = (int) Math.round(p90(rows, true) * HistoryStore.LOW_RATIO);
+        if (th < HistoryStore.LOW_MIN_FPS) th = HistoryStore.LOW_MIN_FPS;
+        return th;
+    }
+
+    /**
+     * 有效样本的 P90（最近秩法，样本少时自然落到最大值）；没有样本时返回 0。
+     * skipOff=true 时跳过场外秒（低帧线只按对局段定）。
+     */
+    private static int p90(List<HistoryStore.Row> rows, boolean skipOff) {
+        int n = 0;
+        for (HistoryStore.Row r : rows) if (r.sample() && !(skipOff && r.off)) n++;
+        if (n == 0) return 0;
+        int[] v = new int[n];
+        int k = 0;
+        for (HistoryStore.Row r : rows) if (r.sample() && !(skipOff && r.off)) v[k++] = r.fps;
+        return p90Of(v, n);
+    }
+
+    /** 最近秩法取 P90：样本少时自然落到最大值 */
+    private static int p90Of(int[] v, int n) {
+        java.util.Arrays.sort(v);
+        int idx = (int) Math.ceil(HistoryStore.BASE_PCT / 100.0 * n) - 1;
+        if (idx < 0) idx = 0;
+        if (idx >= n) idx = n - 1;
+        return v[idx];
+    }
+
+    /** 真低：对局段里低于本局的低帧线（`stall` 的 0–4 帧天然在这里，不再单独立项） */
+    static boolean isLow(HistoryStore.Row r, int lowTh) {
+        return r.sample() && !r.off && r.fps < lowTh;
+    }
+
+    /** 没跑满：< 0.75×hz 但不算真低；不切段、不进 UI 标注与摘要（目前只有单测调用）。场外秒不标（结算跑 30/60 不是"没跑满"） */
+    static boolean isSubTarget(HistoryStore.Row r, int lowTh) {
+        return r.sample() && !r.off && r.hz > 0 && r.fps >= lowTh && r.fps * 4 < r.hz * 3;
+    }
+}

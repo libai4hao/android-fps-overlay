@@ -153,7 +153,9 @@ scripts/        推到手机 /data/local/tmp 后常驻
   frame_pct.awk   窗口首末两拍直方图差分，算帧间隔 / 上屏延迟的 P95
   top_activity.awk 从 dumpsys activity 里取前台 Activity（topResumedActivity 优先）
 tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
-  lib/Common.ps1  纯函数：设备解析、日志统计、SDK/JDK 定位、历史迁移的去重与改名
+  lib/Common.ps1  兼容加载入口（dot-source 下面 5 个主题文件）
+  lib/BuildEnvironment.ps1 / AndroidDevice.ps1 / HistoryCsv.ps1 / ReleaseSecurity.ps1 / ShizukuDependencies.ps1
+                 纯函数：构建环境探测、设备选择与浮层启动分类、日志/历史 CSV、发布校验、Shizuku 依赖
   build-apk.ps1   一条命令构建签名 APK
   restore-deps.ps1 按 SHA-256 还原 libs/ 里四个 Shizuku jar（源码包不带 jar 时先跑它）
   migrate-history.ps1 把公开目录的旧 CSV 并进 App 的 files/history（按拍去重、不删文件）
@@ -166,12 +168,13 @@ tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
   publish-lanzou.ps1 / .cmd  发版后把 Release 资产镜像到蓝奏云，链接回写 Release 正文
   pc-overlay/     PC 端独立浮窗与一键部署（不装 App，只经 adb 读 timestats；见"PC 端替代方案"）
 tests/          单测（不需要真机）
-  shell/run.sh            awk/sh：解析、钳制、丢弃、换行
-  powershell/*.Tests.ps1  Pester：设备选择、日志汇总、路径探测
-  java/src/.../Tests.java Java 纯函数：帧时间/卡顿/温度列、颜色分档、目录回退、pos.txt 与 mode.txt 原子写、pos 白名单、历史切局与导出文件名
+  shell/run.sh            awk/sh：解析、钳制、丢弃、换行、跨端读数契约
+  powershell/*.Tests.ps1  Pester：设备选择、日志汇总、路径探测、浮层启动分类
+  java/src/.../Tests.java Java 纯函数：帧时间/卡顿/温度列、颜色分档、目录回退、pos.txt 与 mode.txt 原子写、pos 白名单、历史切局与导出文件名、更新/生命周期状态机
+  contracts/              跨端共享夹具（读数选择 TSV）
   docs/check.ps1          文档与代码一致性（版本号、协议、字段、阈值）
   run-tests.ps1           本地一次跑完四组
-docs/           原理、构建、排错、数据格式、测试
+docs/           原理、构建、排错、数据格式、测试；跨端运行契约见 docs/contracts/runtime-protocol.md
 .github/        CI（shellcheck + Pester/Java + APK 构建）与标签发布流水线
 ```
 

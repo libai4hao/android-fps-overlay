@@ -53,9 +53,19 @@ if (-not $javac -or -not $java) {
 $sources = @(
     'app/src/com/libai4hao/fpsoverlay/Reading.java',
     'app/src/com/libai4hao/fpsoverlay/OverlayLayout.java',
+    'app/src/com/libai4hao/fpsoverlay/OverlaySample.java',
+    'app/src/com/libai4hao/fpsoverlay/OverlayReader.java',
+    'app/src/com/libai4hao/fpsoverlay/OverlayStateStore.java',
+    'app/src/com/libai4hao/fpsoverlay/OverlayLifecycle.java',
     'app/src/com/libai4hao/fpsoverlay/PosFile.java',
     'app/src/com/libai4hao/fpsoverlay/HistoryStore.java',
+    'app/src/com/libai4hao/fpsoverlay/HistoryParser.java',
+    'app/src/com/libai4hao/fpsoverlay/HistoryAnalyzer.java',
+    'app/src/com/libai4hao/fpsoverlay/HistoryExporter.java',
+    'app/src/com/libai4hao/fpsoverlay/HistoryNaming.java',
+    'app/src/com/libai4hao/fpsoverlay/SettingsRepository.java',
     'app/src/com/libai4hao/fpsoverlay/UpdatePolicy.java',
+    'app/src/com/libai4hao/fpsoverlay/UpdateCoordinator.java',
     'app/src/com/libai4hao/fpsoverlay/ShizukuPolicy.java',
     'tests/java/src/com/libai4hao/fpsoverlay/Tests.java'
 ) | ForEach-Object { Join-Path $repoRoot $_ }
@@ -69,7 +79,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         Write-Host 'Java 单测：编译失败' -ForegroundColor Red
     } else {
-        & $java -cp $out com.libai4hao.fpsoverlay.Tests
+        & $java "-Dfpsoverlay.root=$repoRoot" -cp $out com.libai4hao.fpsoverlay.Tests
         $code = $LASTEXITCODE
     }
 } finally {

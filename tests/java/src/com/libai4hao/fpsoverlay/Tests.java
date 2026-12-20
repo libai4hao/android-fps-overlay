@@ -36,6 +36,7 @@ public final class Tests {
             fpsColor();
             overlayBeat();
             readInterval();
+            readingContract();
             overlayLayout();
             historyParse();
             historySessions();
@@ -44,6 +45,10 @@ public final class Tests {
             historyExport();
             updatePolicy();
             shizukuPolicy();
+            lifecyclePolicy();
+            overlayStateStore();
+            settingsRepository();
+            updateCoordinator();
         } finally {
             deleteTree(root);
         }
@@ -880,6 +885,238 @@ public final class Tests {
                 ShizukuPolicy.clickHint(true, false).contains("start-mobile"));
         eq("shizuku/click_blocked_ready_null", null, ShizukuPolicy.clickHint(true, true));
         eq("shizuku/click_not_blocked_null", null, ShizukuPolicy.clickHint(false, false));
+    }
+
+    /** 1.8.5 跨端读数选择契约：token 语义 + tests/contracts/reading_selection.tsv（与 shell 共用） */
+    private static void readingContract() throws Exception {
+        eq("reading/token_active_int", Reading.TOKEN_ACTIVE, Reading.readingTokenState("119 120"));
+        eq("reading/token_active_zero", Reading.TOKEN_ACTIVE, Reading.readingTokenState("0 120"));
+        eq("reading/token_active_fraction", Reading.TOKEN_ACTIVE, Reading.readingTokenState("59.6 120 12.3"));
+        eq("reading/token_active_trim_tab", Reading.TOKEN_ACTIVE, Reading.readingTokenState("  47\t120\t12"));
+        eq("reading/token_idle_dash", Reading.TOKEN_IDLE, Reading.readingTokenState("-- 0"));
+        eq("reading/token_invalid_null", Reading.TOKEN_INVALID, Reading.readingTokenState(null));
+        eq("reading/token_invalid_empty", Reading.TOKEN_INVALID, Reading.readingTokenState("   "));
+        eq("reading/token_invalid_text", Reading.TOKEN_INVALID, Reading.readingTokenState("abc 120"));
+        eq("reading/token_invalid_dashprefix", Reading.TOKEN_INVALID, Reading.readingTokenState("--foo 120"));
+        eq("reading/token_invalid_negative", Reading.TOKEN_INVALID, Reading.readingTokenState("-5 120"));
+        eq("reading/token_invalid_leading_dot", Reading.TOKEN_INVALID, Reading.readingTokenState(".5 120"));
+        eq("reading/token_invalid_two_dots", Reading.TOKEN_INVALID, Reading.readingTokenState("1.2.3 120"));
+        eq("reading/token_invalid_nan", Reading.TOKEN_INVALID, Reading.readingTokenState("NaN 120"));
+
+        String repo = System.getProperty("fpsoverlay.root");
+        ok("reading/contract_root_property", repo != null && repo.length() > 0);
+        File tsv = new File(repo, "tests/contracts/reading_selection.tsv");
+        ok("reading/contract_fixture_exists", tsv.isFile());
+        String[] lines = read(tsv).split("\r?\n");
+        long now = System.currentTimeMillis();
+        int cases = 0;
+        List<String> bad = new java.util.ArrayList<String>();
+        for (String line : lines) {
+            if (line.length() == 0 || line.startsWith("#")) continue;
+            String[] c = line.split("\t", -1);
+            if (c.length != 6) {
+                bad.add(c[0] + ":columns=" + c.length);
+                continue;
+            }
+            cases++;
+            String name = c[0];
+            File cd = new File(root, "contract/" + name);
+            File tmp = new File(cd, "tmp/fps.txt");
+            File ext = new File(cd, "files/fps.txt");
+            writeCaseFile(tmp, c[1], c[2], now);
+            if ("same".equals(c[3])) {
+                writeCaseFile(ext, "0", c[4], now);
+                if (tmp.exists() && ext.exists()) ext.setLastModified(tmp.lastModified());
+            } else {
+                writeCaseFile(ext, c[3], c[4], now);
+            }
+            OverlayReader rd = new OverlayReader(new File(cd, "files"), tmp, 6000);
+            OverlaySample s = rd.sample(1000L + cases, now);
+            boolean active = s.fps >= 0;
+            boolean want = "1".equals(c[5]);
+            if (active != want) {
+                bad.add(name + ":want=" + (want ? 1 : 0) + ",got=" + (active ? 1 : 0) + ",why=" + s.why);
+            }
+        }
+        ok("reading/contract_tsv_all_cases", cases >= 12 && bad.isEmpty());
+        if (!bad.isEmpty()) System.out.println("  contract failures: " + bad);
+    }
+
+    private static void writeCaseFile(File f, String age, String content, long now) throws Exception {
+        if ("missing".equals(age)) return;
+        write(f, "<empty>".equals(content) ? "" : content + "\n");
+        if (!"same".equals(age)) f.setLastModified(now - Long.parseLong(age) * 1000L);
+    }
+
+    /** 1.8.5 服务生命周期/恢复策略（addView 重试、重复命令、guard 恢复矩阵） */
+    private static void lifecyclePolicy() {
+        eq("lifecycle/add_no_permission", OverlayLifecycle.AddAction.WAIT_PERMISSION,
+                OverlayLifecycle.addAction(false, 0, 40));
+        eq("lifecycle/add_no_permission_at_max", OverlayLifecycle.AddAction.WAIT_PERMISSION,
+                OverlayLifecycle.addAction(false, 40, 40));
+        eq("lifecycle/add_retry", OverlayLifecycle.AddAction.RETRY,
+                OverlayLifecycle.addAction(true, 39, 40));
+        eq("lifecycle/add_stop_at_max", OverlayLifecycle.AddAction.STOP_SELF,
+                OverlayLifecycle.addAction(true, 40, 40));
+        ok("lifecycle/off_shutdown", OverlayLifecycle.shouldShutdownOnCommand("off"));
+        ok("lifecycle/pos_keeps_running", !OverlayLifecycle.shouldShutdownOnCommand("top_left"));
+        ok("lifecycle/null_keeps_running", !OverlayLifecycle.shouldShutdownOnCommand(null));
+        eq("lifecycle/recover_healthy", OverlayLifecycle.GuardRecovery.NONE,
+                OverlayLifecycle.recovery(true, false, false, true, 5, false, false, 30, true));
+        eq("lifecycle/recover_state_unknown", OverlayLifecycle.GuardRecovery.STATE_UNKNOWN,
+                OverlayLifecycle.recovery(true, false, false, true, -1, false, false, 30, true));
+        eq("lifecycle/recover_stopped_by_command", OverlayLifecycle.GuardRecovery.STOPPED_BY_COMMAND,
+                OverlayLifecycle.recovery(true, false, false, true, 31, true, false, 30, true));
+        eq("lifecycle/recover_skip_permission", OverlayLifecycle.GuardRecovery.SKIP_PERMISSION,
+                OverlayLifecycle.recovery(true, false, false, true, 31, false, true, 30, true));
+        eq("lifecycle/recover_wait_game", OverlayLifecycle.GuardRecovery.WAIT_FOR_GAME,
+                OverlayLifecycle.recovery(true, false, false, false, 31, false, false, 30, true));
+        eq("lifecycle/recover_wait_gap", OverlayLifecycle.GuardRecovery.WAIT_RETRY_GAP,
+                OverlayLifecycle.recovery(true, false, false, true, 31, false, false, 30, false));
+        eq("lifecycle/recover_start_service", OverlayLifecycle.GuardRecovery.START_SERVICE_FOCUSLESS,
+                OverlayLifecycle.recovery(true, false, false, true, 31, false, false, 30, true));
+        eq("lifecycle/recover_missing_app_off", OverlayLifecycle.GuardRecovery.SKIP_OFF,
+                OverlayLifecycle.recovery(false, false, true, true, -1, false, false, 30, true));
+        eq("lifecycle/recover_missing_app_ingame_gap", OverlayLifecycle.GuardRecovery.WAIT_RETRY_GAP,
+                OverlayLifecycle.recovery(false, false, false, true, -1, false, false, 30, false));
+        eq("lifecycle/recover_missing_app_ingame", OverlayLifecycle.GuardRecovery.START_SERVICE_FOCUSLESS,
+                OverlayLifecycle.recovery(false, false, false, true, -1, false, false, 30, true));
+        eq("lifecycle/recover_missing_app_nongame", OverlayLifecycle.GuardRecovery.START_NON_GAME_RECOVERY,
+                OverlayLifecycle.recovery(false, false, false, false, -1, false, false, 30, true));
+        eq("lifecycle/recover_frozen_off", OverlayLifecycle.GuardRecovery.SKIP_OFF,
+                OverlayLifecycle.recovery(true, true, true, true, 31, false, false, 30, true));
+        eq("lifecycle/recover_frozen_idle", OverlayLifecycle.GuardRecovery.NOTHING,
+                OverlayLifecycle.recovery(true, true, false, false, 31, false, false, 30, true));
+        eq("lifecycle/recover_frozen_ingame", OverlayLifecycle.GuardRecovery.START_SERVICE_FOCUSLESS,
+                OverlayLifecycle.recovery(true, true, false, true, 31, false, false, 30, true));
+    }
+
+    /** 1.8.5 overlay.state StateStore：内容格式与原子替换 */
+    private static void overlayStateStore() throws Exception {
+        File d = new File(root, "state-store");
+        if (!d.mkdirs()) throw new IOException("mkdirs failed: " + d);
+        PosFile.Result r = OverlayStateStore.write(d, 1700000000123L, true, 2, false, "top_right");
+        eq("stateStore/write_ok", PosFile.Result.OK, r);
+        eq("stateStore/content",
+                "beat=1700000000 attached=1 retry=2 stopping=0 pos=top_right\n",
+                read(new File(d, "overlay.state")));
+        eq("stateStore/format_stopping",
+                "beat=1700000001 attached=0 retry=40 stopping=1 pos=off\n",
+                OverlayStateStore.format(1700000001500L, false, 40, true, "off"));
+        eq("stateStore/no_tmp_left", Boolean.FALSE, Boolean.valueOf(new File(d, "overlay.state.tmp").exists()));
+    }
+
+    /** 1.8.5 SettingsRepository + HistoryNaming：文件读写口径与设置页一致 */
+    private static void settingsRepository() throws Exception {
+        File base = new File(root, "settings-repo");
+        File data = new File(base, "files");
+        File tmp = new File(base, "tmp");
+        if (!data.mkdirs() || !tmp.mkdirs()) throw new IOException("mkdirs failed");
+        SettingsRepository repo = new SettingsRepository(data, tmp);
+        eq("settingsRepo/pos_missing_empty", "", repo.readPos());
+        eq("settingsRepo/collect_missing_on", "on", repo.readCollect());
+        eq("settingsRepo/mode_missing_minimal", Reading.MODE_MINIMAL, repo.readMode());
+        eq("settingsRepo/beat_missing", -1L, Long.valueOf(repo.readOverlayBeat()));
+        eq("settingsRepo/scriptver_missing", "", repo.readScriptVersion());
+
+        ok("settingsRepo/write_pos", repo.writePos("bottom_right"));
+        eq("settingsRepo/pos_roundtrip", "bottom_right", repo.readPos());
+        ok("settingsRepo/write_collect_off", repo.writeCollect("off"));
+        eq("settingsRepo/collect_off", "off", repo.readCollect());
+        ok("settingsRepo/write_collect_on", repo.writeCollect("on"));
+        eq("settingsRepo/collect_on", "on", repo.readCollect());
+        ok("settingsRepo/write_mode_chart", repo.writeMode("chart"));
+        eq("settingsRepo/mode_chart", Reading.MODE_CHART, repo.readMode());
+        ok("settingsRepo/write_mode_compact", repo.writeMode("compact"));
+        eq("settingsRepo/mode_legacy_compact", Reading.MODE_STANDARD, repo.readMode());
+        write(new File(data, "overlay.state"),
+                "beat=1700000010 attached=1 retry=0 stopping=0 pos=top_left\n");
+        eq("settingsRepo/beat_parse", 1700000010L, Long.valueOf(repo.readOverlayBeat()));
+        write(new File(tmp, "fpsd.ver"), " 1.8.5 \n");
+        eq("settingsRepo/scriptver_parse", "1.8.5", repo.readScriptVersion());
+        write(new File(tmp, "fpsd.log"), "line1\nline2\nline3\nline4\n");
+        eq("settingsRepo/log_tail", "line2\nline3\nline4", repo.readLogTail());
+
+        File hist = new File(data, "history");
+        if (!hist.mkdirs()) throw new IOException("mkdirs history failed");
+        File h1 = new File(hist, "fps-20261221.csv");
+        File h2 = new File(hist, "fps-20261221-2.csv");
+        write(h1, "aaaa");
+        write(h2, "bbbbbb");
+        h1.setLastModified(1700000100000L);
+        h2.setLastModified(1700000200000L);
+        write(new File(hist, "notes.txt"), "ignore");
+        SettingsRepository.HistoryStats hs = repo.readHistoryStats(hist);
+        eq("settingsRepo/hist_files", 2, Integer.valueOf(hs.files));
+        eq("settingsRepo/hist_bytes", 10L, Long.valueOf(hs.bytes));
+        eq("settingsRepo/hist_newest", 1700000200000L, Long.valueOf(hs.newest));
+        eq("historyNaming/date_ok", "20261221", HistoryNaming.dateOf("fps-20261221-v1.csv"));
+        eq("historyNaming/date_bad", null, HistoryNaming.dateOf("notes.txt"));
+    }
+
+    /** 1.8.5 UpdateCoordinator：点击语义、检查结果与缓存同步状态迁移 */
+    private static void updateCoordinator() {
+        eq("updCoord/click_downloading", UpdateCoordinator.ClickAction.CANCEL_DOWNLOAD,
+                UpdateCoordinator.clickAction(UpdateCoordinator.DOWNLOADING));
+        eq("updCoord/click_found", UpdateCoordinator.ClickAction.START_DOWNLOAD,
+                UpdateCoordinator.clickAction(UpdateCoordinator.FOUND));
+        eq("updCoord/click_downloaded", UpdateCoordinator.ClickAction.INSTALL,
+                UpdateCoordinator.clickAction(UpdateCoordinator.DOWNLOADED));
+        eq("updCoord/click_checking", UpdateCoordinator.ClickAction.NONE,
+                UpdateCoordinator.clickAction(UpdateCoordinator.CHECKING));
+        eq("updCoord/click_idle", UpdateCoordinator.ClickAction.CHECK,
+                UpdateCoordinator.clickAction(UpdateCoordinator.IDLE));
+        ok("updCoord/can_check", UpdateCoordinator.canStartCheck(false, false));
+        ok("updCoord/cannot_check_busy", !UpdateCoordinator.canStartCheck(true, false));
+        ok("updCoord/can_download", UpdateCoordinator.canStartDownload(false, false, true));
+        ok("updCoord/cannot_download_no_release", !UpdateCoordinator.canStartDownload(false, false, false));
+
+        UpdateCoordinator.Outcome failCached =
+                UpdateCoordinator.afterCheckFailure("x", true, "1.9.0");
+        eq("updCoord/check_fail_cached_state", UpdateCoordinator.DOWNLOADED, Integer.valueOf(failCached.state));
+        eq("updCoord/check_fail_cached_ver", "1.9.0", failCached.cachedVersion);
+        UpdateCoordinator.Outcome fail = UpdateCoordinator.afterCheckFailure("x", false, "");
+        eq("updCoord/check_fail_state", UpdateCoordinator.ERROR, Integer.valueOf(fail.state));
+
+        UpdateCoordinator.Outcome found =
+                UpdateCoordinator.afterCheckSuccess("1.8.4", "1.9.0", "v1.9.0", 1024, "", false, false);
+        eq("updCoord/check_found_state", UpdateCoordinator.FOUND, Integer.valueOf(found.state));
+        ok("updCoord/check_found_newer", found.newerRelease);
+        UpdateCoordinator.Outcome pre =
+                UpdateCoordinator.afterCheckSuccess("1.8.4", "1.9.0", "v1.9.0", 1024, "1.9.0", true, true);
+        eq("updCoord/check_cached_state", UpdateCoordinator.DOWNLOADED, Integer.valueOf(pre.state));
+        eq("updCoord/check_cached_ver", "1.9.0", pre.cachedVersion);
+        UpdateCoordinator.Outcome cachedOnly =
+                UpdateCoordinator.afterCheckSuccess("1.8.4", "1.9.0", "v1.9.0", 1024, "1.9.0", true, false);
+        eq("updCoord/check_same_ver_no_apk", UpdateCoordinator.FOUND, Integer.valueOf(cachedOnly.state));
+        UpdateCoordinator.Outcome latest =
+                UpdateCoordinator.afterCheckSuccess("1.9.0", "1.9.0", "v1.9.0", 1024, "", false, false);
+        eq("updCoord/check_latest", UpdateCoordinator.LATEST, Integer.valueOf(latest.state));
+        UpdateCoordinator.Outcome latestCached =
+                UpdateCoordinator.afterCheckSuccess("1.9.0", "1.9.0", "v1.9.0", 1024, "2.0.0", true, false);
+        eq("updCoord/check_latest_has_cache", UpdateCoordinator.DOWNLOADED, Integer.valueOf(latestCached.state));
+
+        UpdateCoordinator.Outcome idleCache =
+                UpdateCoordinator.afterCacheSync(UpdateCoordinator.IDLE, "1.8.4", "1.9.0", true, false, "");
+        eq("updCoord/cache_idle_to_downloaded", UpdateCoordinator.DOWNLOADED, Integer.valueOf(idleCache.state));
+        eq("updCoord/cache_idle_ver", "1.9.0", idleCache.cachedVersion);
+        UpdateCoordinator.Outcome foundKeep =
+                UpdateCoordinator.afterCacheSync(UpdateCoordinator.FOUND, "1.8.4", "1.9.0", true, false, "found");
+        eq("updCoord/cache_found_kept", UpdateCoordinator.FOUND, Integer.valueOf(foundKeep.state));
+        UpdateCoordinator.Outcome blockedKeep =
+                UpdateCoordinator.afterCacheSync(UpdateCoordinator.BLOCKED, "1.8.4", "1.9.0", true, false, "blocked");
+        eq("updCoord/cache_blocked_kept", UpdateCoordinator.BLOCKED, Integer.valueOf(blockedKeep.state));
+        UpdateCoordinator.Outcome allowHint = UpdateCoordinator.afterCacheSync(
+                UpdateCoordinator.DOWNLOADED, "1.8.4", "1.9.0", true, true,
+                UpdateCoordinator.MSG_ALLOW_INSTALL);
+        ok("updCoord/cache_allow_hint_refreshed",
+                allowHint.msg.contains("已下载 1.9.0") && !allowHint.msg.contains("未知应用"));
+        UpdateCoordinator.Outcome gone =
+                UpdateCoordinator.afterCacheSync(UpdateCoordinator.DOWNLOADED, "1.9.0", "", false, false, "");
+        eq("updCoord/cache_gone_to_idle", UpdateCoordinator.IDLE, Integer.valueOf(gone.state));
+        UpdateCoordinator.Outcome emptyIdle =
+                UpdateCoordinator.afterCacheSync(UpdateCoordinator.IDLE, "", "", false, false, "");
+        ok("updCoord/cache_empty_msg", emptyIdle.msg.contains("未知"));
     }
 
     private static void eq(String name, Object want, Object got) {

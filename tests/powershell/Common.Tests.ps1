@@ -810,3 +810,47 @@ Describe 'Shizuku 依赖还原（Get-ShizukuDeps / Get-ShizukuDepStatus）' {
         $hash | Should -Match '^[0-9a-f]{64}$'
     }
 }
+
+Describe 'Resolve-OverlayServiceStart（1.8.5 启动失败分类）' {
+    It '正常启动：exit 0 且无失败特征 → none' {
+        $r = Resolve-OverlayServiceStart -ExitCode 0 -Output 'Starting service: Intent { cmp=com.libai4hao.fpsoverlay/.OverlayService }'
+        $r.Ok | Should -BeTrue
+        $r.Action | Should -Be 'none'
+        $r.OldService | Should -BeFalse
+    }
+
+    It '旧版本服务未导出（not exported）→ silent_activity，且标记 OldService' {
+        $r = Resolve-OverlayServiceStart -ExitCode 0 -Output "java.lang.SecurityException: Permission Denial: startForegroundService() not exported from uid 10234`n`trequires android.permission.START_SERVICES"
+        $r.Ok | Should -BeFalse
+        $r.Action | Should -Be 'silent_activity'
+        $r.OldService | Should -BeTrue
+    }
+
+    It '权限拒绝 / SecurityException / Requires permission 也归旧服务' {
+        foreach ($out in @('Permission Denial: starting Intent', 'java.lang.SecurityException: denied', 'Requires permission: FOREGROUND_SERVICE_SPECIAL_USE')) {
+            $r = Resolve-OverlayServiceStart -ExitCode 1 -Output $out
+            $r.Action | Should -Be 'silent_activity'
+            $r.OldService | Should -BeTrue
+        }
+    }
+
+    It '进程冻结/服务找不到（Not found; no service started）归 fail，不回退静默 Activity' {
+        $r = Resolve-OverlayServiceStart -ExitCode 0 -Output 'Starting service: Intent ... Not found; no service started'
+        $r.Ok | Should -BeFalse
+        $r.Action | Should -Be 'fail'
+        $r.OldService | Should -BeFalse
+    }
+
+    It '空输出、非零退出码或普通 Error 归 fail' {
+        (Resolve-OverlayServiceStart -ExitCode 0 -Output '').Action | Should -Be 'fail'
+        (Resolve-OverlayServiceStart -ExitCode 1 -Output '').Action | Should -Be 'fail'
+        (Resolve-OverlayServiceStart -ExitCode 0 -Output 'Error: Activity not started').Action | Should -Be 'fail'
+        (Resolve-OverlayServiceStart -ExitCode 0 -Output 'Exception occurred').Action | Should -Be 'fail'
+    }
+
+    It 'Trimmed 压成单行并去掉首尾空白' {
+        $r = Resolve-OverlayServiceStart -ExitCode 0 -Output "  Starting service:`n`tIntent { cmp=x }  "
+        $r.Trimmed | Should -Be 'Starting service: Intent { cmp=x }'
+        ($r.Trimmed -match "`n") | Should -BeFalse
+    }
+}

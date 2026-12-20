@@ -8,6 +8,19 @@
 #     App 侧用 1×1 透明可见窗口防冻结；guard 只做无焦点重试与退避，对局中绝不 am start MainActivity
 #     （那会把整个 App 任务拉到前台，让 fpsd 误判退出、清 TimeStats、一局被切碎还丢样本）。
 
+# ======== 状态转换速查（1.8.5 P3 注释整理，不改变行为）========
+# guard 每轮（默认 20 秒）按以下顺序判断，只有状态变化才用 note() 落一条日志：
+#   1) collect.txt=off -> 不巡检采集进程（等 App 写回 on），避免"停了又自己复活"
+#   2) 采集进程：不在/重复 -> 按 starttime 选保留实例、必要时拉起或重启；心跳 >120s 才判卡死
+#   3) 浮层恢复：pos=off / 用户主动停止（overlay.state stopping=1 / 无权限）-> 不动
+#      - 读数新鲜且有效（reading_active）即"对局中"：只允许无焦点
+#        `am start-foreground-service`，失败按 SERVICE_RETRY_GAP=120s 退避，绝不 `am start MainActivity`
+#      - 不在对局：进程缺失时可按旧版本特征退回静默 Activity；服务失联且读数 `--` 时等进游戏
+#      - 进程被冻结：先看读数再决定是否无焦点拉服务；仍冻结则等退出对局后恢复
+#   4) 日志：note() 去重 + 每轮顶部按 LOG_MAX 轮转；历史目录按 PRUNE_INTERVAL 清 30 天前 CSV
+# 故障日志：`guard: ...` 前缀（拉起失败/仍冻结/权限未授/状态未知/collect 开关切换等）都在
+# /data/local/tmp/fpsd.log，与 fpsd.sh 共用并由这里统一轮转。
+
 # ======== 配置（与 fpsd.sh 保持一致）========
 APP_PKG=com.libai4hao.fpsoverlay
 DAEMON=/data/local/tmp/fpsd.sh
@@ -282,13 +295,19 @@ reading_active() {
   for f in $order; do
     a=$(file_age "$f")
     [ -n "$a" ] && [ "$a" -le 6 ] || continue
-    first=$(head -n 1 "$f" 2>/dev/null)
+    first=$(head -n 1 "$f" 2>/dev/null | tr -d '\r')
     # 空文件是 publish() 刚截断的那一瞬间，读不到内容不等于"游戏在前台"
     [ -n "$first" ] || continue
-    case "$first" in
-      --*) return 1 ;;
-      *) return 0 ;;
+    # 与 Java Reading.readingTokenState() 同一套规则（docs/contracts/runtime-protocol.md）：
+    # 精确 "--" = 空闲；纯十进制数字（可带小数点）= 有效；其它（--foo / abc / NaN / 负数…）
+    # = 非法行，跳过试下一份。1.8.5 前用 `--*` 且把任意非空首行都当有效，与 App 边界不一致。
+    set -- $first
+    tok=${1:-}
+    case "$tok" in
+      --) return 1 ;;
+      ''|*[!0-9.]*|.*|*.|*.*.*) continue ;;
     esac
+    return 0
   done
   return 1
 }

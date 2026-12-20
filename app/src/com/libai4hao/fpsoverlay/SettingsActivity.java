@@ -73,6 +73,8 @@ public class SettingsActivity extends Activity {
     private volatile boolean curCollectOff;
     /** 每次 refresh 自增；后台读完回主线程时若已不是最新一轮就丢弃，防止慢 FUSE 把新状态盖回旧的 */
     private volatile int refreshSeq;
+    /** 设置页文件读写（1.8.5 拆到 SettingsRepository，纯 java.io） */
+    private SettingsRepository repo;
 
     /** refresh() 后台线程采集的文件快照：全是不可变值，主线程只拿它渲染 */
     private static final class Snap {
@@ -91,21 +93,21 @@ public class SettingsActivity extends Activity {
     // 状态放 static：下载在后台线程跑，退出设置页再进来时要能接上进度，而不是回到空闲、
     // 再点一次「下载并安装」跟原线程抢同一个 app.apk.part。updBusy 是进程级单飞闸；
     // 所有状态只在主线程渲染，后台线程改完静态字段后统一用 notifyUpdate() 通知活着的设置页。
-    private static final int UPD_IDLE = 0;
-    private static final int UPD_CHECKING = 1;
-    private static final int UPD_LATEST = 2;
-    private static final int UPD_FOUND = 3;
-    private static final int UPD_DOWNLOADING = 4;
-    private static final int UPD_DOWNLOADED = 5;
-    private static final int UPD_ERROR = 6;
+    private static final int UPD_IDLE = UpdateCoordinator.IDLE;
+    private static final int UPD_CHECKING = UpdateCoordinator.CHECKING;
+    private static final int UPD_LATEST = UpdateCoordinator.LATEST;
+    private static final int UPD_FOUND = UpdateCoordinator.FOUND;
+    private static final int UPD_DOWNLOADING = UpdateCoordinator.DOWNLOADING;
+    private static final int UPD_DOWNLOADED = UpdateCoordinator.DOWNLOADED;
+    private static final int UPD_ERROR = UpdateCoordinator.ERROR;
     /**
      * 1.8.2 起：安装包校验没过（签名与本机不一致 / 读不出签名 / 文件损坏）。终态，不参与
      * syncUpdateCache 的自动切换——缓存里的那个包已经被判不可装，回到设置页时不能被
      * "有缓存的已下载包"覆盖成 UPD_DOWNLOADED 再让人点一次安装（1.8.0/1.8.1 的提示就是这样
      * 一离开设置页就消失的）。只能由用户点「重新检查」离开这个状态。
      */
-    private static final int UPD_BLOCKED = 7;
-    private static final String MSG_ALLOW_INSTALL = "请先允许「帧率浮层」安装未知应用，返回后再点安装";
+    private static final int UPD_BLOCKED = UpdateCoordinator.BLOCKED;
+    private static final String MSG_ALLOW_INSTALL = UpdateCoordinator.MSG_ALLOW_INSTALL;
     private static final Object UPD_LOCK = new Object();
     private static final android.os.Handler UPD_MAIN =
             new android.os.Handler(android.os.Looper.getMainLooper());
@@ -153,6 +155,7 @@ public class SettingsActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle b) {
+        repo = new SettingsRepository(OverlayService.dataDir(this), new File(SettingsRepository.DEFAULT_TMP_DIR));
         super.onCreate(b);
         requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         getWindow().setStatusBarColor(C_BG);
@@ -234,7 +237,7 @@ public class SettingsActivity extends Activity {
         // ---- 关闭
         TextView off = btn("关闭浮层", C_DANGER, 0x2AFF7B72, new View.OnClickListener() {
             @Override public void onClick(View v) {
-                boolean saved = writePos("off");
+                boolean saved = repo.writePos("off");
                 startForegroundService(new Intent(SettingsActivity.this, OverlayService.class)
                         .putExtra("pos", "off"));
                 if (!saved) {
@@ -266,8 +269,7 @@ public class SettingsActivity extends Activity {
             @Override public void onClick(View v) {
                 boolean wasOff = curCollectOff;
                 String next = wasOff ? "on" : "off";
-                if (PosFile.save(OverlayService.dataDir(SettingsActivity.this), "collect.txt", next)
-                        != PosFile.Result.OK) {
+                if (!repo.writeCollect(next)) {
                     Toast.makeText(SettingsActivity.this, "collect.txt 没写成功，采集状态没变",
                             Toast.LENGTH_LONG).show();
                     return;
@@ -393,23 +395,16 @@ public class SettingsActivity extends Activity {
     /** 后台线程跑：把 refresh() 需要读的文件一次读齐（FUSE 读全都留在这里，不碰主线程） */
     private Snap gather() {
         Snap s = new Snap();
-        s.pos = readPos();
-        s.collectOff = "off".equals(readCollect());
-        s.mode = readMode();
+        s.pos = repo.readPos();
+        s.collectOff = "off".equals(repo.readCollect());
+        s.mode = repo.readMode();
         s.collecting = HistorySource.collecting(this);
-        s.beat = overlayBeat();
-        s.scriptVer = readScriptVersion();
-        File hd = HistorySource.dir(this);
-        File[] list = hd.isDirectory() ? hd.listFiles() : null;
-        if (list != null) {
-            for (File f : list) {
-                if (f.isFile() && HistorySource.dateOf(f.getName()) != null) {
-                    s.histFiles++;
-                    s.histBytes += f.length();
-                    if (f.lastModified() > s.histNewest) s.histNewest = f.lastModified();
-                }
-            }
-        }
+        s.beat = repo.readOverlayBeat();
+        s.scriptVer = repo.readScriptVersion();
+        SettingsRepository.HistoryStats hs = repo.readHistoryStats(HistorySource.dir(this));
+        s.histFiles = hs.files;
+        s.histBytes = hs.bytes;
+        s.histNewest = hs.newest;
         return s;
     }
 
@@ -435,7 +430,7 @@ public class SettingsActivity extends Activity {
             TextView t = btn(label + (on ? " ✓" : ""), C_TEXT, on ? 0x337BD88F : 0x22FFFFFF,
                     new View.OnClickListener() {
                         @Override public void onClick(View v) {
-                            boolean saved = writePos(pos);
+                            boolean saved = repo.writePos(pos);
                             startForegroundService(new Intent(SettingsActivity.this, OverlayService.class)
                                     .putExtra("pos", pos));
                             if (!saved) {
@@ -615,7 +610,7 @@ public class SettingsActivity extends Activity {
     private void loadLogTail(final TextView target) {
         new Thread(new Runnable() {
             @Override public void run() {
-                final String tail = readLogTail();
+                final String tail = repo.readLogTail();
                 logTailCache = tail;
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
@@ -625,67 +620,6 @@ public class SettingsActivity extends Activity {
                 });
             }
         }, "fpsd-log-tail").start();
-    }
-
-    /**
-     * /data/local/tmp/fpsd.log 的最后 3 条非空行。日志只追加不轮转，所以从文件尾部 seek
-     * 取最后 4KB，绝不整份读进内存；尾部窗口第一行可能是半行，截断的不要。
-     * 单行超过 120 字符截断，避免一条长 dump 把卡片撑爆。
-     */
-    private static String readLogTail() {
-        File f = new File("/data/local/tmp/fpsd.log");
-        if (!f.isFile()) return "（没有 fpsd.log：采集脚本可能还没启动过，或日志被清理）";
-        RandomAccessFile raf = null;
-        try {
-            raf = new RandomAccessFile(f, "r");
-            long len = raf.length();
-            if (len <= 0) return "（fpsd.log 是空的）";
-            int want = (int) Math.min(len, 4096);
-            byte[] buf = new byte[want];
-            raf.seek(len - want);
-            raf.readFully(buf);
-            String text = new String(buf, "UTF-8");
-            String[] lines = text.split("\r?\n");
-            java.util.List<String> keep = new java.util.ArrayList<String>();
-            for (int i = lines.length - 1; i >= 0 && keep.size() < 3; i--) {
-                String s = lines[i].trim();
-                if (s.length() == 0) continue;
-                // seek 落在一行中间时，窗口里的第一行只有后半截，跳过它
-                if (i == 0 && want < len) continue;
-                if (s.length() > 120) s = s.substring(0, 120) + "…";
-                keep.add(0, s);
-            }
-            if (keep.isEmpty()) return "（fpsd.log 里还没有内容）";
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < keep.size(); i++) {
-                if (i > 0) sb.append('\n');
-                sb.append(keep.get(i));
-            }
-            return sb.toString();
-        } catch (Throwable t) {
-            return "（读不到 fpsd.log：" + t.getClass().getSimpleName() + "）";
-        } finally {
-            if (raf != null) {
-                try { raf.close(); } catch (Throwable ignored) { }
-            }
-        }
-    }
-
-    /** /data/local/tmp/fpsd.ver：fpsd.sh 启动时写下的脚本版本（0644，App 可读）；没有返回 "" */
-    private String readScriptVersion() {
-        File f = new File("/data/local/tmp/fpsd.ver");
-        BufferedReader r = null;
-        try {
-            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-            String line = r.readLine();
-            return line == null ? "" : line.trim();
-        } catch (Throwable t) {
-            return "";
-        } finally {
-            if (r != null) {
-                try { r.close(); } catch (Throwable ignored) { }
-            }
-        }
     }
 
     // ================= 应用更新 =================
@@ -728,30 +662,12 @@ public class SettingsActivity extends Activity {
         String cur = AppUpdate.currentVersion(this);
         String cached = AppUpdate.downloadedVersion(this);
         boolean newer = cached.length() > 0 && UpdatePolicy.isNewer(cached, cur);
-        if (newer) {
-            updCachedVersion = cached;
-            String readyMsg = "已下载 " + cached + "（sha256 校验通过），点下面安装";
-            // 不覆盖 UPD_FOUND：已发现比缓存更新的 Release 时，不能被缓存里的旧包盖掉提示；
-            // 也不覆盖 UPD_BLOCKED：被签名校验拦下的包不能被重新认成"可安装"。
-            if (updState == UPD_IDLE || updState == UPD_LATEST || updState == UPD_ERROR) {
-                updState = UPD_DOWNLOADED;
-                updMsg = readyMsg;
-            } else if (updState == UPD_DOWNLOADED) {
-                // 1.8.3：从「安装未知应用」系统页授权返回时，把过期的权限引导换成常规已下载提示
-                String refreshed = UpdatePolicy.grantedResumeMsg(
-                        AppUpdate.canInstall(this), updMsg, MSG_ALLOW_INSTALL, readyMsg);
-                if (refreshed != null) updMsg = refreshed;
-            }
-        } else {
-            updCachedVersion = "";
-            if (updState == UPD_DOWNLOADED) {
-                updState = UPD_IDLE;
-                updMsg = "当前版本 " + cur + "，点下面检查 GitHub 最新发布";
-            }
-        }
-        if (updState == UPD_IDLE && (updMsg == null || updMsg.length() == 0)) {
-            updMsg = "当前版本 " + (cur.length() > 0 ? cur : "未知") + "，点下面检查 GitHub 最新发布";
-        }
+        // 状态迁移逻辑在 UpdateCoordinator（纯逻辑，tests/java 覆盖）
+        UpdateCoordinator.Outcome oc = UpdateCoordinator.afterCacheSync(
+                updState, cur, cached, newer, AppUpdate.canInstall(this), updMsg);
+        updState = oc.state;
+        updMsg = oc.msg;
+        updCachedVersion = oc.cachedVersion;
         renderUpdate();
     }
 
@@ -795,19 +711,19 @@ public class SettingsActivity extends Activity {
     }
 
     private void onUpdateClick() {
-        switch (updState) {
-            case UPD_DOWNLOADING:
+        switch (UpdateCoordinator.clickAction(updState)) {
+            case CANCEL_DOWNLOAD:
                 updCancel = true;
                 updMsg = "正在取消下载…";
                 renderUpdate();
                 break;
-            case UPD_FOUND:
+            case START_DOWNLOAD:
                 startDownload();
                 break;
-            case UPD_DOWNLOADED:
+            case INSTALL:
                 doInstall();
                 break;
-            case UPD_CHECKING:
+            case NONE:
                 break;
             default:
                 startCheck();
@@ -817,7 +733,7 @@ public class SettingsActivity extends Activity {
 
     private void startCheck() {
         synchronized (UPD_LOCK) {
-            if (updBusy || updInstalling) return;
+            if (!UpdateCoordinator.canStartCheck(updBusy, updInstalling)) return;
             updBusy = true;
         }
         updCancel = false;
@@ -839,35 +755,23 @@ public class SettingsActivity extends Activity {
                 String cached = AppUpdate.downloadedVersion(app);
                 boolean hasCached = cached.length() > 0 && UpdatePolicy.isNewer(cached, localVersion);
                 if (err != null) {
-                    if (hasCached) {
-                        updCachedVersion = cached;
-                        setUpdateState(UPD_DOWNLOADED, "检查失败：" + err + "；已下载的 " + cached + " 仍可安装");
-                    } else {
-                        setUpdateState(UPD_ERROR, "检查失败：" + err);
-                    }
+                    UpdateCoordinator.Outcome of = UpdateCoordinator.afterCheckFailure(err, hasCached, cached);
+                    if (of.cachedVersion != null) updCachedVersion = of.cachedVersion;
+                    setUpdateState(of.state, of.msg);
                     return;
                 }
-                if (UpdatePolicy.isNewer(r.version, localVersion)) {
-                    updRelease = r;
-                    if (r.version.equals(cached) && AppUpdate.apkFile(app).isFile()) {
-                        updCachedVersion = cached;
-                        setUpdateState(UPD_DOWNLOADED, "已下载 " + r.version + "（sha256 校验通过），点下面安装");
-                    } else {
-                        setUpdateState(UPD_FOUND, "发现新版本 " + r.tag + "（" + UpdatePolicy.formatSize(r.size) + "）");
-                    }
-                } else if (hasCached) {
-                    updCachedVersion = cached;
-                    setUpdateState(UPD_DOWNLOADED, "已下载 " + cached + "（sha256 校验通过；最新发布 " + r.tag + "）");
-                } else {
-                    setUpdateState(UPD_LATEST, "已是最新版本（当前 " + localVersion + "，最新发布 " + r.tag + "）");
-                }
+                UpdateCoordinator.Outcome oc = UpdateCoordinator.afterCheckSuccess(
+                        localVersion, r.version, r.tag, r.size, cached, hasCached, AppUpdate.apkFile(app).isFile());
+                if (oc.newerRelease) updRelease = r;
+                if (oc.cachedVersion != null) updCachedVersion = oc.cachedVersion;
+                setUpdateState(oc.state, oc.msg);
             }
         }, "update-check").start();
     }
 
     private void startDownload() {
         synchronized (UPD_LOCK) {
-            if (updBusy || updInstalling || updRelease == null) return;
+            if (!UpdateCoordinator.canStartDownload(updBusy, updInstalling, updRelease != null)) return;
             updBusy = true;
         }
         final AppUpdate.Release r = updRelease;
@@ -974,23 +878,18 @@ public class SettingsActivity extends Activity {
         }, "update-verify").start();
     }
 
-    /** collect.txt：off = 用户停掉了采集；其余（含文件不存在）都按 on */
-    private String readCollect() {
-        File f = new File(OverlayService.dataDir(this), "collect.txt");
-        BufferedReader r = null;
-        try {
-            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-            String s = r.readLine();
-            return "off".equalsIgnoreCase(s == null ? "" : s.trim()) ? "off" : "on";
-        } catch (Throwable t) {
-            return "on";
-        } finally {
-            if (r != null) {
-                try { r.close(); } catch (Throwable ignored) { }
-            }
+    /**
+     * 写 mode.txt 就算生效：浮层的读线程与 pos.txt 走同一条通路，1 秒内自己会看到
+     * （读线程与 UI 各 500ms 一拍，最坏跨两拍），不需要额外命令通道，也不会因为
+     * 服务没在跑而报错（文件留着，下次起来照样是图表）。
+     */
+    private void writeMode(String mode) {
+        if (!repo.writeMode(mode)) {
+            Toast.makeText(this, "显示形态没保存成功（重启后可能失效）", Toast.LENGTH_LONG).show();
         }
     }
 
+    /** 「停止采集 / 恢复采集」按钮：文案与配色随 collect.txt 变 */
     private void refreshCollect(boolean off) {
         if (collectBtn == null) return;
         collectBtn.setText(off ? "恢复采集" : "停止采集");
@@ -999,33 +898,6 @@ public class SettingsActivity extends Activity {
         g.setColor(off ? 0x227BD88F : 0x2AFF7B72);
         g.setCornerRadius(dp(10));
         collectBtn.setBackground(g);
-    }
-
-    /** mode.txt：minimal（默认，读不到时也按它）/ standard / chart；老值 compact 折成 standard */
-    private String readMode() {
-        File f = new File(OverlayService.dataDir(this), "mode.txt");
-        BufferedReader r = null;
-        try {
-            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-            return Reading.displayMode(r.readLine());
-        } catch (Throwable t) {
-            return Reading.MODE_MINIMAL;
-        } finally {
-            if (r != null) {
-                try { r.close(); } catch (Throwable ignored) { }
-            }
-        }
-    }
-
-    /**
-     * 写 mode.txt 就算生效：浮层的读线程与 pos.txt 走同一条通路，1 秒内自己会看到
-     * （读线程与 UI 各 500ms 一拍，最坏跨两拍），不需要额外命令通道，也不会因为
-     * 服务没在跑而报错（文件留着，下次起来照样是图表）。
-     */
-    private void writeMode(String mode) {
-        if (PosFile.save(OverlayService.dataDir(this), "mode.txt", mode) != PosFile.Result.OK) {
-            Toast.makeText(this, "显示形态没保存成功（重启后可能失效）", Toast.LENGTH_LONG).show();
-        }
     }
 
     /** 打开 Shizuku 应用，让用户点它自己的「启动」 */
@@ -1134,28 +1006,6 @@ public class SettingsActivity extends Activity {
                 st == ShizukuBridge.State.READY);
     }
 
-    /** overlay.state 里的 beat（秒）；文件没有或读不出时返回 -1 */
-    private long overlayBeat() {
-        File f = new File(OverlayService.dataDir(this), "overlay.state");
-        BufferedReader r = null;
-        try {
-            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-            String line;
-            while ((line = r.readLine()) != null) {
-                // 解析走 Reading.overlayBeat：overlay.state 实际是单行空格分隔，旧实现
-                // 对整行 substring(5) 直接 parseLong 会抛异常被吞，导致这里永远返回 -1
-                long b = Reading.overlayBeat(line);
-                if (b > 0) return b;
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            if (r != null) {
-                try { r.close(); } catch (Throwable ignored) { }
-            }
-        }
-        return -1;
-    }
-
     /** 加一行"键 → 值"；返回右边那个 TextView，给需要稍后再改值的地方用（如 Shizuku 状态） */
     private TextView addStatus(String k, String v, int color, View.OnClickListener click) {
         LinearLayout row = new LinearLayout(this);
@@ -1178,26 +1028,6 @@ public class SettingsActivity extends Activity {
         }
         statusBox.addView(row);
         return right;
-    }
-
-    private String readPos() {
-        File f = new File(OverlayService.dataDir(this), "pos.txt");
-        BufferedReader r = null;
-        try {
-            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-            String line = r.readLine();
-            return line == null ? "" : line.trim();
-        } catch (Throwable t) {
-            return "";
-        } finally {
-            if (r != null) {
-                try { r.close(); } catch (Throwable ignored) { }
-            }
-        }
-    }
-
-    private boolean writePos(String pos) {
-        return PosFile.save(OverlayService.dataDir(this), pos) == PosFile.Result.OK;
     }
 
     private String version() {

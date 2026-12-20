@@ -18,6 +18,64 @@ final class Reading {
     /** 显示形态：标准 + 最近 40 拍折线 */
     static final String MODE_CHART = "chart";
 
+    /** 读数首列协议（docs/contracts/runtime-protocol.md）：1=有效数字，0=明确空闲 "--"，-1=非法行 */
+    static final int TOKEN_ACTIVE = 1;
+    static final int TOKEN_IDLE = 0;
+    static final int TOKEN_INVALID = -1;
+
+    /**
+     * 解析 fps.txt 首行的第一个空白分隔字段。App 与 fpsd_guard.sh 的 reading_active()
+     * 必须按同一套规则判定，跨端契约用例在 tests/contracts/reading_selection.tsv：
+     *   - 恰好 "--"：游戏不在前台（空闲，终止回退，不再看另一份）
+     *   - 纯十进制数字（可带小数）：有效读数
+     *   - 其它（空行、--foo、abc、NaN、负数…）：非法行，跳过并试下一份
+     * 1.8.5 外审治理：旧实现 guard 用 `--*` 前缀且把任意非空首行都当有效，
+     * 与 Java 的 Float.parseFloat 语义在边界行上不一致。
+     */
+    static int readingTokenState(String line) {
+        String tok = firstToken(line);
+        if (tok == null) return TOKEN_INVALID;
+        if ("--".equals(tok)) return TOKEN_IDLE;
+        return parseFpsToken(tok) >= 0 ? TOKEN_ACTIVE : TOKEN_INVALID;
+    }
+
+    /** 取首行第一个字段；null/空白返回 null */
+    static String firstToken(String line) {
+        if (line == null) return null;
+        String s = line.trim();
+        if (s.length() == 0) return null;
+        int i = 0;
+        while (i < s.length() && !Character.isWhitespace(s.charAt(i))) i++;
+        return s.substring(0, i);
+    }
+
+    /** 严格十进制非负数字（整数或小数），成功返回截断后的 int，否则 -1 */
+    static int parseFpsToken(String tok) {
+        if (tok == null || tok.length() == 0) return -1;
+        // 与 guard case 模式一致：不接受 ".5" / "5." / "1.2.3" / 负数等写法
+        if (tok.charAt(0) == '.' || tok.charAt(tok.length() - 1) == '.') return -1;
+        boolean dot = false;
+        boolean digit = false;
+        for (int i = 0; i < tok.length(); i++) {
+            char c = tok.charAt(i);
+            if (c >= '0' && c <= '9') {
+                digit = true;
+            } else if (c == '.' && !dot) {
+                dot = true;
+            } else {
+                return -1;
+            }
+        }
+        if (!digit) return -1;
+        try {
+            float v = Float.parseFloat(tok);
+            if (Float.isNaN(v) || Float.isInfinite(v) || v < 0) return -1;
+            return (int) v;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
     /**
      * 读线程轮询间隔（1.8.2 性能项）：有读数（fps >= 0）时 500ms 一读，保持现有实时性；
      * 空闲（"--" / 读数过期 / 两份都不可用）时退避到 2000ms——采集脚本自己这一支也是 2 秒

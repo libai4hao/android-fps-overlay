@@ -257,15 +257,9 @@ final class HistorySource {
         return sb.toString();
     }
 
-    /** fps-YYYYMMDD.csv / fps-YYYYMMDD-2.csv / fps-YYYYMMDD-v1.csv → YYYYMMDD */
+    /** fps-YYYYMMDD.csv / fps-YYYYMMDD-2.csv / fps-YYYYMMDD-v1.csv → YYYYMMDD（1.8.5 抽到 HistoryNaming） */
     static String dateOf(String name) {
-        if (name == null || !name.startsWith("fps-") || !name.endsWith(".csv")) return null;
-        if (name.length() < 12) return null;
-        String d = name.substring(4, 12);
-        for (int i = 0; i < d.length(); i++) {
-            if (d.charAt(i) < '0' || d.charAt(i) > '9') return null;
-        }
-        return d;
+        return HistoryNaming.dateOf(name);
     }
 
     private static void read(File f, List<String> out, List<String> failed) {

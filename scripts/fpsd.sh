@@ -21,11 +21,26 @@
 #   /sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv                       人看/电脑端取
 #       time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg（十列，口径见 docs/data-format.md）
 
+# ======== 状态转换速查（1.8.5 P3 注释整理，不改变行为）========
+# 采集循环围绕"游戏是否在前台 / 是否同包 / 是否在停止采集"三个判断推进：
+#   collect=off  -> 每 5 秒看一次 collect.txt；为 off 时发布一次 "-- 0"、执行一次
+#                   `timestats -disable`、记日志后直接退出（不再出数；守护也不会再拉起）
+#   不在前台     -> 发布 "-- 0"、清掉选层基线；从"在游戏中"跌出时补一条 leave（不带读数）
+#                   与一条 exit_game 收尾（只写一次，空闲期不重复写空行）
+#   进入游戏     -> `-clear` 清理旧图层记录、重建基线，这一拍只建基线不出版读数，之后正常出数
+#   对局中       -> 每拍差分选层 -> fps / 帧间隔 P95 / 卡顿 / 温度 -> 写两份 fps.txt、心跳与 CSV
+#   换目标包     -> 写一条 switch 标记（带旧包名）、`-clear`、重建基线（A→B 不混成一局）
+#   冻结/短切屏  -> 前台探针看不到时先 `-clear`/重置基线，回来首拍记 resume（P95 写 `-`）
+# 常见故障日志（/data/local/tmp/fpsd.log）：`publish failed`（镜像/external 写失败）、
+# `need_clear` / `nolayer`（缺图层或需重新 -enable）、`collect=off`、（退出游戏）`leave` 等；
+# 日志由守护侧的状态去重（note()）与每轮 LOG_MAX 轮转控制，避免长期运行顶满
+# /data/local/tmp。
+
 # ======== 配置 ========
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.4
+SCRIPT_VER=1.8.5
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm

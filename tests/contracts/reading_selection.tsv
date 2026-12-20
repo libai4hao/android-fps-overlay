@@ -1,0 +1,20 @@
+# 跨端读数选择契约夹具（1.8.5 外审治理）
+# 由 tests/shell/run.sh（真实 fpsd_guard.sh / reading_active）与
+# tests/java（OverlayReader.sample）共同读取，两边必须给出相同的 active 结果。
+# 列（TAB 分隔）：name  tmpAgeSec  tmpFirstLine  extAgeSec  extFirstLine  expectActive
+#   tmp = /data/local/tmp/fps.txt，ext = files/fps.txt
+#   age: 秒；'missing' = 文件不存在；'same' = 与 tmp 同 mtime（平局）
+#   line: '<empty>' = 空文件；其余为原样首行
+#   expectActive: 1 = 有效读数（fps >= 0）；0 = 空闲/过期/不可用（浮层隐藏）
+newer_ext_active	5	-- 0	0	60 120 12	1
+newer_ext_dash	5	118 120 12	0	-- 0	0
+newer_invalid_then_old_dash	2	-- 0	0	abc 120	0
+newer_dashprefix_then_old_active	2	47 120 12	0	--foo 120	1
+newer_empty_then_old_active	1	50 120	0	<empty>	1
+newest_fresh_tmp_older_ext_stale	5	47 120 12	7	60 120	1
+all_stale	10	47 120	12	60 120	0
+invalid_both	1	NaN 120	0	x 120	0
+fractional_active	0	59.6 120 12.3	6	-- 0	1
+tie_tmp_dash_ext_active	0	-- 0	same	60 120 12	0
+missing_tmp_ext_active	missing	-- 0	0	60 120	1
+negative_token_invalid	1	-- 0	0	-5 120	0

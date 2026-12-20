@@ -419,7 +419,7 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 
 `采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）；版本不一致时改为提示用「用 Shizuku 启动采集」或电脑端重新部署。
 
-数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段与双口径统计（对局口径排除场外 / 前台口径含整段前台，场外时长按时间跨度；纯 Java，不 import `android.*`，344 条单测在 `tests/java`）。切局、低帧口径与统计口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。单局详情始终显示「对局平均 / 最低帧率」，有场外样本时追加「前台平均 / 最低帧率」与「场外时长」；列表的「对局均 / 最低」与最低帧率告警色也都按对局口径，结算界面锁 30 帧不会再让「低帧段 0 段」的一局亮警告色。
+数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 保留数据模型与向后兼容入口，解析 / 切局低帧双口径统计 / CSV 导出分别由 `HistoryParser` / `HistoryAnalyzer` / `HistoryExporter` 完成（1.8.5 拆分，均为纯 Java，不 import `android.*`，434 条单测在 `tests/java`）。切局、低帧口径与统计口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。单局详情始终显示「对局平均 / 最低帧率」，有场外样本时追加「前台平均 / 最低帧率」与「场外时长」；列表的「对局均 / 最低」与最低帧率告警色也都按对局口径，结算界面锁 30 帧不会再让「低帧段 0 段」的一局亮警告色。
 
 导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。
 
@@ -434,7 +434,7 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 5. `canRequestPackageInstalls()` 为假时跳 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`（`package:` 本应用），授权后返回再点安装；
 6. `ACTION_VIEW` + `application/vnd.android.package-archive` 交给系统安装器，读权限通过 `FLAG_GRANT_READ_URI_PERMISSION` 临时授予 `UpdateProvider`。
 
-更新状态（`UPD_*`、`updBusy`、`updCancel` 等）是 `SettingsActivity` 的**进程级静态字段**，`updBusy` 的读写统一在 `UPD_LOCK` 锁内（1.8.2 统一锁风格，后台线程结束时也在锁内清闸），页面只通过弱引用挂着当前存活实例，后台线程改完状态统一 `notifyUpdate()` 到主线程重画。效果：下载中退出设置页不会取消任务，再进来能接上实时进度，也不会回到空闲再点一次「下载并安装」；`AppUpdate.download()` 里另有进程级 `downloading` 锁兜底，同一时刻只允许一个线程写 `app.apk.part`。已下载状态（`UPD_DOWNLOADED`）主按钮是「安装 X」，旁边保留次要按钮「重新检查」——重新检查发现同一版本且缓存包还在时仍停在已下载状态，不强制重下；缓存被系统清掉则退回「检查更新」。点「安装」后的签名比对在后台线程做（`updInstalling` 单飞防连点重复拉起安装器），不卡主线程。从「安装未知应用」授权页允许后返回设置页时（1.8.3），`syncUpdateCache()` 通过 `UpdatePolicy.grantedResumeMsg()` 把过期的权限引导刷回「已下载…点下面安装」，不必再点一次安装才更新提示。
+更新状态（`UPD_*`、`updBusy`、`updCancel` 等）是 `SettingsActivity` 的**进程级静态字段**，`updBusy` 的读写统一在 `UPD_LOCK` 锁内（1.8.2 统一锁风格，后台线程结束时也在锁内清闸），页面只通过弱引用挂着当前存活实例，后台线程改完状态统一 `notifyUpdate()` 到主线程重画。1.8.5 起状态名与迁移决策（点击动作、检查成功/失败、缓存同步、服务授权返回刷新）抽到纯类 `UpdateCoordinator`，设置与状态文件读写抽到纯类 `SettingsRepository`，Activity 只保留线程、Handler 与系统安装器调用。效果：下载中退出设置页不会取消任务，再进来能接上实时进度，也不会回到空闲再点一次「下载并安装」；`AppUpdate.download()` 里另有进程级 `downloading` 锁兜底，同一时刻只允许一个线程写 `app.apk.part`。已下载状态（`UPD_DOWNLOADED`）主按钮是「安装 X」，旁边保留次要按钮「重新检查」——重新检查发现同一版本且缓存包还在时仍停在已下载状态，不强制重下；缓存被系统清掉则退回「检查更新」。点「安装」后的签名比对在后台线程做（`updInstalling` 单飞防连点重复拉起安装器），不卡主线程。从「安装未知应用」授权页允许后返回设置页时（1.8.3），`syncUpdateCache()` 通过 `UpdatePolicy.grantedResumeMsg()` 把过期的权限引导刷回「已下载…点下面安装」，不必再点一次安装才更新提示。
 
 **信任模型（1.8.2 写明并加固）**：`app.apk.sha256` 与 `app.apk` 来自同一个 Release、同一条 HTTPS 链路，所以 sha256 只能防传输损坏，防不了发布源（仓库或 Release 资产）被篡改；真正的防线是三层——App 内 `signatureProblem()` 先要求下载包恰好由写死的官方发布证书签名（`UpdatePolicy.RELEASE_CERT_SHA256`），再比对本机已装包签名，最后系统安装器还会做自己的同签名检查。写死指纹后，即使本机已装的是别人签的包，下载包也无法仅凭"与本机同签名"过关；不要把"校验通过"理解成"发布源一定没被篡改"的替代品，指纹只保护"这个包确实是官方 keystore 签的"。换发布 keystore 时必须同步更新该常量：旧版本 App 内置旧指纹，无法应用内升级到新钥匙签的包，只能走电脑端卸载重装流程。`version.txt` 写失败时 `AppUpdate.download()` 会把 `app.apk` 一起删掉并报错（1.8.2 起），不留没有版本标记的包。
 
@@ -445,3 +445,13 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 隐私影响：1.7.x 的「不申请网络权限」不再成立——manifest 新增 `INTERNET` 与 `REQUEST_INSTALL_PACKAGES`。网络只在点「检查更新」时访问 github.com / api.github.com（全 HTTPS，重定向手动逐跳校验协议，最多 5 跳），不轮询、不后台上报；不采集也不上传任何本地数据。装成新包后由系统发 `MY_PACKAGE_REPLACED`，`BootReceiver` 照旧把浮层服务拉起来。
 
 已知边界：GitHub API 未登录限额 60 次/小时/IP（共享出口 IP 或反复点时容易撞上，1.8.2 起 403 / 429 会直接提示"可能是 GitHub 未登录访问限额"）；GitHub 不可达时给的是「连不上 GitHub / 超时」提示，可换网络或走 PC 端 `tools/install.ps1`；系统缓存可能清掉已下载的包（重新下载即可，`version.txt` 缺失时不会误报「已下载」）。应用内更新只换 APK：`/data/local/tmp` 里的采集脚本要另行部署（Shizuku 启动采集或电脑端），两边版本不一致时设置页的「采集脚本」一行会提示「采集脚本需重新部署」（见 7.5 与第 12 节的 `fpsd.ver`）。
+
+## 14. 1.8.5 结构治理与跨端契约
+
+1.8.5 只做外审提出的 P1/P2/P3 治理项，不改用户可见行为：
+
+- **服务拆分**：`OverlayService` 只做协调者，读数选择与解析在 `OverlayReader` / `OverlaySample`、`overlay.state` 格式化与写入在 `OverlayStateStore`、add 重试/停止与 guard 恢复策略矩阵在 `OverlayLifecycle`、窗口 View / LayoutParams / 几何同步在 `OverlayWindowController`。`OverlayLayout` 仍是唯一的窗口几何状态机。
+- **历史与设置拆分**：`HistoryStore` 保留常量、模型与兼容委托入口；`HistoryParser` / `HistoryAnalyzer` / `HistoryExporter` 分别负责解析、统计、导出；`HistoryNaming` 承接导出日期命名。`SettingsActivity` 接入 `UpdateCoordinator` 与 `SettingsRepository`。
+- **PowerShell 纯函数拆分**：`tools/lib/Common.ps1` 变成兼容加载器，dot-source `BuildEnvironment.ps1` / `AndroidDevice.ps1` / `HistoryCsv.ps1` / `ReleaseSecurity.ps1` / `ShizukuDependencies.ps1`；`tools/start-mobile.ps1` 的前台服务启动失败分类走 `Resolve-OverlayServiceStart`。
+- **跨端契约**：`scripts/fpsd_guard.sh` 的 `reading_active()` 与 App `Reading` / `OverlayReader` 对首 token 三态、6 秒新鲜度、候选顺序（mtime 新→旧，平局 `/data/local/tmp` 优先）保持一致，共享夹具 `tests/contracts/reading_selection.tsv` 同时驱动 Java 与 shell 单测；规则见 `docs/contracts/runtime-protocol.md`。
+- **采集脚本 P3**：不拆 `fpsd.sh` / `fpsd_guard.sh`，只补状态转换说明、关键注释与故障日志说明（见两个脚本顶部注释）。

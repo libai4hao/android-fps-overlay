@@ -121,25 +121,23 @@ try {
     # 1.8.4 起 OverlayService 导出且挂 DUMP 权限，优先直接起前台服务：不拉 Activity、不抢焦点，
     # 对局中部署脚本也不会打断游戏。旧版本 App 服务未导出时退回静默 Activity。
     # 起服务刚重装/刚重启时偶发一次失败，先无焦点重试一次再考虑回退。
-    $svcOk = $false
-    $svcOut = ''
+    # 1.8.5：退出码/输出分类收敛到 Common.ps1 的 Resolve-OverlayServiceStart（Pester 覆盖），
+    # 脚本只负责重试与执行动作。
+    $svcStart = $null
     for ($attempt = 1; $attempt -le 2; $attempt++) {
         $svcOut = (& $adb -s $script:dev shell "am start-foreground-service -n $appPkg/.OverlayService" 2>&1 | Out-String)
-        if ($LASTEXITCODE -eq 0 -and $svcOut -notmatch 'Error|Exception|Permission Denial|not exported') {
-            $svcOk = $true
-            break
-        }
+        $svcStart = Resolve-OverlayServiceStart -ExitCode $LASTEXITCODE -Output $svcOut
+        if ($svcStart.Ok) { break }
         Start-Sleep -Milliseconds 1200
     }
-    if ($svcOk) {
+    if ($svcStart.Ok) {
         Write-Host '   已通过前台服务拉起浮层（不经过界面）'
     } else {
-        $trimmed = ($svcOut -replace '\s+', ' ').Trim()
+        $trimmed = $svcStart.Trimmed
         # 只有旧版本 APK（OverlayService 未导出）才退回静默 Activity；锁屏 Doze / 进程冻结时的
-        # "Not found; no service started" 等失败绝不 am start——那会把 App 任务拉到前台，
+        # "Not found; no service started"、空输出等失败绝不 am start——那会把 App 任务拉到前台，
         # 对局中来这么一下就会切走游戏焦点（宁可自检报失败让用户解锁后重跑）。
-        $oldService = $svcOut -match 'not exported|Permission Denial|SecurityException|Requires permission'
-        if ($oldService) {
+        if ($svcStart.OldService) {
             Write-Host "   前台服务拉起失败（$trimmed，旧版本服务未导出），退回静默模式" -ForegroundColor Yellow
             Invoke-AdbChecked -Arguments @('shell', "am start -n $appPkg/.MainActivity --ez silent true") -Action '拉起浮层 App'
         } else {
@@ -178,7 +176,7 @@ $winN   = Invoke-Shell "dumpsys window windows | grep -c '$appPkg}'"
 # 自检也照同一条规则来：先挑文件，再从这份文件同时取 mtime 和首行。
 $probe = 'n=$(date +%s); a=$(date -r ' + $fpsTxtAlt + ' +%s 2>/dev/null); ' +
          'b=$(date -r ' + $fpsTxt + ' +%s 2>/dev/null); ' +
-         'if [ -n "$b" ] && { [ -z "$a" ] || [ "$b" -ge "$a" ]; }; then f=' + $fpsTxt + '; else f=' + $fpsTxtAlt + '; fi; ' +
+         'if [ -n "$a" ] && { [ -z "$b" ] || [ "$a" -ge "$b" ]; }; then f=' + $fpsTxtAlt + '; else f=' + $fpsTxt + '; fi; ' +
          'echo "FILE=$f"; echo "NOW=$n"; echo "MT=$(date -r $f +%s 2>/dev/null)"; echo "VAL=$(head -n 1 $f 2>/dev/null)"'
 $probeOut = Invoke-Shell $probe
 $devNow = 0; $newestMt = 0; $val = ''; $valFile = ''
