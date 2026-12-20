@@ -218,7 +218,12 @@ final class AppUpdate {
             File apk = apkFile(c);
             apk.delete();
             if (!part.renameTo(apk)) throw new IOException("保存安装包失败");
-            PosFile.save(dir, "version.txt", r.version);
+            // version.txt 是把这份缓存认成"已下载可安装"的唯一凭据：写失败时把 apk 一起删掉，
+            // 不能留下一个没有版本标记的包（否则设置页认不出它，下次下载还会和旧文件抢路径）。
+            if (PosFile.save(dir, "version.txt", r.version) != PosFile.Result.OK) {
+                apk.delete();
+                throw new IOException("保存版本信息失败");
+            }
             done = true;
         } finally {
             if (in != null) {
@@ -347,6 +352,11 @@ final class AppUpdate {
             }
             if (code != 200) {
                 c.disconnect();
+                // GitHub API 未登录限额 60 次/小时/IP，共享出口 IP 或反复点「检查更新」时很容易撞上：
+                // 只显示 "HTTP 403" 用户看不出该等一等还是该换电脑端，这里给一句人话
+                if (code == 403 || code == 429) {
+                    throw new IOException("HTTP " + code + "（可能是 GitHub 未登录访问限额，每小时 60 次；稍后再试，或改用电脑端 tools/update.ps1）");
+                }
                 throw new IOException("HTTP " + code);
             }
             return c;

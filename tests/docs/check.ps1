@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（25 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（29 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -37,6 +37,15 @@
          （exported=false + grantUriPermissions），AppUpdate 走 HTTPS + sha256 校验，文档有说明
      25. 一键安装 tools/install.ps1（+ install.cmd）存在，串起 install-apk.ps1 / start-mobile.ps1，
          下载走带 sha256 校验的 GitHub 直链，README 与 docs/build.md 都有说明
+     26. workflow 的第三方 actions 固定到 40 位 SHA，release.yml 拆出 test job（跑文档一致性、
+         Pester 锁 6.2.0），ci.yml 同样锁 Pester
+     27. fpsd.sh 的 SCRIPT_VER 必须等于 manifest versionName，写 /data/local/tmp/fpsd.ver，
+         设置页读它并在不一致时提示「采集脚本需重新部署」，data-format.md 有该文件说明
+     28. Shizuku 脚本投递必须经 stdin 直写（getOutputStream + cat > .new + mv），
+         不许再出现 scriptsDir / syncScripts / cp -f 中转，architecture.md 同步
+     29. pos 白名单（PosFile.isValidPos 被 WakeReceiver 调用，六个位置名两边一致）、
+         UPD_BLOCKED 终态不被 syncUpdateCache 覆盖、version.txt 写失败删包、
+         应用内更新标「实验性」且三处文档/文案写明 sha256 只防传输损坏
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -452,6 +461,71 @@ $instDoc = ($readme -match 'tools\\install\.ps1|tools/install\.ps1') -and ($buil
 Check '一键安装 tools/install.ps1 串起下载校验/装包/权限/部署，文档有说明' `
     ($instCmdOk -and $instChainOk -and $instDoc) `
     "install.cmd=$instCmdOk 串接=$instChainOk 文档=$instDoc"
+
+# ---------- 22 发布流水线加固（1.8.2）：actions 锁 SHA / release 拆 job / 锁 Pester / docs check ----------
+# 2026-12 review：release.yml 的 testing 步骤与 keystore 还原曾在同一个 job，装了未锁版本的
+# Pester 之后同一台 runner 上就能读到后面写出的 release.jks；所有 actions 也只按 tag 引用。
+# 这里钉住：任何 workflow 的远程 uses 必须是 40 位 SHA；release.yml 有独立 test job（跑
+# 文档一致性、锁 Pester 6.2.0），release job 通过 needs 依赖 test。
+$wfDir = Join-Path $repoRoot '.github/workflows'
+$wfDeps = @()
+foreach ($f in @(Get-ChildItem -LiteralPath $wfDir -Filter '*.yml')) {
+    $txt = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
+    foreach ($m in [regex]::Matches($txt, '(?m)^\s*(?:-\s+)?uses:\s*([^\s#]+)')) {
+        $u = $m.Groups[1].Value
+        if ($u -match '^\./') { continue }   # 仓库内复合 action，不需要钉 SHA
+        if ($u -notmatch '@[0-9a-f]{40}$') { $wfDeps += "$($f.Name): $u" }
+    }
+}
+$relYml = Read-Text '.github/workflows/release.yml'
+$ciYml = Read-Text '.github/workflows/ci.yml'
+$relSplit = ($relYml -match '(?m)^  test:') -and ($relYml -match 'tests/docs/check\.ps1') -and
+            ($relYml -match '(?s)\n  release:.*?needs:[^\n]*\btest\b')
+$pesterPin = ($relYml -match '-RequiredVersion\s+6\.2\.0') -and ($ciYml -match '-RequiredVersion\s+6\.2\.0')
+Check 'workflow 的 actions 固定到 40 位 SHA，release.yml 拆出 test job 且锁 Pester' `
+    (($wfDeps.Count -eq 0) -and $relSplit -and $pesterPin) `
+    "未固定 SHA=[$($wfDeps -join '; ')] release 拆 job=$relSplit Pester 锁版本=$pesterPin"
+
+# ---------- 23 采集脚本版本与 App 对齐（1.8.2）：fpsd.sh SCRIPT_VER == manifest / fpsd.ver ----------
+# 应用内更新只换 APK，/data/local/tmp 里的脚本要另行部署。没有版本标记时两边跑的是哪一版
+# 只能靠猜：设置页「采集脚本」一行读 fpsd.ver 对比 App 版本，不一致就提示「采集脚本需重新部署」。
+$scriptVer = if ($fpsd -match '(?m)^SCRIPT_VER=([0-9.]+)') { $Matches[1] } else { '' }
+$settingsSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/SettingsActivity.java'
+$verOk = ($scriptVer -ne '' -and $scriptVer -eq $mVer) -and
+         ($fpsd -match '/data/local/tmp/fpsd\.ver') -and
+         ($settingsSrc -match 'fpsd\.ver') -and
+         ($settingsSrc -match '采集脚本需重新部署') -and
+         ($dataFmt -match 'fpsd\.ver')
+Check '脚本版本 SCRIPT_VER 与 App versionName 对齐，设置页读 fpsd.ver 并提示重新部署' $verOk `
+    "SCRIPT_VER=[$scriptVer] manifest=[$mVer] 设置页读 ver=$($settingsSrc -match 'fpsd\.ver') 提示=$($settingsSrc -match '采集脚本需重新部署')"
+
+# ---------- 24 Shizuku 脚本投递不经 external files（1.8.2） ----------
+# 1.8.0–1.8.1 先释放到 external files/scripts 再由 shell cp：Android 10 及以下任何持存储
+# 权限的应用都能换掉脚本，借本 App 的 Shizuku 授权以 shell 身份执行。现在必须经 stdin 直写
+# （p.getOutputStream() + cat > … .new + chmod + mv），代码里不许再出现中转目录与 cp。
+$shzStdin = ($shz -notmatch 'scriptsDir|syncScripts') -and ($shz -notmatch 'cp -f') -and
+            ($shz -match 'getOutputStream\(\)') -and ($shz -match 'cat > ') -and ($shz -match '\.new')
+$archStdin = ($arch -match 'stdin') -and ($arch -match '\.new') -and ($arch -match '不经 external files')
+Check 'Shizuku 脚本经 stdin 直写 /data/local/tmp（不经 external files 中转）' ($shzStdin -and $archStdin) `
+    "代码 stdin/无中转=$shzStdin 文档=$archStdin"
+
+# ---------- 25 自检与更新边界（1.8.2）：pos 白名单 / UPD_BLOCKED 不被覆盖 / version.txt / 实验性 ----------
+# (a) WakeReceiver 的 pos 必须过 PosFile.isValidPos 白名单，六个位置名在设置页与 PosFile 里一致；
+# (b) 签名校验失败进终态 UPD_BLOCKED，syncUpdateCache 的条件不得包含它（否则回到设置页就被盖掉）；
+# (c) version.txt 写失败必须删包报错；(d) 应用内更新标「实验性」，文档写明 sha256 只防传输损坏。
+$posSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/PosFile.java'
+$posNames = @('top_left', 'top_right', 'bottom_left', 'bottom_right', 'top_center', 'mid_right')
+$posMiss = @($posNames | Where-Object { -not ($posSrc.Contains('"' + $_ + '"') -and $settingsSrc.Contains('"' + $_ + '"')) })
+$posOk = ($posSrc -match 'isValidPos') -and ($wakeSrc -match 'PosFile\.isValidPos\(pos\)') -and ($posMiss.Count -eq 0)
+$updCond = (@($settingsSrc -split "`r?`n") | Where-Object { $_ -match 'updState == UPD_IDLE' } | Select-Object -First 1)
+$blockedOk = ($settingsSrc -match 'UPD_BLOCKED\s*=\s*\d+') -and ($updCond -ne $null) -and
+             ($updCond -notmatch 'UPD_BLOCKED') -and ($settingsSrc -match 'updState = UPD_BLOCKED')
+$saveOk = $updApp -match 'PosFile\.save\(dir, "version\.txt", r\.version\)\s*!=\s*PosFile\.Result\.OK'
+$trustDoc = ($readme -match '只防传输损坏') -and ($buildText -match '只防传输损坏') -and
+            ($settingsSrc -match '只防传输损坏') -and ($readme -match '实验性') -and ($settingsSrc -match '实验性')
+Check 'pos 白名单 / UPD_BLOCKED 终态 / version.txt 写失败删包 / 实验性与信任模型文案' `
+    ($posOk -and $blockedOk -and $saveOk -and $trustDoc) `
+    "白名单=$posOk 缺=$($posMiss -join ',') UPD_BLOCKED=$blockedOk 条件行=[$updCond] version.txt=$saveOk 文案=$trustDoc"
 
 Write-Host ''
 if ($failed -gt 0) {

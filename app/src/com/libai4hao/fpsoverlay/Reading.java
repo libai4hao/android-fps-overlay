@@ -32,6 +32,25 @@ final class Reading {
     }
 
     /**
+     * 帧率数字的颜色：按 fps / hz 的"满帧比例"分三档（≥0.90 绿 / ≥0.70 黄 / 其余红），
+     * 与图表档折线（FrameSparklineView）同一套阈值——同一块浮层上不该出现
+     * "数字是红的、下面折线是绿的"。1.8.2 前这里是绝对阈值 110/80：60Hz 或锁 60 帧的
+     * 游戏满帧也只能显示黄或红，120Hz 屏上的 90fps 反倒被判成黄。
+     * hz 无效（<=0，老脚本的 "-- 0" 或读不到刷新率）时退回原来的绝对阈值，保持可读。
+     */
+    static String fpsColor(int fps, int hz) {
+        if (hz > 0) {
+            float ratio = fps / (float) hz;
+            if (ratio >= 0.90f) return "#8CFFA8";
+            if (ratio >= 0.70f) return "#FFD166";
+            return "#FF8A80";
+        }
+        if (fps >= 110) return "#8CFFA8";
+        if (fps >= 80) return "#FFD166";
+        return "#FF8A80";
+    }
+
+    /**
      * 共享文件目录：external files 拿不到时退回同路径的绝对路径。
      * 个别 ROM 上 getExternalFilesDir() 会返回 null，App 与服务必须落到同一个目录，
      * 否则用户点了位置/关闭、服务却读到另一份旧文件。

@@ -443,7 +443,9 @@ public class HistoryActivity extends Activity {
             Toast.makeText(this, "当前筛选没有数据可导出", Toast.LENGTH_SHORT).show();
             return;
         }
-        CsvExport.start(this, HistoryStore.summaryName(from, to), HistoryStore.summaryCsv(shown));
+        // 文件名与明细导出同一套：带游戏筛选标签与 -low 后缀，不同筛选导出的汇总不再同名互盖
+        CsvExport.start(this, HistoryStore.summaryName(from, to, pkgTag(), lowOnly),
+                HistoryStore.summaryCsv(shown));
     }
 
     private void askNotificationPermission() {

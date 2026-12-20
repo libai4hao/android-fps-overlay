@@ -15,7 +15,7 @@ import java.util.Locale;
  * 口径写死在 docs/data-format.md 的「切局」「低帧口径」「汇总口径」三节：
  * 真低 = 对局段里 fps &lt; 0.75×本局对局段 P90（下限 20，无上限；stall 天然落在里面，
  * 不重复计段）；大厅/结算这类"场外"秒（刷新率同时降档、连续 ≥5 秒）不算低帧；
- * 没跑满只做标注不切段，连续 ≥3 秒的真低才成段，1–2 秒的算短时抖动只进摘要。
+ * 没跑满只做判定、不切段（当前不进 UI 与摘要），连续 ≥3 秒的真低才成段，1–2 秒的算短时抖动只进摘要。
  */
 final class HistoryStore {
 
@@ -444,7 +444,7 @@ final class HistoryStore {
         return r.sample() && !r.off && r.fps < lowTh;
     }
 
-    /** 没跑满：< 0.75×hz 但不算真低；只做标注，不切段。场外秒不标（结算跑 30/60 不是"没跑满"） */
+    /** 没跑满：< 0.75×hz 但不算真低；不切段、不进 UI 标注与摘要（目前只有单测调用）。场外秒不标（结算跑 30/60 不是"没跑满"） */
     static boolean isSubTarget(Row r, int lowTh) {
         return r.sample() && !r.off && r.hz > 0 && r.fps >= lowTh && r.fps * 4 < r.hz * 3;
     }
@@ -503,9 +503,15 @@ final class HistoryStore {
         return "fps-" + shortPkg(pkg) + "-" + date + (lowOnly ? "-low" : "") + ".csv";
     }
 
-    static String summaryName(String from, String to) {
-        return from.equals(to) ? "fps-summary-" + from + ".csv"
-                : "fps-summary-" + from + "-" + to + ".csv";
+    /**
+     * 汇总导出文件名：与明细导出同一套约定 fps-<游戏>-<日期范围>[-low].csv，
+     * 这里再加一层 summary-。1.8.2 前这里只按日期命名，按游戏筛选或只勾了
+     * 「只看低帧」导出的文件与全量导出同名，落在同一个下载目录里互相覆盖。
+     * pkgTag 由调用方给（过滤为全部时是 "all"，不是 shortPkg("") 的 "unknown"）。
+     */
+    static String summaryName(String from, String to, String pkgTag, boolean lowOnly) {
+        String range = from.equals(to) ? from : from + "-" + to;
+        return "fps-summary-" + pkgTag + "-" + range + (lowOnly ? "-low" : "") + ".csv";
     }
 
     static String sessionName(String date, String pkg, String startText) {

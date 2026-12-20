@@ -12,6 +12,25 @@ final class PosFile {
 
     static final String NAME = "pos.txt";
 
+    /**
+     * WakeReceiver 接受的 pos 命令值（不含 off）：与设置页的位置菜单、OverlayService.applyPos
+     * 以及 tools/install-apk.ps1 的恢复白名单是同一套名字。纯常量放这里是为了能在普通 JVM
+     * 上单测（见 tests/java）。
+     */
+    static final String[] POSITIONS = {
+            "top_left", "top_right", "bottom_left", "bottom_right", "top_center", "mid_right"
+    };
+
+    /** pos 命令白名单：上面六个位置 + off。空值、超长串、带换行的内容一律不认 */
+    static boolean isValidPos(String pos) {
+        if (pos == null) return false;
+        if ("off".equals(pos)) return true;
+        for (String p : POSITIONS) {
+            if (p.equals(pos)) return true;
+        }
+        return false;
+    }
+
     /** 落盘结果。调用方据此决定是否弹 Toast / 打日志，不再靠异常静默失败。 */
     enum Result {
         OK,

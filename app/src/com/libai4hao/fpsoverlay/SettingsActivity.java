@@ -22,6 +22,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -64,6 +65,8 @@ public class SettingsActivity extends Activity {
     private volatile ShizukuBridge.State shzStateCache;
     /** 自检区里 Shizuku 那一行的右值，后台取到状态后就地改它，不整页重画 */
     private TextView shzValue;
+    /** 上一轮后台读到的 fpsd.log 末尾几行：重画时先用它顶上，免得每次进设置页都闪一下"读取中…" */
+    private volatile String logTailCache;
 
     // ---- 应用更新（1.8.0）：手动检查 GitHub 最新 Release → 下载校验 → 系统安装器 ----
     // 状态放 static：下载在后台线程跑，退出设置页再进来时要能接上进度，而不是回到空闲、
@@ -76,6 +79,13 @@ public class SettingsActivity extends Activity {
     private static final int UPD_DOWNLOADING = 4;
     private static final int UPD_DOWNLOADED = 5;
     private static final int UPD_ERROR = 6;
+    /**
+     * 1.8.2 起：安装包校验没过（签名与本机不一致 / 读不出签名 / 文件损坏）。终态，不参与
+     * syncUpdateCache 的自动切换——缓存里的那个包已经被判不可装，回到设置页时不能被
+     * "有缓存的已下载包"覆盖成 UPD_DOWNLOADED 再让人点一次安装（1.8.0/1.8.1 的提示就是这样
+     * 一离开设置页就消失的）。只能由用户点「重新检查」离开这个状态。
+     */
+    private static final int UPD_BLOCKED = 7;
     private static final Object UPD_LOCK = new Object();
     private static final android.os.Handler UPD_MAIN =
             new android.os.Handler(android.os.Looper.getMainLooper());
@@ -265,11 +275,18 @@ public class SettingsActivity extends Activity {
         }));
         body.addView(shz);
 
-        // ---- 应用更新：手动检查 GitHub 最新 Release → 下载 → 校验 sha256 与签名 → 系统安装器
-        body.addView(section("应用更新"));
+        // ---- 应用更新（实验性）：手动检查 GitHub 最新 Release → 下载 → 校验 sha256 与签名 → 系统安装器
+        // 标"实验性"是 1.8.2 的决定：这条链路没有真机端到端跑过，Shizuku 路径在 Android 17 也被堵；
+        // 电脑端 tools/update.ps1 与 tools/install.ps1 才是稳妥的升级路径。
+        body.addView(section("应用更新（实验性）"));
         LinearLayout upd = card();
-        TextView udesc = tv("点「检查更新」才会联网：从 GitHub 取最新发布包，下载后校验 sha256 与签名，"
-                + "再交给系统安装器覆盖安装（悬浮窗权限与历史数据保留）。", 12, C_DIM, false);
+        // 措辞要点（1.8.2）：sha256 与 APK 来自同一个 Release、同一条 HTTPS 链路，只能防传输损坏，
+        // 防不了发布源被篡改。真正的防线是"下载包的签名 == 本机已装包的签名"加上系统安装器
+        // 自己的同签名检查——别让用户把 sha256 当成签名校验。
+        TextView udesc = tv("（实验性）点「检查更新」才会联网：从 GitHub 取最新发布包，下载后核对 app.apk.sha256"
+                + "（与安装包同源，只防传输损坏），再比对安装包签名与本机已装版本一致，"
+                + "才交给系统安装器覆盖安装（悬浮窗权限与历史数据保留）。签名比对与系统安装器的同签名检查"
+                + "才是防篡改的防线；没把握时优先用电脑端 tools/update.ps1。", 12, C_DIM, false);
         udesc.setPadding(0, 0, 0, dp(8));
         upd.addView(udesc);
         updStatus = tv("", 12, C_DIM, false);
@@ -424,12 +441,36 @@ public class SettingsActivity extends Activity {
                         refreshLater();
                     }
                 });
-        addStatus("采集脚本", collecting ? "运行中" : "未运行", collecting ? C_ACCENT : C_WARN,
+        // 脚本版本对齐（1.8.2）：fpsd.sh 启动时把 SCRIPT_VER 写到 /data/local/tmp/fpsd.ver（0644，
+        // App 可读）。应用内更新只换 APK，/data/local/tmp 里的脚本要另行部署（Shizuku 启动采集
+        // 或电脑端 start-mobile / update.ps1）；版本对不上时直接写在这一行里，不让用户猜
+        // 为什么新功能没生效。老脚本不写这个文件 → 版本未知，同样提示重新部署。
+        String scriptVer = readScriptVersion();
+        String appVer = version();
+        final boolean verMatch = scriptVer.length() > 0 && scriptVer.equals(appVer);
+        String scriptText;
+        int scriptColor;
+        if (!collecting) {
+            scriptText = scriptVer.length() > 0 ? "未运行 · 脚本 " + scriptVer : "未运行";
+            scriptColor = C_WARN;
+        } else if (scriptVer.length() == 0) {
+            scriptText = "运行中 · 脚本版本未知（需重新部署）";
+            scriptColor = C_WARN;
+        } else if (verMatch) {
+            scriptText = "运行中 · 脚本 " + scriptVer;
+            scriptColor = C_ACCENT;
+        } else {
+            scriptText = "运行中 · 脚本 " + scriptVer + "（App " + appVer + "，采集脚本需重新部署）";
+            scriptColor = C_WARN;
+        }
+        addStatus("采集脚本", scriptText, scriptColor,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        // 采集是 adb shell 里的进程，App 无权拉起：只能提示去电脑端重跑
+                        // 采集是 adb shell 里的进程，App 无权拉起：只能提示去电脑端（或 Shizuku）重跑
                         Toast.makeText(SettingsActivity.this,
-                                collecting ? "采集在跑，数据每秒写一行"
+                                collecting
+                                        ? (verMatch ? "采集在跑，数据每秒写一行"
+                                                : "采集脚本与 App 版本不一致：用「用 Shizuku 启动采集」或电脑端 start-mobile 重新部署")
                                         : "采集由电脑端 start-mobile 启动，重跑那一步即可",
                                 Toast.LENGTH_LONG).show();
                     }
@@ -486,7 +527,96 @@ public class SettingsActivity extends Activity {
         addStatus("最新数据", newest > 0
                 ? new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(newest))
                 : "还没有数据", newest > 0 ? C_TEXT : C_WARN, null);
+
+        // 采集脚本的最近日志（/data/local/tmp/fpsd.log 末尾 3 行）：没接电脑时靠它判断卡在哪
+        // （缺 awk、publish 失败、nolayer 重新 -enable 等都写在这里，写失败类一分钟限一条）。
+        // 读文件放后台线程，主线程只负责把结果贴到刚建好的 TextView 上。
+        TextView logHead = tv("采集脚本日志（fpsd.log 末尾 3 行）", 12, C_DIM, false);
+        logHead.setPadding(0, dp(8), 0, dp(2));
+        statusBox.addView(logHead);
+        final TextView logTail = tv(logTailCache != null ? logTailCache : "读取中…", 11, C_TEXT, false);
+        logTail.setTypeface(android.graphics.Typeface.MONOSPACE);
+        logTail.setTextIsSelectable(true);
+        statusBox.addView(logTail);
+        loadLogTail(logTail);
         renderUpdate();
+    }
+
+    /** 后台读 fpsd.log 末尾，再回主线程贴到 target 上（target 已被下一次 refresh 换掉就作废） */
+    private void loadLogTail(final TextView target) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String tail = readLogTail();
+                logTailCache = tail;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing()) return;
+                        if (target.getParent() != null) target.setText(tail);
+                    }
+                });
+            }
+        }, "fpsd-log-tail").start();
+    }
+
+    /**
+     * /data/local/tmp/fpsd.log 的最后 3 条非空行。日志只追加不轮转，所以从文件尾部 seek
+     * 取最后 4KB，绝不整份读进内存；尾部窗口第一行可能是半行，截断的不要。
+     * 单行超过 120 字符截断，避免一条长 dump 把卡片撑爆。
+     */
+    private static String readLogTail() {
+        File f = new File("/data/local/tmp/fpsd.log");
+        if (!f.isFile()) return "（没有 fpsd.log：采集脚本可能还没启动过，或日志被清理）";
+        RandomAccessFile raf = null;
+        try {
+            raf = new RandomAccessFile(f, "r");
+            long len = raf.length();
+            if (len <= 0) return "（fpsd.log 是空的）";
+            int want = (int) Math.min(len, 4096);
+            byte[] buf = new byte[want];
+            raf.seek(len - want);
+            raf.readFully(buf);
+            String text = new String(buf, "UTF-8");
+            String[] lines = text.split("\r?\n");
+            java.util.List<String> keep = new java.util.ArrayList<String>();
+            for (int i = lines.length - 1; i >= 0 && keep.size() < 3; i--) {
+                String s = lines[i].trim();
+                if (s.length() == 0) continue;
+                // seek 落在一行中间时，窗口里的第一行只有后半截，跳过它
+                if (i == 0 && want < len) continue;
+                if (s.length() > 120) s = s.substring(0, 120) + "…";
+                keep.add(0, s);
+            }
+            if (keep.isEmpty()) return "（fpsd.log 里还没有内容）";
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < keep.size(); i++) {
+                if (i > 0) sb.append('\n');
+                sb.append(keep.get(i));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "（读不到 fpsd.log：" + t.getClass().getSimpleName() + "）";
+        } finally {
+            if (raf != null) {
+                try { raf.close(); } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    /** /data/local/tmp/fpsd.ver：fpsd.sh 启动时写下的脚本版本（0644，App 可读）；没有返回 "" */
+    private String readScriptVersion() {
+        File f = new File("/data/local/tmp/fpsd.ver");
+        BufferedReader r = null;
+        try {
+            r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+            String line = r.readLine();
+            return line == null ? "" : line.trim();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (r != null) {
+                try { r.close(); } catch (Throwable ignored) { }
+            }
+        }
     }
 
     // ================= 应用更新 =================
@@ -529,7 +659,8 @@ public class SettingsActivity extends Activity {
         boolean newer = cached.length() > 0 && UpdatePolicy.isNewer(cached, cur);
         if (newer) {
             updCachedVersion = cached;
-            // 不覆盖 UPD_FOUND：已发现比缓存更新的 Release 时，不能被缓存里的旧包盖掉提示
+            // 不覆盖 UPD_FOUND：已发现比缓存更新的 Release 时，不能被缓存里的旧包盖掉提示；
+            // 也不覆盖 UPD_BLOCKED：被签名校验拦下的包不能被重新认成"可安装"。
             if (updState == UPD_IDLE || updState == UPD_LATEST || updState == UPD_ERROR) {
                 updState = UPD_DOWNLOADED;
                 updMsg = "已下载 " + cached + "（sha256 校验通过），点下面安装";
@@ -567,11 +698,13 @@ public class SettingsActivity extends Activity {
                 btnText = "安装 " + updCachedVersion; break;
             case UPD_ERROR:
                 btnText = "重试"; break;
+            case UPD_BLOCKED:
+                btnText = "重新检查"; color = C_WARN; bg = 0x14FFFFFF; break;
             default:
                 break;
         }
         updStatus.setText(txt);
-        updStatus.setTextColor(state == UPD_ERROR ? C_WARN : C_DIM);
+        updStatus.setTextColor(state == UPD_ERROR || state == UPD_BLOCKED ? C_WARN : C_DIM);
         updBtn.setText(btnText);
         updBtn.setTextColor(color);
         GradientDrawable g = new GradientDrawable();
@@ -744,7 +877,8 @@ public class SettingsActivity extends Activity {
                         }
                         SettingsActivity a = liveScreen();
                         if (problem != null) {
-                            updState = UPD_ERROR;
+                            // 终态：签名对不上 / 读不出签名的包不能再被当成"已下载可安装"
+                            updState = UPD_BLOCKED;
                             updMsg = problem;
                             if (a != null && !a.isFinishing()) a.renderUpdate();
                             return;

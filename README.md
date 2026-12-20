@@ -14,7 +14,7 @@
 - **免 root**：借助 `adb shell` 的读权限采集，全部在用户态完成
 - **免电脑启动**（1.6.0 起）：装了 Shizuku 就能在手机上直接把采集拉起来，不用连电脑；没装 / 没运行 / 没授权时一切照旧
 - **极简显示**：11sp 帧率数字 + 9sp 明细（`帧16.7ms · 卡0.0% · 电池33℃`），半透明底，默认贴左上角，可切换 6 个位置；明细可关，见[显示形态](#显示形态)
-- **一眼读懂**：数字颜色随帧率分档——≥110 绿、80–109 黄、<80 红；帧时间取 10 秒窗口的 P95，比 `1000/fps` 更能看出卡顿
+- **一眼读懂**：数字颜色按满帧比例分档（1.8.2 起）——`fps ÷ 当拍刷新率` ≥90% 绿、70–90% 黄、<70% 红，与图表档折线同一套阈值（60Hz / 锁 60 帧的游戏满帧也是绿）；`hz` 读不到时回退绝对阈值 ≥110 绿、80–109 黄、<80 红。帧时间取 10 秒窗口的 P95，比 `1000/fps` 更能看出卡顿
 - **能看趋势**（1.6.0 起）：图表档多一条最近 40 个采样点（约 40 秒）的折线，按帧率着色
 - **不干扰操作**：窗口带 `FLAG_NOT_TOUCHABLE`，绝不拦截触摸；`FLAG_NOT_FOCUSABLE` 不抢焦点
 - **可核对**：每秒写一行 CSV（出帧率 / 刷新率 / SurfaceFlinger 自报均值），能复盘整局
@@ -22,7 +22,7 @@
 - **口径明确**：显示的是「该图层每秒真正上屏的帧数」，不是面板刷新率
 - **可切换**（1.7.0 起）：极简 / 标准 / 图表三档，默认极简；第二行的 `帧16.7ms` 是帧间隔 P95，与网络延时无关（见[显示形态](#显示形态)）
 - **能回看**（1.5.0 起）：打开 App 就是历史页，按时间 / 游戏 / 低帧筛；点一局看低帧段；明细与汇总都能导出 CSV（走系统文件选择器，零权限）
-- **能自己装新版**（1.8.0 起）：设置 → 应用更新 → 「检查更新」。只在你点它时联网：取 GitHub 最新 Release，下载 `app.apk` 并核对 sha256 与签名，再交给系统安装器覆盖安装（悬浮窗权限与历史数据保留）
+- **能自己装新版**（1.8.0 起，1.8.2 起标为**实验性**）：设置 → 应用更新（实验性）→ 「检查更新」。只在你点它时联网：取 GitHub 最新 Release，下载 `app.apk` 并核对 `app.apk.sha256`（与包同源，只防传输损坏），再比对安装包签名与本机已装版本一致，交给系统安装器覆盖安装（悬浮窗权限与历史数据保留）。防篡改靠的是同签名比对与系统安装器自己的检查；没把握时仍建议用电脑端 `tools\update.ps1`
 
 ## 显示形态
 
@@ -128,9 +128,10 @@ CSV 共十列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,p
 - **想彻底不记录要另外点「停止采集」**：`pos.txt` 只管藏浮层，采集与 CSV 照常；设置页的「停止采集」写 `files/collect.txt=off`，采集侧 5 秒内清显示、关 TimeStats 后退出，守护脚本也不再拉起（1.7.9 起）
 - **`hz` 是窗口内的最高刷新率**：同一秒里从 120Hz 切到 60Hz 时，只有真正出现过新增帧的档位才计入；整窗口零帧记 `0`
 - **P95 有约 10 秒的滞后**：帧间隔/上屏延迟的 P95 是 10 秒滑动窗口的统计（1 秒窗口帧数太少、百分位不稳）。看"刚刚这一下卡不卡"用 `fps`/`note`，看整体手感用 `interval_p95`/`latency_p95`
-- **通知被关掉不影响浮层**：Android 13 起通知是运行时权限，首次打开会申请一次；拒绝后前台服务与浮层照常工作，只是通知栏没有常驻条目。通知栏那条带一个「关闭浮层」按钮（1.4.9 起），点它等于在菜单里选「关闭浮层」，`pos.txt` 一起写成 `off`，看护脚本不会再把浮层拉起来
+- **通知被关掉不影响浮层**：Android 13 起通知是运行时权限，首次打开会申请一次；拒绝后前台服务与浮层照常工作，只是通知栏没有常驻条目。通知栏那条带一个「关闭浮层」按钮（1.4.9 起），点它等于在菜单里选「关闭浮层」，`pos.txt` 一起写成 `off`，看护脚本不会再把浮层拉起来；**点通知本体只打开历史页，不会关浮层**（1.8.2 起；此前本体与按钮共用同一条关闭命令，游戏中下拉通知栏误触就会把浮层关掉）
 - **对局中偶发的 30 帧段来自系统切刷新率**：一加的场景策略会直接把游戏切到 60Hz（`OplusVrrScenePolicy`），持续 2–6 秒，CSV 里表现为 `fps≈30 / hz=60`。判断与缓解见 [docs/troubleshooting.md](docs/troubleshooting.md)
-- **应用内更新只能覆盖同签名的包**：手机上的包是发布签名时，应用内下载的发布包可直接覆盖；本地调试签名（或改过的包）会被签名校验提前拦下并提示，请改用电脑端 `tools\install.ps1`
+- **应用内更新只能覆盖同签名的包**：手机上的包是发布签名时，应用内下载的发布包可直接覆盖；本地调试签名（或改过的包）会被签名校验提前拦下并提示（终态提示，重回设置页也不会被盖掉），请改用电脑端 `tools\install.ps1`
+- **应用内更新只换 APK，不换采集脚本**：`/data/local/tmp` 里的脚本要另行部署（Shizuku 启动采集或电脑端 `start-mobile`）。`fpsd.sh` 启动时会写 `/data/local/tmp/fpsd.ver`，设置页「状态自检 → 采集脚本」显示脚本版本，与 App 版本不一致时提示「采集脚本需重新部署」（1.8.2 起）；同一处还展示 `fpsd.log` 末尾 3 行，没接电脑也能看采集卡在哪
 - **结算界面 ≈30 帧，别算进对局均值**：打完后停在结算/仓库界面，游戏锁 30fps、屏幕跑 60Hz，这段会明显拉低平均帧
 
 ## 目录结构
@@ -165,7 +166,7 @@ tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
 tests/          单测（不需要真机）
   shell/run.sh            awk/sh：解析、钳制、丢弃、换行
   powershell/*.Tests.ps1  Pester：设备选择、日志汇总、路径探测
-  java/src/.../Tests.java Java 纯函数：帧时间/卡顿/温度列、目录回退、pos.txt 与 mode.txt 原子写
+  java/src/.../Tests.java Java 纯函数：帧时间/卡顿/温度列、颜色分档、目录回退、pos.txt 与 mode.txt 原子写、pos 白名单、历史切局与导出文件名
   docs/check.ps1          文档与代码一致性（版本号、协议、字段、阈值）
   run-tests.ps1           本地一次跑完四组
 docs/           原理、构建、排错、数据格式、测试
@@ -183,7 +184,7 @@ bash tests/shell/run.sh                     # 只跑 awk/sh 侧（Git Bash 亦�
 
 测试不依赖手机：`tests/fixtures/` 里放了真实的 `timestats -dump` 快照和构造的双图层快照，用来验证图层匹配（不会误取窗口层、不会命中相似包名）、多图层按帧差选层、帧差计算、越界丢弃、刷新率钳制与前台 Activity 解析。`fpsd.sh` 的主循环也在假 `dumpsys` / 假时钟下跑真脚本，覆盖退出游戏、发布失败、跨午夜、守护判活。详情见 [docs/testing.md](docs/testing.md)。
 
-CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 与 Java 纯函数单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 先重跑同一套测试（CI 的红点拦不住发布），再按标签检出源码（并核对 SHA）、用 secret 里的固定 keystore 构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases（缺 keystore secret 会直接失败，不会发出调试签名的包）。发布签名的配置见 [docs/build.md](docs/build.md#发布签名)。
+CI 在 Ubuntu 上跑三件事：`shellcheck` + awk 单测、Pester 与 Java 纯函数单测、用 Linux 版 SDK 工具链实际构建 APK（顺带证明构建脚本可移植）。推 `v*` 标签时 `release.yml` 拆成三个 job：`target` 解析并校验标签格式、`test` 重跑同一套测试加文档一致性检查（CI 的红点拦不住发布）、`release` 只做检出与构建签名发布——keystore 只出现在 `release` job，测试步骤里的代码碰不到；它按标签检出源码（并核对 SHA）、用 secret 里的固定 keystore 构建、校验 `versionName` 与标签一致、算 SHA-256 并发布到 Releases（缺 keystore secret 会直接失败，不会发出调试签名的包），结束时无论成败都清理临时 keystore。所有第三方 actions 固定到 40 位 commit SHA，Pester 锁 `6.2.0`（2026-12 加固）。发布签名的配置见 [docs/build.md](docs/build.md#发布签名)。
 
 ### 发版与补发
 
@@ -211,7 +212,7 @@ pwsh -File tools\publish-lanzou.ps1 -Tag v1.4.8            # 正式上传并回�
 
 ## 隐私
 
-- 应用只在 设置 → 应用更新 → 「检查更新」里访问网络（`INTERNET` 权限只用于这一件事）：手动点一次才访问 GitHub API 与该仓库的 Release 资产（全 HTTPS，核对 sha256）；平时不联网、不后台检查、不上传任何数据
+- 应用只在 设置 → 应用更新 → 「检查更新」里访问网络（`INTERNET` 权限只用于这一件事）：手动点一次才访问 GitHub API 与该仓库的 Release 资产（全 HTTPS，核对 sha256 只防传输损坏）；平时不联网、不后台检查、不上传任何数据
 - 应用内更新会申请「安装未知应用」（`REQUEST_INSTALL_PACKAGES`），只用于把下载并校验过的 `app.apk` 交给系统安装器，装不装仍由系统弹窗让你确认
 - 采集脚本只读系统统计，写入的文件留在手机本地
 - 仓库内不含任何设备序列号、IP、SSID、账号等标识
@@ -219,7 +220,7 @@ pwsh -File tools\publish-lanzou.ps1 -Tag v1.4.8            # 正式上传并回�
 对外只暴露以下入口：
 
 - `MainActivity`：launcher 入口（普通打开转历史页）与 `--ez silent` 静默拉起；**不接受位置命令**（1.7.11 起）；
-- `WakeReceiver`：给 adb 用的唤醒 / 命令广播（`--es pos off` 等）。manifest 上挂 `android:permission="android.permission.DUMP"`——这是 signature|privileged 权限，只有 shell/root 持有，普通应用发不进来，所以它不能被第三方应用用来唤醒浮层或改位置；
+- `WakeReceiver`：给 adb 用的唤醒 / 命令广播（`--es pos off` 等）。manifest 上挂 `android:permission="android.permission.DUMP"`——这是 signature|privileged 权限，只有 shell/root 持有，普通应用发不进来，所以它不能被第三方应用用来唤醒浮层或改位置；`pos` 值还会过白名单（六个位置 + `off`，与设置页、`install-apk.ps1` 同一套，1.8.2 起），白名单之外的值只记一条警告、不落盘；
 - `ShizukuProvider`（1.6.0 起）：Shizuku 客户端握手用的 provider，`exported=true` 但挂着 `android.permission.INTERACT_ACROSS_USERS_FULL`（signature|privileged），只有系统与 Shizuku 的 shell 进程够得着；它只做 binder 握手，不读也不写任何数据；
 - `UpdateProvider`（1.8.0 起）：应用内更新用的只读 provider，`exported=false`、`grantUriPermissions=true`，只认 `content://com.libai4hao.fpsoverlay.update/app.apk` 一条路径、只读 `cache/update/app.apk`；只有拿到安装 Intent 临时读权限的系统安装器打得开。
 

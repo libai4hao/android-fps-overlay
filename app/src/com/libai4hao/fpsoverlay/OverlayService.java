@@ -13,6 +13,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -80,7 +81,7 @@ public class OverlayService extends Service {
      * 3 拍足够容忍偶发的一次丢拍，又不会把真正的换局糊过去。
      */
     private static final long CHART_GAP_MS = 3000;
-    private final Handler h = new Handler();
+    private final Handler h = new Handler(Looper.getMainLooper());
     /** 读线程要把它写进 overlay.state，故跨线程可见 */
     private volatile String curPos = "";
     private volatile boolean attached = false;
@@ -331,11 +332,16 @@ public class OverlayService extends Service {
         if (nm != null) nm.createNotificationChannel(c);
         Notification.Builder b = new Notification.Builder(this, ch);
         b.setContentTitle("帧率浮层").setContentText("正在显示").setSmallIcon(android.R.drawable.ic_menu_info_details);
-        // 点通知本体与点按钮都走同一个 PendingIntent：都是"关掉浮层"，不需要第二个入口
+        // 点通知本体打开历史页（1.8.2 起）。以前本体与按钮共用下面这个 pos=off 的 PendingIntent：
+        // 游戏里下拉通知栏误触到通知条就把浮层关了，看护脚本看到 pos=off 也不再拉起，只能手动恢复。
+        Intent open = new Intent(this, HistoryActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        b.setContentIntent(PendingIntent.getActivity(this, 1, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        // 只有「关闭浮层」按钮走 pos=off：直接送给服务（PendingIntent.getForegroundService），
+        // 由 onStartCommand 先落盘 pos.txt 再 shutdown——与菜单里那个「关闭浮层」同一条路径
         Intent off = new Intent(this, OverlayService.class).putExtra("pos", "off");
         PendingIntent pi = PendingIntent.getForegroundService(this, 0, off,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        b.setContentIntent(pi);
         b.addAction(new Notification.Action.Builder(
                 android.graphics.drawable.Icon.createWithResource(
                         this, android.R.drawable.ic_menu_close_clear_cancel),
@@ -648,7 +654,9 @@ public class OverlayService extends Service {
         shown = true;
         root.setVisibility(View.VISIBLE);
         tvFps.setText(String.valueOf(s.fps));
-        tvFps.setTextColor(Color.parseColor(s.fps >= 110 ? "#8CFFA8" : (s.fps >= 80 ? "#FFD166" : "#FF8A80")));
+        // 颜色按 fps/hz 比例分档（与折线 FrameSparklineView 同一套 0.90 / 0.70 阈值）：
+        // 绝对阈值 110/80 会让 60Hz 或锁 60 帧的游戏在满帧时也显示黄/红。
+        tvFps.setTextColor(Color.parseColor(Reading.fpsColor(s.fps, s.hz)));
         // 极简档只留一个数字：第二行整行收起，连"取不到"都不显示
         if (Reading.MODE_MINIMAL.equals(appliedMode)) {
             if (tvMeta != null) tvMeta.setVisibility(View.GONE);

@@ -9,16 +9,22 @@ on:
         description: '要发布的标签，例如 v1.2'
         required: true
 
+# 默认只读：测试代码（单测、shellcheck、Pester 模块）全部跑在 test job 里，
+# 它们拿不到写权限，也碰不到签名 keystore（在另一个全新 runner 上还原）。
+# 只有 release job 单独提权到 contents: write。
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: 构建并发布
+  # 解析发布标签。手动触发时输入的是标签名，必须显式检出该标签：不指定 ref 会检出
+  # 触发时所在的分支，同版本号的分支代码同样能通过后面的 versionName 校验，发布出去的
+  # 就不是标签的源码。test 与 release 两个 job 都用这里算出来的 tag。
+  target:
+    name: 确定发布标签
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
     steps:
-      # 手动触发时输入的是标签名，必须显式检出该标签：不指定 ref 会检出触发时所在的分支，
-      # 同版本号的分支代码同样能通过后面的 versionName 校验，发布出去的就不是标签的源码。
       - name: 确定发布标签
         id: target
         shell: bash
@@ -40,15 +46,85 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "发布标签：$TAG"
 
-      - uses: actions/checkout@v7
+  # 发布前的测试门禁。CI 是并行跑的另一个工作流，它的红点不会拦住发布：
+  # 只要标签指向的提交能编译出 APK，即使单测全挂也会照样发出去。这里把 ci.yml 的全部
+  # 检查重跑一遍（shell / Pester / Java / 文档一致性，同参数），失败就停。
+  # 这个 job 不接触任何签名 secret。
+  test:
+    name: 发布前测试门禁
+    needs: target
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ steps.target.outputs.tag }}
+          ref: ${{ needs.target.outputs.tag }}
 
-      # 标签不存在时上一步会直接失败；这里再对一次 SHA，确保构建的就是标签指向的提交
+      # 标签不存在时 checkout 已直接失败；这里再对一次 SHA，确保测试的就是标签指向的提交
       - name: 核对检出源码与标签一致
         shell: bash
         env:
-          TAG: ${{ steps.target.outputs.tag }}
+          TAG: ${{ needs.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA=$(git rev-parse HEAD)
+          TAG_SHA=$(git rev-parse "refs/tags/$TAG^{commit}")
+          echo "HEAD=$HEAD_SHA  $TAG=$TAG_SHA"
+          if [ "$HEAD_SHA" != "$TAG_SHA" ]; then
+            echo "::error::构建源码（$HEAD_SHA）不是标签 $TAG 指向的提交（$TAG_SHA）"
+            exit 1
+          fi
+
+      - name: JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 静态检查（shellcheck）
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y shellcheck
+          shellcheck -s sh -S warning scripts/fpsd.sh scripts/fpsd_guard.sh
+          shellcheck -s bash -S warning tests/shell/run.sh
+
+      - name: 单元测试（awk / sh）
+        run: bash tests/shell/run.sh
+
+      # Pester 锁版本：不锁的话 PSGallery 上的新主版本会悄悄进入发布门禁
+      - name: 单元测试（Pester）
+        shell: pwsh
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck -RequiredVersion 6.2.0
+          pwsh -NoProfile -File tests/run-tests.ps1 -Only Pester
+
+      # 与 ci.yml 的 pester job 同参数：纯函数单测不依赖设备，漏跑就等于没有
+      - name: 单元测试（Java 纯函数）
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/run-tests.ps1 -Only Java
+
+      # ci.yml 有、release 以前漏了：版本号/协议列数/阈值这些护栏不过，不该发版
+      - name: 文档与代码一致性
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/docs/check.ps1
+
+  # 只做「检出 → JDK → 还原 keystore → 构建签名 → 校验 → 上传」。
+  # 前面 test job 里跑过的任何代码都到不了这个 runner，读不到 $RUNNER_TEMP/release.jks。
+  release:
+    name: 构建并发布
+    needs: [target, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.target.outputs.tag }}
+
+      - name: 核对检出源码与标签一致
+        shell: bash
+        env:
+          TAG: ${{ needs.target.outputs.tag }}
         run: |
           set -euo pipefail
           HEAD_SHA=$(git rev-parse HEAD)
@@ -66,35 +142,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
-
-      # 发布前的测试门禁。CI 是并行跑的另一个工作流，它的红点不会拦住发布：
-      # 只要标签指向的提交能编译出 APK，即使单测全挂也会照样发出去。这里把同样的
-      # 检查重跑一遍（与 ci.yml 的 shell / pester 两个 job 同参数），失败就停。
-      - name: 静态检查（shellcheck）
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq && sudo apt-get install -y shellcheck
-          shellcheck -s sh -S warning scripts/fpsd.sh scripts/fpsd_guard.sh
-          shellcheck -s bash -S warning tests/shell/run.sh
-
-      - name: 单元测试（awk / sh）
-        run: bash tests/shell/run.sh
-
-      - name: 单元测试（Pester）
-        shell: pwsh
-        run: |
-          Set-PSRepository PSGallery -InstallationPolicy Trusted
-          Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck
-          pwsh -NoProfile -File tests/run-tests.ps1 -Only Pester
-
-      # 与 ci.yml 的 pester job 同参数：纯函数单测不依赖设备，漏跑就等于没有
-      - name: 单元测试（Java 纯函数）
-        shell: pwsh
-        run: pwsh -NoProfile -File tests/run-tests.ps1 -Only Java
 
       # 发布包必须用固定 keystore 签名，否则每次构建签名都不同，老用户覆盖安装会被
       # INSTALL_FAILED_UPDATE_INCOMPATIBLE 拒掉。四个 secret 的配置方式见 docs/build.md。
@@ -133,7 +184,7 @@ jobs:
       - name: 校验版本号与标签一致
         shell: bash
         env:
-          TAG: ${{ steps.target.outputs.tag }}
+          TAG: ${{ needs.target.outputs.tag }}
         run: |
           set -euo pipefail
           APK=build/app.apk
@@ -151,7 +202,7 @@ jobs:
       - name: 发布
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.target.outputs.tag }}
+          TAG: ${{ needs.target.outputs.tag }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -163,3 +214,9 @@ jobs:
               --generate-notes
             echo "已创建发布：$TAG（源码 $(git rev-parse HEAD)）"
           fi
+
+      # 无论成败都把 keystore 从 runner 上抹掉（runner 本身也是一次性的，这是第二道保险）
+      - name: 清理签名文件
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/release.jks"

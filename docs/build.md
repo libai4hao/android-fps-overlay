@@ -206,11 +206,15 @@ pwsh -File tools\install.ps1 -Tag v1.8.0 -Serial emulator-5554 # 指定 Release 
 
 `update.ps1` 仍是「已经部署过、只升级 APK」的路径（要 `gh` CLI）；首次安装 / 换电脑 / 重装走 `install.ps1`。悬浮窗权限在 Android 17 上仍必须手动开，脚本只负责把页面打开并等你。
 
-## 应用内更新（1.8.0）
+## 应用内更新（1.8.0，1.8.2 起标为实验性）
 
-装好之后手机也能自己升级：设置 → **应用更新** → 「检查更新」。只有点这个按钮才会联网（`INTERNET` 权限只给这一个用途）：取 `api.github.com` 的最新 Release → 显示版本 → 点「下载并安装」→ 下载 `app.apk` 到 `cache/update/` 并核对 `app.apk.sha256` → 比对安装包与本机签名一致 → 通过只读的 `UpdateProvider` 交给系统安装器。首次会跳「安装未知应用」授权页（`REQUEST_INSTALL_PACKAGES`），允许后返回再点一次安装即可；系统安装器仍会再让用户确认一次。覆盖安装保留悬浮窗权限、位置与历史。调试签名或改过的包会被签名校验拦下并提示改用 PC 端 `tools/install.ps1`。
+> **实验性**：这条链路没有真机端到端跑过，Shizuku 路径在 Android 17 也被系统堵住；稳妥的升级路径仍是电脑端 `tools/update.ps1` / `tools/install.ps1`。
 
-更新状态是**进程级**的：下载中退出设置页，下载继续在后台跑；再进设置页能看到实时进度，不会冒出一个空闲的「下载并安装」去跟原线程抢同一个 `.part`。已下载好新版时按钮是「安装 X」，旁边另有「重新检查」，期间要是又发了更新的 Release 可以直接下载新的。缓存里的包被系统清掉后再进来会退回「检查更新」。
+装好之后手机也能自己升级：设置 → **应用更新（实验性）** → 「检查更新」。只有点这个按钮才会联网（`INTERNET` 权限只给这一个用途）：取 `api.github.com` 的最新 Release → 显示版本 → 点「下载并安装」→ 下载 `app.apk` 到 `cache/update/` 并核对 `app.apk.sha256` → 比对安装包与本机签名一致 → 通过只读的 `UpdateProvider` 交给系统安装器。首次会跳「安装未知应用」授权页（`REQUEST_INSTALL_PACKAGES`），允许后返回再点一次安装即可；系统安装器仍会再让用户确认一次。覆盖安装保留悬浮窗权限、位置与历史。调试签名或改过的包会被签名校验拦下：进入终态提示并建议改用 PC 端 `tools/install.ps1`，离开设置页再回来也不会被缓存里的包盖成「可安装」，只有点「重新检查」才会清掉。
+
+**信任模型要说清楚**：`app.apk.sha256` 与 `app.apk` 来自同一个 Release、同一条 HTTPS 链路，它**只防传输损坏，防不了发布源（仓库 / Release 资产）被篡改**。真正的防线是两层同签名检查：App 内「下载包签名 == 本机已装包签名」的比对，加上系统安装器自己的同签名校验。比对基数是本机已装的包——如果本机装的本来就是别人签的包，这个比对就失去意义。别把"sha256 对上了"当成"包一定来自官方"。
+
+更新状态是**进程级**的：下载中退出设置页，下载继续在后台跑；再进设置页能看到实时进度，不会冒出一个空闲的「下载并安装」去跟原线程抢同一个 `.part`。已下载好新版时按钮是「安装 X」，旁边另有「重新检查」，期间要是又发了更新的 Release 可以直接下载新的。缓存里的包被系统清掉后再进来会退回「检查更新」。应用内更新**只换 APK**：`/data/local/tmp` 里的采集脚本要另行部署（Shizuku 启动采集或电脑端），设置页「采集脚本」一行会对比 `fpsd.ver` 与 App 版本，不一致时提示「采集脚本需重新部署」。
 
 ## 跨平台
 
@@ -228,7 +232,7 @@ d8 --release --min-api 26 --lib android.jar --output build\dex "@build\dex\d8-in
 aapt2 compile --dir app\res -o build\res.zip          ← 只有图标资源；没有 res/ 时这一步跳过
 把 scripts\*.sh、scripts\*.awk 复制到 build\assets\   ← 1.6.0 起：随包脚本，供 Shizuku 免电脑部署
 aapt2 link -o build\unsigned.apk --manifest app\AndroidManifest.xml -I android.jar -A build\assets build\res.zip
-   ↑ 到此 APK 里是 AndroidManifest.xml + resources.arsc + res/ 里的图标 + assets/ 下 7 个脚本
+   ↑ 到此 APK 里是 AndroidManifest.xml + resources.arsc + res/ 里的图标 + assets/ 下 8 个脚本
 把 build\dex\classes.dex 以 Store/Optimal 方式写进 unsigned.apk
 zipalign -f -p 4 unsigned.apk aligned.apk
 apksigner sign --ks build\debug.jks --out app.apk aligned.apk
@@ -258,7 +262,7 @@ assets 从 `scripts/` 复制，仓库里只有一份真值。**刻意平铺在 a
 | 构建脚本报 `-Release 需要 -KeystorePath` | 有意为之：发布包不允许退回调试签名 | 补上 `-KeystorePath` 与 `-KeystorePass`，或去掉 `-Release` 打调试包 |
 | `keystore 不存在：...` | `-KeystorePath` 路径写错，或 CI 里 secret 没配 | 检查路径与 `ANDROID_KEYSTORE_BASE64` 是否配好 |
 | `INSTALL_FAILED_USER_RESTRICTED` | 部分国产 ROM 拦截侧载 | 打开"USB 安装 / 允许通过 USB 安装应用"，或把 APK 传到手机手动安装 |
-| 签名后 `apksigner verify` 提示 v3 未启用 | 只签了 v1/v2 | 用 build-tools ≥ 30 的 apksigner，默认会签 v1+v2+v3 |
+| 签名后 `apksigner verify` 提示 v1 未启用 | 1.6.1 起 `build-apk.ps1` 显式 `--v1-signing-enabled false`，只签 v2/v3（minSdk 26 不需要 v1） | 正常现象，不用处理；v3 默认启用（`apksigner verify --verbose` 可看到 v2=true v3=true），保留了日后轮换密钥的余地（1.8.2 修正：此前写成"只签了 v1/v2"与之矛盾） |
 
 ## 改包名
 
@@ -282,9 +286,10 @@ assets 从 `scripts/` 复制，仓库里只有一份真值。**刻意平铺在 a
 2. 本地先跑 `pwsh -File tests/run-tests.ps1`，以及 `shellcheck -s sh -S warning scripts/*.sh`。CI 的 shellcheck 是 `-S warning`，`cmd $(...)` 这种会触发 SC2046 直接红
 3. 本地出发布包并按上面「发布签名」核对证书 SHA-256
 4. `adb install -r build\app.apk`，进游戏确认浮层出数字（这一步能挡住「空壳发版」）
-5. `git tag -a vX.Y -m "..."`、`git push`、`git push origin vX.Y`
-6. 等 Release 工作流跑完（实测约 1 分钟：shellcheck、shell 单测、Pester、Java 纯函数各十来秒；runner 缓存没命中、要现装 Pester 时会久一些），**顺手看一眼 CI 是不是绿的**——tag 指到红提交上等于没发完
-7. `gh release view vX.Y` 确认 `app.apk` 与 `app.apk.sha256`，下载后用 `apksigner verify --print-certs` 复核指纹
+5. 真机冒烟：`pwsh -File tools\verify-device.ps1` 全过，把结果与日期记进发版说明（最近一次 `verify-device.ps1` 结果与日期要和本次 tag 对应）。CI 没有设备，这一步进不了自动门禁，只能靠人记着跑
+6. `git tag -a vX.Y -m "..."`、`git push`、`git push origin vX.Y`
+7. 等 Release 工作流跑完（实测约 1 分钟：release.yml 拆成 `target` / `test` / `release` 三个 job——`test` 跑 shellcheck、shell 单测、Pester、Java 纯函数与文档一致性 `tests/docs/check.ps1`，全绿后 `release` 才还原 keystore 并签名；runner 缓存没命中、要现装 Pester 时会久一些），**顺手看一眼 CI 是不是绿的**——tag 指到红提交上等于没发完。第三方 actions 都固定到 40 位 commit SHA，Pester 锁 `6.2.0`
+8. `gh release view vX.Y` 确认 `app.apk` 与 `app.apk.sha256`，下载后用 `apksigner verify --print-certs` 复核指纹
 
 补发或重跑走 `workflow_dispatch` 时，输入框里的 tag 就是检出目标：工作流先校验格式、再按 `ref` 检出该标签，并比对 `HEAD` 与 `refs/tags/<tag>` 的 SHA。标签不存在或填错会直接失败，不会悄悄拿主分支的源码打出同版本号的包。
 

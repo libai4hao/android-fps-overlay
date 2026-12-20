@@ -41,7 +41,7 @@ jobs:
     steps:
       # 取默认分支的脚本，不跟标签：镜像逻辑与 APK 源码无关，标签上的老脚本不该被拿来跑。
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: 镜像到蓝奏云
         shell: pwsh

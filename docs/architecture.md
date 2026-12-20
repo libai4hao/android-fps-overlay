@@ -218,20 +218,20 @@ guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`�
 
 ```
 APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
-  └─ App 释放 ─► files/scripts/          external files，shell 可读（采集脚本本来就在写同一目录）
-        └─ Shizuku 跑一条 sh：cp 到 /data/local/tmp + chmod 755/644 + setsid 起 guard
-              └─ /data/local/tmp/fpsd_guard.sh（路径与电脑端部署完全一致）
+  └─ App 经 Shizuku 的 stdin 管道逐个写入（1.8.2 起，不经 external files）：
+       sh -c "cat > /data/local/tmp/<name>.new && chmod 755/644 … && mv -f … /data/local/tmp/<name>"
+        └─ /data/local/tmp/fpsd_guard.sh（路径与电脑端部署完全一致）
 ```
 
 三处取舍都是刻意的：
 
-1. **不放 App 私有目录**。私有目录是 0700 + app uid，shell 连穿越都不行（真机 `ls -ld` 直接 Permission denied），SELinux 的 `app_data_file` 也不对 shell 域开放。external files 是双方都通的唯一位置，而脚本本来就在往里写 `fps.txt`。
-2. **落到 `/data/local/tmp` 而不是改脚本里的路径**。`fpsd.sh` 的 `AWK_*` / `BEAT` / pid 文件都是绝对路径，`fpsd_guard.sh` 的 `DAEMON_RE` 锚定 `^sh /data/local/tmp/fpsd\.sh$` 做单实例自检；换目录要同时改两处，还会让电脑端部署与手机端部署互相看不见。复制过去之后脚本一个字节都不用改。
-3. **成功与否看心跳，不看退出码**。`sh -c "… &"` 永远返回 0。`ShizukuBridge.start()` 的命令先最多等 3 秒（15 × 0.2 秒）让旧 `fpsd` 退出，`pkill -9` 兜底后再花至多 1 秒确认它真的消失，然后起守护；起完守护后再轮询 `fpsd.beat` 的 mtime（最多 6 秒），拿不到就报"命令执行了但没心跳"。
+1. **不放 App 私有目录，也不经 external files 中转**。私有目录是 0700 + app uid，shell 连穿越都不行（真机 `ls -ld` 直接 Permission denied），SELinux 的 `app_data_file` 也不对 shell 域开放。1.8.0–1.8.1 走的是"先释放到 external files/scripts/、再由 shell `cp` 到 /data/local/tmp"：minSdk 26，在 Android 10 及以下任何持有存储权限的应用都能写别的应用的 `Android/data/<pkg>/`，在释放与 `cp` 之间换掉脚本就能借本 App 的 Shizuku 授权以 shell 身份执行代码。现在每个脚本由 App 直接把 assets 的字节写进 `newProcess` 的 stdin，远端 `cat` 落到 `/data/local/tmp/<name>.new`、设好权限再 `mv -f` 覆盖——字节从 assets 到目标不经过任何其他应用可写的目录，目标路径也不会出现写了一半的脚本。
+2. **落到 `/data/local/tmp` 而不是改脚本里的路径**。`fpsd.sh` 的 `AWK_*` / `BEAT` / pid 文件都是绝对路径，`fpsd_guard.sh` 的 `DAEMON_RE` 锚定 `^sh /data/local/tmp/fpsd\.sh$` 做单实例自检；换目录要同时改两处，还会让电脑端部署与手机端部署互相看不见。写过去之后脚本一个字节都不用改。
+3. **成功与否看心跳，不看退出码**。`sh -c "… &"` 永远返回 0。写入脚本的退出码只代表 `cat/chmod/mv` 成功；`ShizukuBridge.start()` 随后的启动命令先最多等 3 秒（15 × 0.2 秒）让旧 `fpsd` 退出，`pkill -9` 兜底后再花至多 1 秒确认它真的消失，然后起守护；起完守护后再轮询 `fpsd.beat` 的 mtime（最多 6 秒），拿不到就报"命令执行了但没心跳"。
 
 **启动时要把旧采集进程一起收掉**（1.7.9 修）：以前只 `pkill` 旧 guard，`fpsd.sh` 还在跑，新 guard 见采集进程活着就不重启——于是脚本更新了却仍按老代码采样，界面还因为旧进程的心跳报"已启动"。现在两条都杀，再 `setsid` 起新的。包名也不再依赖脚本里的 `TARGET_PKG=` 那一行：`start-mobile.ps1 -Package` 与 App 都写 `files/target.txt`，`fpsd.sh` 启动时读它覆盖默认值，所以 Shizuku 释放包内默认脚本不会把自定义包名冲掉。启动时还会写一次 `files/collect.txt=on`，否则上一轮点过「停止采集」的话，新 guard 第一轮就会看到 `off` 又退出。
 
-用的是 `IShizukuService#newProcess(String[], String[], String)`，不是 `Shizuku.newProcess`——后者在 13.1.5 已被删除（`javap` 全量方法表里没有），`ShizukuRemoteProcess` 也没有公开构造函数。依赖是从 AAR 里取出的四个 `classes.jar`（来源与哈希见 `libs/README.md`），因为本项目没有 Gradle，也刻意不引 androidx。
+用的是 `IShizukuService#newProcess(String[], String[], String)`，不是 `Shizuku.newProcess`——后者在 13.1.5 已被删除（`javap` 全量方法表里没有），`ShizukuRemoteProcess` 也没有公开构造函数。依赖是从 AAR 里取出的四个 `classes.jar`（来源与哈希见 `libs/README.md`），因为本项目没有 Gradle，也刻意不引 androidx。脚本写入与启动命令各调一次 `newProcess`：写脚本时把 assets 字节写进远端 stdin 再 `waitForTimeout` 判退出码（超时 5 秒/个），启动命令沿用原来那条收旧进程 + `setsid` 的 `sh -c`。
 
 **边界要说清楚**：无 root 时 Shizuku 每次重启都要重新启动（官方说明），所以这一步给的是「免电脑启动 / 免电脑恢复」，不是「开机自启」。没装 / 没运行 / 没授权时 App 完全照旧：设置页显示状态并提示回电脑端启动，其余链路一行不改。
 
@@ -336,7 +336,7 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 
 `BootReceiver` 保持 `exported="true"`（部分 ROM 的开机广播只投递给导出组件），靠 Action 白名单收口，异常也会写 logcat（`FpsOverlay`）。如果目标 ROM 能把 `BOOT_COMPLETED` 投给非导出 Receiver，可以改成 `false` 进一步收窄。
 
-常驻通知除了 `IMPORTANCE_MIN` 的标题与「正在显示」，还带一个「关闭浮层」按钮（点通知本体也是同一件事）。按钮不直接 `stopSelf()`：`pos.txt` 还停在旧位置时，`fpsd_guard.sh` 下一轮就会把浮层重新拉起来。它用 `PendingIntent.getForegroundService` 直接把 `pos=off` 送给服务，`onStartCommand` 先落盘 `pos.txt` 再 `shutdown()`，与用户在菜单里点「关闭浮层」完全同一条路径；不经过 Activity（1.7.11 起 `MainActivity` 不再接受外部 `pos`）。
+常驻通知除了 `IMPORTANCE_MIN` 的标题与「正在显示」，还带一个「关闭浮层」按钮。按钮不直接 `stopSelf()`：`pos.txt` 还停在旧位置时，`fpsd_guard.sh` 下一轮就会把浮层重新拉起来。它用 `PendingIntent.getForegroundService` 直接把 `pos=off` 送给服务，`onStartCommand` 先落盘 `pos.txt` 再 `shutdown()`，与用户在菜单里点「关闭浮层」完全同一条路径；不经过 Activity（1.7.11 起 `MainActivity` 不再接受外部 `pos`）。**点通知本体不关浮层**（1.8.2 起）：1.7.x–1.8.1 本体与按钮共用同一个 `pos=off` 的 PendingIntent，游戏中下拉通知栏误触通知条就会把浮层关掉，守护脚本看到 `pos=off` 之后也不再拉起，只能手动恢复；现在 `contentIntent` 改为 `PendingIntent.getActivity` 打开历史页，只有「关闭浮层」按钮写 `pos=off`。
 
 **命令通道只有一个：`WakeReceiver`。** `MainActivity` 是 `exported` 的 launcher 入口，任何应用都能显式启动它，所以它不能兼作命令通道——否则第三方应用传一个 `pos=off` 就能关掉浮层、改掉位置（1.7.10 复查发现，1.7.11 收口）。现在它只处理 `--ez silent`（看护脚本在"进程不存在"时必须靠 Activity 到前台拿一次后台启动豁免）与普通打开，带 `pos` 的调用只记一条日志、什么都不改。位置命令走接收器，**并且跟前一步唤醒**：
 
@@ -386,10 +386,10 @@ HistoryActivity   历史列表：时间（今天 / 昨天 / 近 7 天 / 选日�
                   只看低帧开关；底部两个导出按钮（明细 / 汇总）
 SessionActivity   单局详情：摘要 + 低帧段列表，可只导出这一局
 SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭浮层、停止/恢复采集、
-                  免电脑启动（Shizuku）、应用更新（1.8.0：检查 GitHub 最新 Release →
+                  免电脑启动（Shizuku）、应用更新（实验性，1.8.0：检查 GitHub 最新 Release →
                   下载校验 sha256/签名 → 系统安装器）、
-                  状态自检（悬浮窗/通知权限、浮层服务、采集脚本、Shizuku 四态、
-                  历史文件数与体积、最新数据时间）
+                  状态自检（悬浮窗/通知权限、浮层服务、采集脚本含脚本版本对齐、Shizuku 四态、
+                  历史文件数与体积、最新数据时间、采集脚本日志末尾 3 行）
 ```
 
 三页都在 `setContentView` 之前 `requestWindowFeature(FEATURE_NO_TITLE)`（1.5.1 起）：系统标题栏与页内标题重复，而且会把筛选条往下挤。
@@ -398,17 +398,19 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 | --- | --- | --- |
 | 浮层服务 | `files/overlay.state` 的 `beat` | ≤30 秒算运行中；点一下能拉起服务，2.5 秒后自动刷新 |
 | 采集脚本 | `fpsd.beat` → 今天的历史文件 → `fps.txt` | 三档递退（20s / 150s / 15s），1.5.2 起不再只看 `fps.txt`——它只在游戏前台写，在桌面上永远是旧的 |
+| 脚本版本 | `/data/local/tmp/fpsd.ver`（`fpsd.sh` 启动时写的 `SCRIPT_VER`，0644） | 与 App `versionName` 逐字相等显示绿；不等或老脚本没有 `.ver` 文件时显示黄并写「采集脚本需重新部署」（1.8.2 起） |
+| 脚本日志 | `/data/local/tmp/fpsd.log` 末尾 4KB | 后台线程取最后 3 条非空行（单行截 120 字符），缺 awk、publish 失败、nolayer 重新 `-enable` 等都在这里，没接电脑也能判断卡在哪（1.8.2 起） |
 | 最新数据 | `files/history/` 里最新文件的 mtime | 1.5.3 起用这个替代「最近一次采集」，后者读的是同一个 `fps.txt`，会与上一行自相矛盾 |
 
-`采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）。
+`采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）；版本不一致时改为提示用「用 Shizuku 启动采集」或电脑端重新部署。
 
-数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，190 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
+数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，223 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
 
 导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。
 
-## 13. 应用内更新（1.8.0）
+## 13. 应用内更新（1.8.0，1.8.2 起标为实验性）
 
-设置页「应用更新」把升级做成手机上的两步（检查 → 下载并安装），全部只用手动触发：
+设置页「应用更新」把升级做成手机上的两步（检查 → 下载并安装），全部只用手动触发。**标"实验性"**：这条链路没有真机端到端跑过，Shizuku 路径在 Android 17 也被堵；稳妥的升级路径仍是电脑端 `tools/update.ps1` / `tools/install.ps1`。
 
 1. `AppUpdate.fetchLatest()` GET `https://api.github.com/repos/libai4hao/android-fps-overlay/releases/latest`（10s 连接 / 15s 读取超时），取 `tag_name`、`app.apk` 与 `app.apk.sha256` 两个资产的 `browser_download_url` 与大小；标签经 `UpdatePolicy.versionFromTag` 规范化；
 2. `UpdatePolicy.isNewer(remote, local)` 按数字段比较 `versionName`（比不出来、相同、更旧都不提示更新）；
@@ -419,8 +421,12 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 
 更新状态（`UPD_*`、`updBusy`、`updCancel` 等）是 `SettingsActivity` 的**进程级静态字段**，页面只通过弱引用挂着当前存活实例，后台线程改完状态统一 `notifyUpdate()` 到主线程重画。效果：下载中退出设置页不会取消任务，再进来能接上实时进度，也不会回到空闲再点一次「下载并安装」；`AppUpdate.download()` 里另有进程级 `downloading` 锁兜底，同一时刻只允许一个线程写 `app.apk.part`。已下载状态（`UPD_DOWNLOADED`）主按钮是「安装 X」，旁边保留次要按钮「重新检查」——重新检查发现同一版本且缓存包还在时仍停在已下载状态，不强制重下；缓存被系统清掉则退回「检查更新」。点「安装」后的签名比对在后台线程做（`updInstalling` 单飞防连点重复拉起安装器），不卡主线程。
 
+**信任模型（1.8.2 写明）**：`app.apk.sha256` 与 `app.apk` 来自同一个 Release、同一条 HTTPS 链路，所以 sha256 只能防传输损坏，防不了发布源（仓库或 Release 资产）被篡改；真正的防线是两步——App 内 `signatureProblem()` 比对"下载包签名 == 本机已装包签名"，以及系统安装器自己的同签名检查。比对基数是本机已装的包：如果本机装的本来就是别人签的包，比对就失去意义，所以不要把"校验通过"理解成"包一定来自官方"。`version.txt` 写失败时 `AppUpdate.download()` 会把 `app.apk` 一起删掉并报错（1.8.2 起），不留没有版本标记的包。
+
+**签名被拦是终态（1.8.2）**：`signatureProblem()` 非空时进入 `UPD_BLOCKED`（不是 `UPD_ERROR`）。`syncUpdateCache()` 只在空闲 / 已是最新 / 普通出错时按缓存切状态，不会把 `UPD_BLOCKED` 覆盖成 `UPD_DOWNLOADED`——1.8.0/1.8.1 里签名不符的提示一离开设置页就被"已下载可安装"顶掉，回来还能再点一次安装。现在只有用户点「重新检查」才会离开这个状态。
+
 `UpdateProvider` 只读：`exported=false`、`grantUriPermissions=true`，uri 只认 `content://com.libai4hao.fpsoverlay.update/app.apk` 一条，`openFile` 只允许 `"r"`，目标用 `getCanonicalFile` 钉死在 `cache/update/app.apk`；没有 AndroidX 的 FileProvider，这几条就是路径越权的全部边界。
 
 隐私影响：1.7.x 的「不申请网络权限」不再成立——manifest 新增 `INTERNET` 与 `REQUEST_INSTALL_PACKAGES`。网络只在点「检查更新」时访问 github.com / api.github.com（全 HTTPS，重定向手动逐跳校验协议，最多 5 跳），不轮询、不后台上报；不采集也不上传任何本地数据。装成新包后由系统发 `MY_PACKAGE_REPLACED`，`BootReceiver` 照旧把浮层服务拉起来。
 
-已知边界：GitHub API 未登录限额 60 次/小时/IP（手动点一次远远够）；GitHub 不可达时给的是「连不上 GitHub / 超时」提示，可换网络或走 PC 端 `tools/install.ps1`；系统缓存可能清掉已下载的包（重新下载即可，`version.txt` 缺失时不会误报「已下载」）。
+已知边界：GitHub API 未登录限额 60 次/小时/IP（共享出口 IP 或反复点时容易撞上，1.8.2 起 403 / 429 会直接提示"可能是 GitHub 未登录访问限额"）；GitHub 不可达时给的是「连不上 GitHub / 超时」提示，可换网络或走 PC 端 `tools/install.ps1`；系统缓存可能清掉已下载的包（重新下载即可，`version.txt` 缺失时不会误报「已下载」）。应用内更新只换 APK：`/data/local/tmp` 里的采集脚本要另行部署（Shizuku 启动采集或电脑端），两边版本不一致时设置页的「采集脚本」一行会提示「采集脚本需重新部署」（见 7.5 与第 12 节的 `fpsd.ver`）。

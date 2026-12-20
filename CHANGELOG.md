@@ -2,6 +2,33 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.2（2026-12-20）
+
+**外审报告复核与处理：收口 1.8.0 新增的自更新 / Shizuku 脚本投递信任边界，加固发布流水线，修掉几处会误伤日常使用的交互。**
+
+**安全 / 加固**
+
+- **Shizuku 投递脚本不再经 external files 中转**：1.8.0–1.8.1 先把随包脚本释放到 `files/scripts/` 再由 shell `cp` 到 `/data/local/tmp`；minSdk 26，在 Android 10 及以下任何持存储权限的应用都能写别的应用的 `Android/data/<pkg>/`，在释放与复制之间换掉脚本就能借本 App 的 Shizuku 授权以 shell 身份执行代码。现在每个脚本由 App 经 Shizuku `newProcess` 的 stdin 管道直接送进 `cat > /data/local/tmp/<name>.new && chmod … && mv -f`，字节不经过其他应用可写的目录。启动命令、等待上限与心跳判活不变。
+- **发布流水线拆 job + 锁版本**：`release.yml` 拆成 `target` / `test` / `release` 三个 job——shellcheck、shell 单测、Pester、Java 单测与文档一致性全部在 `test` job，拿不到写权限；keystore 只在 `release` job 的独立 runner 上还原，结束时无论成败都清理。工作流默认权限收到 `contents: read`，只有 `release` 提权。所有第三方 actions 固定到 40 位 commit SHA（checkout v7 / setup-java v6 / upload-artifact v7，均为 node24 版本线），Pester 锁 `6.2.0`。`release.yml` 补上此前漏掉的 `tests/docs/check.ps1`。
+- **WakeReceiver 的 `pos` 加白名单**：只认六个位置与 `off`（与设置页、`install-apk.ps1` 同一套），其余值只记一条警告、不写 `pos.txt`。
+- **通知栏「关闭浮层」不再被误触**：常驻通知本体以前和「关闭浮层」按钮共用同一个 `pos=off` 的 PendingIntent，游戏中下拉通知栏点到通知条就会把浮层关掉（守护脚本此后也不再拉起）。现在点本体打开历史页，只有按钮关浮层。
+
+**修复**
+
+- **签名被拦是终态**：应用内更新里签名不一致 / 读不出签名时进入 `UPD_BLOCKED`，离开设置页再回来不会被缓存里的包覆盖成「已下载可安装」，只有点「重新检查」才会清掉。
+- **`version.txt` 写失败不再留裸包**：`AppUpdate.download()` 检查 `PosFile.save` 返回值，写失败就把已改名的 `app.apk` 一起删掉并报错。
+- **GitHub 限额给一句人话**：HTTP 403 / 429 直接提示可能是未登录访问限额（60 次/小时/IP），建议稍后重试或走电脑端 `tools/update.ps1`。
+- **浮层帧率数字改按满帧比例着色**：`fps ÷ 当拍刷新率` ≥90% 绿、70–90% 黄、<70% 红，与图表档折线同一套阈值（`hz` 读不到时回退原来的 110 / 80 绝对阈值）。此前 60Hz 或锁 60 帧的游戏满帧也会显示黄 / 红。
+- **汇总导出文件名带上筛选**：按游戏筛选或「只看低帧」导出的汇总 CSV 以前与全量导出同名（`fps-summary-日期.csv`），会互相覆盖；现在跟明细导出同一套 `fps-summary-<游戏|all>-<日期范围>[-low].csv`。
+- 通知用 `new Handler(Looper.getMainLooper())` 替换已弃用的无参构造。
+
+**新增**
+
+- **采集脚本版本对齐**：`fpsd.sh` 新增 `SCRIPT_VER`（与 App `versionName` 相同），起守护时写 `/data/local/tmp/fpsd.ver`（0644）。设置页「状态自检 → 采集脚本」显示脚本版本，与 App 版本不一致或老脚本没有 `.ver` 文件时提示「采集脚本需重新部署」——应用内更新只换 APK，`/data/local/tmp` 里的脚本要另行部署（Shizuku 启动采集或电脑端 `start-mobile`）。
+- **设置页展示采集脚本日志**：状态自检里新增「采集脚本日志（fpsd.log 末尾 3 行）」，后台线程从文件尾部读 4KB，没接电脑也能判断卡在哪（缺 awk、publish 失败、nolayer 重新 `-enable`）。
+- **应用内更新标为「实验性」**：设置页区块标题与说明、README、build.md、troubleshooting.md 同步标注；文档写明信任模型——`app.apk.sha256` 与安装包同源、只防传输损坏，防篡改靠"下载包签名 == 本机已装包签名"的比对与系统安装器自己的同签名检查。
+- 文档口径修正：`data-format.md` 里大幅时钟回拨的排序影响、"没跑满"当前不进 UI 标注与摘要；`build.md` 修正过时的签名方案故障行并说明 v2/v3 均已启用；发版 checklist 补「`tools/verify-device.ps1` 结果与日期」；`docs/testing.md` 的 Java 条数同步为 223，文档一致性检查增至 29 条（新增 workflow SHA / 脚本版本 / Shizuku stdin / 自检与更新边界四组护栏）。
+
 ## 1.8.1（2026-12-17）
 
 **1.8.0 复查收口：修一键安装的误报失败、设置页更新状态两处边界，文档步骤对齐。**

@@ -31,6 +31,8 @@ public final class Tests {
             displayMode();
             dirOr();
             posFile();
+            posWhitelist();
+            fpsColor();
             historyParse();
             historySessions();
             historyLow();
@@ -189,6 +191,49 @@ public final class Tests {
         ok("posFile/mkdir_tmp_blocker", new File(d3, "pos.txt.tmp").mkdirs());
         eq("posFile/write_failed", PosFile.Result.WRITE_FAILED, PosFile.save(d3, "off"));
         ok("posFile/write_failed_no_dst", !new File(d3, "pos.txt").exists());
+    }
+
+    /** WakeReceiver 的 pos 白名单：六个位置加 off；空值、大小写/空白变体、超长串、多行内容都不认 */
+    private static void posWhitelist() {
+        ok("posWhitelist/accept_top_left", PosFile.isValidPos("top_left"));
+        ok("posWhitelist/accept_top_right", PosFile.isValidPos("top_right"));
+        ok("posWhitelist/accept_bottom_left", PosFile.isValidPos("bottom_left"));
+        ok("posWhitelist/accept_bottom_right", PosFile.isValidPos("bottom_right"));
+        ok("posWhitelist/accept_top_center", PosFile.isValidPos("top_center"));
+        ok("posWhitelist/accept_mid_right", PosFile.isValidPos("mid_right"));
+        ok("posWhitelist/accept_off", PosFile.isValidPos("off"));
+        ok("posWhitelist/reject_null", !PosFile.isValidPos(null));
+        ok("posWhitelist/reject_empty", !PosFile.isValidPos(""));
+        ok("posWhitelist/reject_case", !PosFile.isValidPos("TOP_LEFT"));
+        ok("posWhitelist/reject_trim", !PosFile.isValidPos(" top_left "));
+        ok("posWhitelist/reject_off_upper", !PosFile.isValidPos("OFF"));
+        ok("posWhitelist/reject_unknown", !PosFile.isValidPos("center"));
+        ok("posWhitelist/reject_traversal", !PosFile.isValidPos("../../x"));
+        ok("posWhitelist/reject_newline", !PosFile.isValidPos("off\ntop_left"));
+        ok("posWhitelist/reject_long", !PosFile.isValidPos("top_left" + "0123456789abcdefghijklmnopqrstuvwxyz"));
+    }
+
+    /**
+     * 浮层帧率数字的颜色：按 fps/hz 满帧比例分档（与折线同一套 0.90 / 0.70），
+     * hz 无效时退回绝对阈值 110 / 80。60Hz 满帧必须是绿，120Hz 的 90fps 不能算黄。
+     */
+    private static void fpsColor() {
+        eq("fpsColor/60_full_green", "#8CFFA8", Reading.fpsColor(60, 60));
+        eq("fpsColor/60_53_warn", "#FFD166", Reading.fpsColor(53, 60));
+        eq("fpsColor/60_54_is_90pct_green", "#8CFFA8", Reading.fpsColor(54, 60));
+        eq("fpsColor/60_42_warn_edge", "#FFD166", Reading.fpsColor(42, 60));
+        eq("fpsColor/60_41_bad", "#FF8A80", Reading.fpsColor(41, 60));
+        eq("fpsColor/120_full_green", "#8CFFA8", Reading.fpsColor(120, 120));
+        eq("fpsColor/120_108_green_edge", "#8CFFA8", Reading.fpsColor(108, 120));
+        eq("fpsColor/120_107_warn", "#FFD166", Reading.fpsColor(107, 120));
+        eq("fpsColor/120_90_warn_not_green", "#FFD166", Reading.fpsColor(90, 120));
+        eq("fpsColor/120_84_warn_edge", "#FFD166", Reading.fpsColor(84, 120));
+        eq("fpsColor/120_83_bad", "#FF8A80", Reading.fpsColor(83, 120));
+        eq("fpsColor/90_81_green", "#8CFFA8", Reading.fpsColor(81, 90));
+        eq("fpsColor/hz0_fallback_green", "#8CFFA8", Reading.fpsColor(110, 0));
+        eq("fpsColor/hz0_fallback_warn", "#FFD166", Reading.fpsColor(80, 0));
+        eq("fpsColor/hz0_fallback_bad", "#FF8A80", Reading.fpsColor(79, 0));
+        eq("fpsColor/hz_negative_fallback", "#FF8A80", Reading.fpsColor(60, -1));
     }
 
     /** CSV 解析：十列/九列/五列/无表头、坏行跳过、排序去重、跨午夜累加 */
@@ -475,10 +520,12 @@ public final class Tests {
                 HistoryStore.detailName("20261211", "com.tencent.tmgp.dfm", true));
         eq("history/detail_name", "fps-dfm-20261211.csv",
                 HistoryStore.detailName("20261211", "com.tencent.tmgp.dfm", false));
-        eq("history/summary_name_same_day", "fps-summary-20261211.csv",
-                HistoryStore.summaryName("20261211", "20261211"));
-        eq("history/summary_name_range", "fps-summary-20261207-20261211.csv",
-                HistoryStore.summaryName("20261207", "20261211"));
+        eq("history/summary_name_same_day", "fps-summary-all-20261211.csv",
+                HistoryStore.summaryName("20261211", "20261211", "all", false));
+        eq("history/summary_name_range", "fps-summary-dfm-20261207-20261211.csv",
+                HistoryStore.summaryName("20261207", "20261211", "dfm", false));
+        eq("history/summary_name_low", "fps-summary-dfm-20261211-low.csv",
+                HistoryStore.summaryName("20261211", "20261211", "dfm", true));
         eq("history/session_name", "fps-dfm-20261211-1500.csv",
                 HistoryStore.sessionName("20261211", "com.tencent.tmgp.dfm", "15:00:00"));
     }

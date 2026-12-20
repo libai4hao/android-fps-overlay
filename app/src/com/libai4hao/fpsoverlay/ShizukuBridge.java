@@ -2,11 +2,11 @@ package com.libai4hao.fpsoverlay;
 
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 
@@ -20,10 +20,17 @@ import rikka.shizuku.Shizuku;
  * 为什么不是把脚本放进 App 私有目录：
  * Shizuku 的进程跑在 shell（uid 2000）下，而 App 私有目录是 0700 + app uid，
  * shell 连穿越都不行（真机 `ls -ld /data/user/0/<pkg>` 直接 Permission denied），
- * SELinux 的 app_data_file 也不对 shell 域开放。所以脚本先释放到 external files
- * （shell 与 App 都能读写，采集脚本本来就在往这里写 fps.txt），再由 shell 复制到
- * /data/local/tmp —— 那里是脚本里写死的路径，也是 fpsd_guard.sh 里 DAEMON_RE 锚定的
- * 位置，复制过去之后脚本一个字节都不用改，单实例自检与心跳判活全部照旧。
+ * SELinux 的 app_data_file 也不对 shell 域开放。
+ *
+ * 脚本怎么进 /data/local/tmp（1.8.2 起）：不落地 external files。1.8.0–1.8.1 先把 assets
+ * 释放到 external files/scripts/、再由 shell 身份 cp 过去——targetSdk 26、minSdk 26 的
+ * 设备在 Android 10 及以下，任何持有存储权限的应用都能写别的应用的 Android/data/<pkg>/，
+ * 在"释放"与"cp"之间换掉脚本就能借本 App 的 Shizuku 授权以 shell 身份执行代码。
+ * 现在每个脚本由 App 直接经 IShizukuService#newProcess 的 stdin 管道送进 shell：
+ * `cat > /data/local/tmp/<name>.new && chmod … && mv -f … <name>`，字节从 assets 到
+ * 目标文件不经过任何其他应用可写的目录；先写 .new 再改名，目标路径不会出现写了一半的脚本。
+ * 目标目录仍是 /data/local/tmp——那是脚本里写死的路径，也是 fpsd_guard.sh 里 DAEMON_RE
+ * 锚定的位置，写过去之后脚本一个字节都不用改，单实例自检与心跳判活全部照旧。
  *
  * 为什么不用 Shizuku.newProcess：
  * 13.1.5 的 rikka.shizuku.Shizuku 已经没有这个方法了（javap 全量方法表里没有），
@@ -113,43 +120,8 @@ final class ShizukuBridge {
         }
     }
 
-    /** scripts 释放目录：external files/scripts/，shell 可读 */
-    static File scriptsDir(Context ctx) {
-        return new File(OverlayService.dataDir(ctx), "scripts");
-    }
-
-    /**
-     * 把 assets 里的脚本释放到 external files/scripts/。
-     * 内容一样就不重写（避免每次进设置页都动 FUSE）；返回实际写入的文件数。
-     * 失败（目录建不出来、空间满）时抛异常，由调用方转成一句人话。
-     */
-    static int syncScripts(Context ctx) throws Exception {
-        File dir = scriptsDir(ctx);
-        if (!dir.exists() && !dir.mkdirs()) throw new Exception("建不出脚本目录：" + dir);
-        int written = 0;
-        byte[] buf = new byte[4096];
-        for (String name : SCRIPTS) {
-            byte[] want = readAsset(ctx, name);
-            File out = new File(dir, name);
-            if (out.isFile() && out.length() == want.length && sameContent(out, want)) {
-                // 内容没变就不重写（避免每次进来都动 FUSE），但可读位还是要保证：
-                // 上一版在这里直接 continue，外部把权限改坏之后 cp 会以 exit 2 失败，
-                // 报出来是"执行失败（退出码 2）"，看不出是权限问题。
-                out.setReadable(true, false);
-                continue;
-            }
-            FileOutputStream fo = new FileOutputStream(out);
-            try {
-                fo.write(want);
-                fo.flush();
-            } finally {
-                fo.close();
-            }
-            out.setReadable(true, false);
-            written++;
-        }
-        return written;
-    }
+    /** 单个脚本经 stdin 写入的等待上限：脚本最大 ~48KB，正常几十毫秒，给足余量 */
+    private static final long SCRIPT_WRITE_TIMEOUT_MS = 5000;
 
     /**
      * 启动结果。以前只返回一句话，设置页无从判断成败，于是在"采集根本没起来"的时候
@@ -167,32 +139,36 @@ final class ShizukuBridge {
     }
 
     /**
-     * 释放脚本 → 复制到 /data/local/tmp → 起守护。必须在后台线程调用。
+     * 经 stdin 把脚本送到 /data/local/tmp → 起守护。必须在后台线程调用。
      * 返回一句给人看的结果（成功也说一句，设置页直接显示）+ 成败标记。
      */
     static StartResult start(Context ctx) {
         if (state(ctx) != State.READY) return new StartResult(false, "Shizuku " + stateText(state(ctx)) + "，未执行");
-        File dir;
-        try {
-            int n = syncScripts(ctx);
-            dir = scriptsDir(ctx);
-            Log.i(TAG, "shizuku: 脚本已同步，写入 " + n + " 个，目录 " + dir);
-        } catch (Throwable t) {
-            return new StartResult(false, "释放脚本失败：" + t.getMessage());
+        // 先把 assets 全部读进内存：任何一个包内资源缺失都在动 /data/local/tmp 之前报出来
+        java.util.List<String> names = new java.util.ArrayList<String>();
+        java.util.List<byte[]> blobs = new java.util.ArrayList<byte[]>();
+        for (String name : SCRIPTS) {
+            try {
+                blobs.add(readAsset(ctx, name));
+                names.add(name);
+            } catch (Throwable t) {
+                return new StartResult(false, "读取脚本失败：" + name + "（" + t.getMessage() + "）");
+            }
         }
-
-        String src = dir.getAbsolutePath();
         // 用户是主动点「启动采集」：先把 collect.txt 置回 on，否则新 guard 看到 off
         // 会在第一轮就自己退出，界面上"启动成功"但采集没起来。
         PosFile.save(OverlayService.dataDir(ctx), "collect.txt", "on");
-        StringBuilder sb = new StringBuilder();
-        sb.append("cd ").append(TMP_DIR).append(" || exit 9; ");
-        for (String name : SCRIPTS) {
-            sb.append("cp -f '").append(src).append('/').append(name).append("' . || exit 2; ");
+        // 逐个经 stdin 写入：sh 可执行、awk 只被 -f 读但 644 更接近 pc 端 push 的结果
+        for (int i = 0; i < names.size(); i++) {
+            String name = names.get(i);
+            String mode = name.endsWith(".sh") ? "755" : "644";
+            int code = writeScript(name, blobs.get(i), mode);
+            if (code != 0) {
+                return new StartResult(false, "写入脚本失败：" + name + "（退出码 " + code + "）");
+            }
         }
-        // sh 要可执行；awk 只被 -f 读，但 644 更接近 pc 端 push 的结果
-        sb.append("chmod 755 fpsd.sh fpsd_guard.sh || exit 3; ");
-        sb.append("chmod 644 timestats.awk select_layer.awk fps_delta.awk top_activity.awk frame_pct.awk jank_delta.awk || exit 4; ");
+
+        StringBuilder sb = new StringBuilder();
         // 先收掉可能残留的旧 guard 和旧采集进程：只杀 guard 的话，旧 fpsd 还在跑，
         // 新 guard 见"采集进程在"就不重启，界面上心跳照跳、看着像"已启动"，
         // 实际跑的还是上一代脚本（包名/算法全是旧的）。1.7.9 修。
@@ -217,7 +193,7 @@ final class ShizukuBridge {
         long beforeMod = beatModified();
         int code = runShell(sb.toString(), 8000);
         if (code != 0) return new StartResult(false, "执行失败（退出码 " + code + "）");
-        // 退出码只代表 cp/chmod 成功；守护真的起来要看心跳"前进"。
+        // 退出码只代表脚本写入（cat/chmod/mv）成功；守护真的起来要看心跳"前进"。
         // 只看 age <= 3s 分不清两件事：旧 guard 还在跑时心跳本来就新鲜，
         // 会把本次启动失败（setsid 没起来）报成成功。
         if (waitBeatAdvance(beforeMod, 6000)) {
@@ -264,6 +240,47 @@ final class ShizukuBridge {
     }
 
     /**
+     * 经 stdin 管道把一个脚本写到 /data/local/tmp/<name>，返回退出码（异常统一 -1）。
+     *
+     * 命令只有 cat / chmod / mv：内容从 binder 的 fd 直接进 cat，先落到 <name>.new，
+     * 设好权限（755 或 644）再改名覆盖——chmod 改的是 .new，目标一出现权限就已经就位；
+     * 中途失败也只会留下 <name>.new，不会留下半截的 <name>。不经过 external files，
+     * 别的应用没有可乘之机（见类注释）。
+     */
+    private static int writeScript(String name, byte[] data, String mode) {
+        String dst = TMP_DIR + "/" + name;
+        String tmp = dst + ".new";
+        String cmd = "cat > " + tmp + " && chmod " + mode + " " + tmp + " && mv -f " + tmp + " " + dst;
+        IRemoteProcess p = null;
+        try {
+            IShizukuService svc = IShizukuService.Stub.asInterface(Shizuku.getBinder());
+            if (svc == null) return -1;
+            p = svc.newProcess(new String[]{"sh", "-c", cmd}, null, null);
+            if (p == null) return -1;
+            // IShizukuService#newProcess 返回的远端进程，getOutputStream() 给的是 stdin 的
+            // ParcelFileDescriptor（不是 OutputStream，1.8.2 编译期确认），包一层文件流写入
+            ParcelFileDescriptor pfd = p.getOutputStream();
+            if (pfd == null) return -1;
+            FileOutputStream os = new FileOutputStream(pfd.getFileDescriptor());
+            try {
+                os.write(data);
+                os.flush();
+            } finally {
+                try { os.close(); } catch (Throwable ignored) { }
+                try { pfd.close(); } catch (Throwable ignored) { }
+            }
+            if (p.waitForTimeout(SCRIPT_WRITE_TIMEOUT_MS, "ms")) return p.exitValue();
+            Log.w(TAG, "shizuku: 写入脚本超时 " + name);
+            return -2;
+        } catch (Throwable t) {
+            Log.w(TAG, "shizuku: 写入脚本失败 " + name + ": " + t);
+            return -1;
+        } finally {
+            try { if (p != null) p.destroy(); } catch (Throwable ignored) { }
+        }
+    }
+
+    /**
      * 在 Shizuku 的 shell 身份下跑一条命令，返回退出码（异常统一 -1）。
      * 输出不读回：命令本身已经用 exit code 分段，读输出要额外线程，收益不大。
      */
@@ -299,29 +316,6 @@ final class ShizukuBridge {
             return bos.toByteArray();
         } finally {
             is.close();
-        }
-    }
-
-    private static boolean sameContent(File f, byte[] want) {
-        if (f.length() != want.length) return false;
-        FileInputStream is = null;
-        try {
-            is = new FileInputStream(f);
-            byte[] buf = new byte[4096];
-            int off = 0;
-            while (off < want.length) {
-                int len = is.read(buf, 0, Math.min(buf.length, want.length - off));
-                if (len <= 0) return false;
-                for (int i = 0; i < len; i++) {
-                    if (buf[i] != want[off + i]) return false;
-                }
-                off += len;
-            }
-            return true;
-        } catch (Throwable t) {
-            return false;
-        } finally {
-            try { if (is != null) is.close(); } catch (Throwable ignored) { }
         }
     }
 }

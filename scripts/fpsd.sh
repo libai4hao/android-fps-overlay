@@ -13,6 +13,8 @@
 #                                                  温度来源是 BAT / SOC / CPU（1.7.7 起）
 #   /data/local/tmp/fps.txt                        同一份内容的镜像（0644，App 优先读）
 #   /data/local/tmp/fpsd.beat                      采集心跳，每拍无条件刷新，给守护脚本判活
+#   /data/local/tmp/fpsd.ver                       脚本版本（SCRIPT_VER，0644）：App 设置页拿它和
+#                                                  App versionName 比对，不一致提示"采集脚本需重新部署"（1.8.2 起）
 #   /data/local/tmp/fpsd-hist.txt                  最近 10 拍的直方图窗口（算 P95 用）
 #   /data/local/tmp/fpsd.pid                       当前采集进程 pid（单实例自检）
 #   /sdcard/Android/data/<APP_PKG>/files/history/fps-YYYYMMDD.csv   同一行双写一份，App 历史页读它
@@ -20,6 +22,10 @@
 #       time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg（十列，口径见 docs/data-format.md）
 
 # ======== 配置 ========
+# 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
+# 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
+# /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
+SCRIPT_VER=1.8.2
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
@@ -93,6 +99,8 @@ TMP2=/data/local/tmp/fps.txt.tmp
 # 发布链路坏掉时会把"进程活着但写不出去"误判成"进程卡死"，而两份输出只更新了一份时
 # 又会被判成健康。
 BEAT=/data/local/tmp/fpsd.beat
+# 脚本版本标记文件（见顶部 SCRIPT_VER）：给 App 设置页读，判断采集脚本是否跟上了 APK
+VER=/data/local/tmp/fpsd.ver
 LOGDIR=/sdcard/Download/DFM-FPS
 # App 侧历史（1.5.0 起）：同一行再写一份到 external files 的 history/，App 直接读这里——
 # 存不用碰分区存储、不用申请任何权限。Download 那份留给人看（Excel / 电脑端工具）。
@@ -644,6 +652,9 @@ trap cleanup EXIT
 trap 'exit 0' INT TERM HUP
 
 echo "$(date +%T) daemon start pid=$$" >> "$SLOG"
+# 脚本版本落盘：在确认自己是唯一采集进程之后才写（前面单实例自检退出的老进程不动它）
+echo "$SCRIPT_VER" > "$VER" 2>/dev/null
+chmod 644 "$VER" 2>/dev/null
 # TimeStats 关着时 dump 里一个图层都没有：snap 恒为空 -> 帧差恒不成立 -> zeros 不涨 ->
 # need_clear 永远不触发，下面那唯一一处 -enable 也就永远走不到。启动时无条件开一次：
 # 已开启时 enable() 是空操作，不会清计数。

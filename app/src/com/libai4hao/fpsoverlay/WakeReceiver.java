@@ -33,12 +33,19 @@ public class WakeReceiver extends BroadcastReceiver {
         // 走这个入口不需要界，但进程被 ROM 冻结时广播本身可能收不到，脚本侧要留 am start 的退路。
         String pos = intent.getStringExtra("pos");
         if (pos != null) {
-            // 先落盘再送命令：install-apk 恢复位置时 App 刚装完、服务未必起得来
-            // （后台 startForegroundService 会被限），但写文件这件事收广播就能做。
-            // 与 Service 那边重复写一次没关系：同样的值、原子写、命令本来就很稀疏。
-            PosFile.Result r = PosFile.save(OverlayService.dataDir(ctx), pos);
-            if (r != PosFile.Result.OK) Log.w("FpsOverlay", "wake: pos.txt 没写成功：" + pos + "（" + r + "）");
-            svc.putExtra("pos", pos);
+            // 白名单校验（1.8.2 起）：虽然只有 shell/root 发得进这个广播，也不把任意字符串
+            // 原样写进 pos.txt——超长串、多行内容会把位置文件写坏，还会被 guard / 设置页 /
+            // 历史导出当成合法位置读走。不认识的命令直接忽略（广播本身仍按"唤醒"处理）。
+            if (!PosFile.isValidPos(pos)) {
+                Log.w("FpsOverlay", "wake: 忽略非法 pos 命令（不在白名单里）");
+            } else {
+                // 先落盘再送命令：install-apk 恢复位置时 App 刚装完、服务未必起得来
+                // （后台 startForegroundService 会被限），但写文件这件事收广播就能做。
+                // 与 Service 那边重复写一次没关系：同样的值、原子写、命令本来就很稀疏。
+                PosFile.Result r = PosFile.save(OverlayService.dataDir(ctx), pos);
+                if (r != PosFile.Result.OK) Log.w("FpsOverlay", "wake: pos.txt 没写成功：" + pos + "（" + r + "）");
+                svc.putExtra("pos", pos);
+            }
         }
         try {
             if (Build.VERSION.SDK_INT >= 26) {
