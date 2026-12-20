@@ -36,6 +36,7 @@ public final class Tests {
             fpsColor();
             overlayBeat();
             readInterval();
+            overlayLayout();
             historyParse();
             historySessions();
             historyLow();
@@ -341,6 +342,74 @@ public final class Tests {
         eq("readInterval/active", 500L, Reading.readIntervalMs(60));
         eq("readInterval/zero_is_active", 500L, Reading.readIntervalMs(0));
         eq("readInterval/idle", 2000L, Reading.readIntervalMs(-1));
+    }
+
+    /**
+     * 窗口几何统一同步（1.8.4 外审复核）：位置与紧凑/展开作为一个状态同步；
+     * 更新失败保留期望几何并按 500ms→4s 退避重试，恢复后新位置最终生效
+     * （旧 applyPos 失败时 curPos 已变，后续同位置样本被相等判断挡掉，窗口停在旧位置）。
+     */
+    private static void overlayLayout() {
+        OverlayLayout.Geometry tl = OverlayLayout.geometry("top_left", false);
+        eq("overlayLayout/top_left_gravity", OverlayLayout.GRAVITY_TOP_LEFT, tl.gravity);
+        eq("overlayLayout/top_left_x", 6, tl.xDp);
+        eq("overlayLayout/top_left_y", 3, tl.yDp);
+        OverlayLayout.Geometry tr = OverlayLayout.geometry("top_right", false);
+        eq("overlayLayout/top_right_gravity", OverlayLayout.GRAVITY_TOP_RIGHT, tr.gravity);
+        OverlayLayout.Geometry bl = OverlayLayout.geometry("bottom_left", true);
+        eq("overlayLayout/bottom_left_y", 16, bl.yDp);
+        ok("overlayLayout/bottom_left_compact", bl.compact);
+        OverlayLayout.Geometry br = OverlayLayout.geometry("bottom_right", false);
+        eq("overlayLayout/bottom_right_gravity", OverlayLayout.GRAVITY_BOTTOM_RIGHT, br.gravity);
+        OverlayLayout.Geometry tc = OverlayLayout.geometry("top_center", false);
+        eq("overlayLayout/top_center_gravity", OverlayLayout.GRAVITY_TOP_CENTER, tc.gravity);
+        eq("overlayLayout/top_center_x", 0, tc.xDp);
+        OverlayLayout.Geometry mr = OverlayLayout.geometry("mid_right", false);
+        eq("overlayLayout/mid_right_gravity", OverlayLayout.GRAVITY_MID_RIGHT, mr.gravity);
+        eq("overlayLayout/mid_right_y", 0, mr.yDp);
+        OverlayLayout.Geometry fb = OverlayLayout.geometry("garbage", false);
+        eq("overlayLayout/unknown_falls_back", "top_left", fb.pos);
+
+        OverlayLayout l = new OverlayLayout("top_left", true);
+        l.markSynced();
+        ok("overlayLayout/synced_not_due", !l.due(1000));
+        l.wantCompact(true);
+        l.wantPos("top_left");
+        ok("overlayLayout/same_state_noop", !l.due(1000));
+
+        // 位置更新失败一次：窗口仍停在旧位置，但期望几何不变；退避到点重试成功后新位置生效
+        long t = 1000;
+        l.wantPos("bottom_right");
+        ok("overlayLayout/pos_change_due", l.due(t));
+        String applied = "top_left";
+        l.markFailed(t); // 第一次 updateViewLayout 抛异常，窗口实际位置未变
+        ok("overlayLayout/fail_keeps_desired", "bottom_right".equals(l.desired().pos));
+        ok("overlayLayout/fail_backoff_500", !l.due(t + 499) && l.due(t + 500));
+        if (l.due(t + 500)) { applied = l.desired().pos; l.markSynced(); } // 窗口恢复后重试成功
+        ok("overlayLayout/retry_applies_new_pos", "bottom_right".equals(applied) && l.synced() && !l.due(t + 500));
+
+        // 连续失败退避翻倍，封顶 4s
+        l.wantPos("mid_right");
+        l.markFailed(0);       // 500
+        ok("overlayLayout/backoff_first", !l.due(499) && l.due(500));
+        l.markFailed(500);     // 1000 → 1500
+        ok("overlayLayout/backoff_double", !l.due(1499) && l.due(1500));
+        l.markFailed(1500);    // 2000 → 3500
+        ok("overlayLayout/backoff_quad", !l.due(3499) && l.due(3500));
+        l.markFailed(3500);    // 4000 → 7500
+        ok("overlayLayout/backoff_cap", !l.due(7499) && l.due(7500));
+        l.markFailed(7500);    // 4000 → 11500
+        ok("overlayLayout/backoff_cap_stays", !l.due(11499) && l.due(11500));
+        l.wantPos("bottom_left");
+        ok("overlayLayout/new_pos_resets_backoff", l.due(7500));
+
+        // 紧凑/展开切换失败同样保留期望态并重试（1.8.4 review 的 layoutSynced 覆盖路径）
+        OverlayLayout c = new OverlayLayout("top_left", true);
+        c.markSynced();
+        c.wantCompact(false);
+        ok("overlayLayout/compact_change_due", c.due(0) && !c.desired().compact);
+        c.markFailed(0);
+        ok("overlayLayout/compact_fail_keeps", !c.desired().compact && !c.due(499) && c.due(500));
     }
 
     /**

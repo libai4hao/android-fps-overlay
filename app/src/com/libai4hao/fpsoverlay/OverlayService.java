@@ -64,10 +64,11 @@ public class OverlayService extends Service {
     private View root;
     private WindowManager.LayoutParams lp;
     private GradientDrawable boxBg;
-    /** 无读数时收起成 1×1 透明可见窗口（防 ColorOS 等 ROM 把无可见窗口的 App 冻进 freezer） */
-    private boolean compact = true;
-    /** compact 对应的 WindowManager.LayoutParams 是否已成功生效；updateViewLayout 失败时下拍重试 */
-    private boolean layoutSynced;
+    /**
+     * 窗口几何（位置 + 无读数时收起的 1×1 透明可见占位，防 ColorOS 等 ROM 把无可见窗口的
+     * App 冻进 freezer）与失败重试节奏；只在主线程读写。
+     */
+    private final OverlayLayout layout = new OverlayLayout("top_left", true);
     private TextView tvFps;
     /** 第二行：帧间隔 P95 / 卡顿占比 / 电池温度，只在标准与图表档显示 */
     private TextView tvMeta;
@@ -183,6 +184,9 @@ public class OverlayService extends Service {
                     if (stalled) { stalled = false; applied = null; }   // 恢复后强制重刷一次
                     apply(s);
                 }
+                // 位置/尺寸统一同步：上次 updateViewLayout 失败的话，按退避到点后在这里重试。
+                // 必须放在 apply(s) 之外：内容没变时 apply 会因 sameAs 早退，失败的重试不能被它挡掉。
+                ensureWindowSynced(now);
                 // 每 30 秒留一条心跳：真机排查时能立刻判断 handler 是否还活着
                 if (++beats % 60 == 0) Log.d(TAG, "心跳 " + beats + " attached=" + attached);
             } catch (Throwable t) {
@@ -243,7 +247,8 @@ public class OverlayService extends Service {
             // 没挂载时也要把 lp 更新掉：授权是异步的（addRetry 每 3s 重试一次），
             // 那时 addView 用的就是 lp。只改 curPos 会让浮层停在默认位置，而 pos.txt 里
             // 写的是同一个值，usePos 的相等判断恒成立，之后也不会自己纠正。
-            applyPos(pos, attached);
+            layout.wantPos(pos);
+            syncWindowLayout();
             return START_STICKY;
         }
         return START_STICKY;
@@ -426,30 +431,52 @@ public class OverlayService extends Service {
         // ColorOS / HyperOS 会把 App 进程冻进 freezer；进入对局后 fpsd 刚写出第一份读数时
         // 进程已经冻住，tick 无法回调，浮层永远出不来，只能靠抢焦点把游戏切走才能解冻。
         // 现在始终保留一个 1×1 透明、不可聚焦不可触摸的可见窗口占位（pos=off 时整个服务退出）。
-        compact = true;
-        layoutSynced = false;
-        root.setVisibility(View.VISIBLE);
-        root.setBackground(null);
-        root.setPadding(0, 0, 0, 0);
-        lp.width = 1;
-        lp.height = 1;
+        // 位置与紧凑/展开由 OverlayLayout 统一管理：addView 前先把期望几何写进 lp。
         curPos = read("pos.txt", "top_left");
-        applyPos(curPos, false);
+        layout.wantPos(curPos);
+        layout.wantCompact(true);
         tryAddView();
     }
 
     /**
-     * 无读数时把悬浮窗收成 1×1 透明可见窗口，有读数时恢复气泡与点击穿透。
-     * 关键不是尺寸而是 {@code View.VISIBLE}：窗口只要可见，前台服务进程就有可见窗口，
-     * ROM 不再按"后台无窗口缓存进程"冻结它；1×1 且无背景，肉眼不可见、也不拦截触摸。
+     * 位置与紧凑/展开走同一个入口：先把期望几何写进 LayoutParams 与 root 外观，再 updateViewLayout。
+     * 失败不丢期望态（layout.desired 保留新值），由 markFailed 排退避重试，tick 每拍 ensureWindowSynced；
+     * 未挂载时只更新 lp，等 tryAddView 用最新参数挂载。
      */
-    private void setCompactWindow(boolean wantCompact) {
+    private void syncWindowLayout() {
         if (root == null || lp == null) return;
-        // 已同步过就省掉每秒一次的 updateViewLayout；上次失败（layoutSynced=false）则下拍必须重试，
-        // 否则 showReading 时一次瞬时异常会把窗口永远留在 1×1（后续 sameAs 早退不再进这里）。
-        if (compact == wantCompact && (layoutSynced || !attached)) return;
-        compact = wantCompact;
-        if (wantCompact) {
+        applyGeometry();
+        if (!attached || wm == null) return;
+        try {
+            wm.updateViewLayout(root, lp);
+            layout.markSynced();
+        } catch (Throwable t) {
+            layout.markFailed(SystemClock.elapsedRealtime());
+            OverlayLayout.Geometry g = layout.desired();
+            Log.w(TAG, "updateViewLayout 失败（pos=" + g.pos + " compact=" + g.compact + "），稍后重试", t);
+        }
+    }
+
+    /** tick 里每拍调用：上次 updateViewLayout 失败且退避到点就重试，直到生效 */
+    private void ensureWindowSynced(long now) {
+        if (!attached || wm == null || root == null || lp == null) return;
+        if (layout.due(now)) syncWindowLayout();
+    }
+
+    /** 把期望几何写进 lp 与 root 外观（只改内存参数，不触发 WindowManager 调用） */
+    private void applyGeometry() {
+        OverlayLayout.Geometry g = layout.desired();
+        int gravity;
+        if (g.gravity == OverlayLayout.GRAVITY_TOP_RIGHT) gravity = Gravity.TOP | Gravity.RIGHT;
+        else if (g.gravity == OverlayLayout.GRAVITY_BOTTOM_LEFT) gravity = Gravity.BOTTOM | Gravity.LEFT;
+        else if (g.gravity == OverlayLayout.GRAVITY_BOTTOM_RIGHT) gravity = Gravity.BOTTOM | Gravity.RIGHT;
+        else if (g.gravity == OverlayLayout.GRAVITY_TOP_CENTER) gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        else if (g.gravity == OverlayLayout.GRAVITY_MID_RIGHT) gravity = Gravity.CENTER_VERTICAL | Gravity.RIGHT;
+        else gravity = Gravity.TOP | Gravity.LEFT;
+        lp.gravity = gravity;
+        lp.x = dp(g.xDp);
+        lp.y = dp(g.yDp);
+        if (g.compact) {
             lp.width = 1;
             lp.height = 1;
             root.setBackground(null);
@@ -461,26 +488,28 @@ public class OverlayService extends Service {
             root.setPadding(dp(5), dp(1), dp(5), dp(2));
         }
         root.setVisibility(View.VISIBLE);
-        if (!attached || wm == null) {
-            layoutSynced = false;
-            return;
-        }
-        try {
-            wm.updateViewLayout(root, lp);
-            layoutSynced = true;
-        } catch (Throwable t) {
-            layoutSynced = false;
-            Log.w(TAG, "updateViewLayout 失败", t);
-        }
+    }
+
+    /**
+     * 无读数时把悬浮窗收成 1×1 透明可见窗口，有读数时恢复气泡。
+     * 关键不是尺寸而是 {@code View.VISIBLE}：窗口只要可见，前台服务进程就有可见窗口，
+     * ROM 不再按"后台无窗口缓存进程"冻结它；1×1 且无背景，肉眼不可见、也不拦截触摸。
+     * 与位置共用 syncWindowLayout：同状态不重复调用；上次失败则交给 ensureWindowSynced 按退避重试。
+     */
+    private void setCompactWindow(boolean wantCompact) {
+        if (root == null || lp == null) return;
+        layout.wantCompact(wantCompact);
+        if (layout.due(SystemClock.elapsedRealtime())) syncWindowLayout();
     }
 
     /** 加不上就重试：没授权时 addView 一定失败，用户去打开开关后不该还得手动重启服务 */
     private void tryAddView() {
         if (attached || stopping) return;
+        applyGeometry();     // 未挂载期间位置/紧凑可能已变，addView 必须用最新 lp
         try {
             wm.addView(root, lp);
             attached = true;
-            layoutSynced = true;
+            layout.markSynced();
             addRetry = 0;
             Log.i(TAG, "浮层已挂载，pos=" + curPos);
         } catch (Throwable t) {
@@ -488,23 +517,6 @@ public class OverlayService extends Service {
             Log.w(TAG, "addView 失败（第 " + (addRetry + 1) + " 次），多半是没给悬浮窗权限", t);
             h.removeCallbacks(addRetryTask);
             h.postDelayed(addRetryTask, ADD_RETRY_MS);
-        }
-    }
-
-    private void applyPos(String pos, boolean update) {
-        int g;
-        int x = 0, y = 0;
-        if ("top_right".equals(pos)) { g = Gravity.TOP | Gravity.RIGHT; x = dp(6); y = dp(3); }
-        else if ("bottom_left".equals(pos)) { g = Gravity.BOTTOM | Gravity.LEFT; x = dp(6); y = dp(16); }
-        else if ("bottom_right".equals(pos)) { g = Gravity.BOTTOM | Gravity.RIGHT; x = dp(6); y = dp(16); }
-        else if ("top_center".equals(pos)) { g = Gravity.TOP | Gravity.CENTER_HORIZONTAL; y = dp(3); }
-        else if ("mid_right".equals(pos)) { g = Gravity.CENTER_VERTICAL | Gravity.RIGHT; x = dp(6); }
-        else { g = Gravity.TOP | Gravity.LEFT; x = dp(6); y = dp(3); }
-        lp.gravity = g;
-        lp.x = x;
-        lp.y = y;
-        if (update && attached) {
-            try { wm.updateViewLayout(root, lp); } catch (Throwable t) { Log.w(TAG, "updateViewLayout 失败", t); }
         }
     }
 
@@ -520,7 +532,8 @@ public class OverlayService extends Service {
         if (pos.equals(curPos)) return false;
         Log.i(TAG, "位置切换 " + curPos + " -> " + pos);
         curPos = pos;
-        applyPos(pos, true);
+        layout.wantPos(pos);
+        syncWindowLayout();
         return false;
     }
 

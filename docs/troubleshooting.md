@@ -170,7 +170,7 @@ adb logcat -v time -s RefreshRate:V OplusVrrScenePolicy:V DisplayModeDirector:V 
 | 想看它到底哪一步失败 | `adb logcat -s FpsOverlay`：`addView 失败` / `浮层已挂载` / `隐藏浮层：原因` 都有 |
 | 用 `appops set` 想绕过 | 不行，shell（uid 2000）没有 `MANAGE_APP_OPS_MODES`，会抛 SecurityException，必须走 UI |
 | 在权限设置页/安装器里看不到 | 系统对敏感界面强制隐藏第三方悬浮窗，防点击劫持，退出这些界面即恢复 |
-| 窗口有了但被状态栏压住 | 换到左右下角，或改 `OverlayService.applyPos` 的 `y` 偏移 |
+| 窗口有了但被状态栏压住 | 换到左右下角，或改 `OverlayLayout.geometry` 的 `y` 偏移 |
 
 ## 点了「关闭浮层」又自己回来了
 

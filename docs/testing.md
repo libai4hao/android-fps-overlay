@@ -8,10 +8,10 @@
 | --- | --- | --- | --- |
 | awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、脚本语法与换行 |
 | Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测、GitHub 发布直链 / sha256 文本 / 悬浮窗 appops 输出（1.8.0）、Shizuku 依赖清单与 libs/README 对照 / 缺件与哈希自检（1.8.2 外审复核） |
-| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界、颜色分档（1.8.2）、共享目录回退、pos.txt 与 mode.txt 原子写（含可注入失败：覆盖失败不丢旧值，1.8.2 外审复核）、pos 白名单（1.8.2）、读线程轮询间隔（活跃 500ms / 空闲 2000ms，1.8.2 性能项）、历史切局 / 对局与前台双口径 / 场外时长按时间跨度 / 导出文件名（含汇总文件名的筛选后缀，1.8.2）、应用内更新的版本比较 / sha256 / 大小格式（1.8.0）/ 包名与版本核对（1.8.2 外审复核）、Android 17 Shizuku 降级文案与点击提示（1.8.2 外审复核） |
+| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界、颜色分档（1.8.2）、共享目录回退、pos.txt 与 mode.txt 原子写（含可注入失败：覆盖失败不丢旧值，1.8.2 外审复核）、pos 白名单（1.8.2）、读线程轮询间隔（活跃 500ms / 空闲 2000ms，1.8.2 性能项）、历史切局 / 对局与前台双口径 / 场外时长按时间跨度 / 导出文件名（含汇总文件名的筛选后缀，1.8.2）、应用内更新的版本比较 / sha256 / 大小格式（1.8.0）/ 包名与版本核对（1.8.2 外审复核）、Android 17 Shizuku 降级文案与点击提示（1.8.2 外审复核）、窗口几何统一同步与失败退避重试（1.8.4 外审复核） |
 | 真机冒烟 | `tools/start-mobile.ps1` 第 5 步、`tools/verify-device.ps1` | 一台手机 | 部署自检（进程、守护、窗口、读数新鲜度 ≤6 秒；读数是 `--` 时按设计不刷新，不判新鲜度）；回归冒烟（心跳前进、`attached`、关闭不复活、恢复） |
 
-Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、颜色分档、目录回退）、`PosFile`（原子写 pos.txt 与 mode.txt、可恢复替换、`isValidPos` 白名单）、`HistoryStore`（解析 / 切局 / 低帧 / 双口径统计 / 导出文件名）、`UpdatePolicy`（1.8.0：版本比较 / sha256 校验和 / 大小格式；1.8.2：发布证书指纹、包名与版本核对）与 `ShizukuPolicy`（1.8.2：Android 17 降级文案与点击提示）不 import 任何 `android.*`，单独用 `javac` 编这几个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
+Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、颜色分档、目录回退）、`OverlayLayout`（窗口几何与失败退避重试，1.8.4 外审复核）、`PosFile`（原子写 pos.txt 与 mode.txt、可恢复替换、`isValidPos` 白名单）、`HistoryStore`（解析 / 切局 / 低帧 / 双口径统计 / 导出文件名）、`UpdatePolicy`（1.8.0：版本比较 / sha256 校验和 / 大小格式；1.8.2：发布证书指纹、包名与版本核对）与 `ShizukuPolicy`（1.8.2：Android 17 降级文案与点击提示）不 import 任何 `android.*`，单独用 `javac` 编这几个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
 
 ## 解析器的契约
 
@@ -117,8 +117,9 @@ Pester 侧（101 条）：
 - 历史迁移的五个纯函数：日期识别只认 `fps-` + 8 位数字 + `.csv`（`fps-2026.csv`、`fps-2026121.csv`、`notes-fps-…` 一律 `$null`，不靠名字猜日期）；导入名 `-import` / `-import-2` 顺延且不占用采集侧的 `-v1` / `-2`；每天的源文件排成一个计划、跳过非历史文件、目标里已有的名字不重用；前五列拼 key 让九列与十列文件的同一拍相等（表头、空行、列数不够返回 `$null`）；按目标目录已有行与源内自比去重，重复跑返回 0 行、坏行计入丢弃
 - 应用内更新 / 一键安装的纯函数（1.8.0）：GitHub 发布直链（`latest` 与指定标签两种形态；仓库名带 `..`、不是 `owner/repo`、标签或资产名想拼路径都抛错）；sha256 侧车文本取首 token、大写转小写，太短 / 非十六进制 / 空 / `$null` 一律空串（调用方据此拒装）；`appops get … SYSTEM_ALERT_WINDOW` 输出只认 `allow`（`deny` / `ignore` / `No operations.` / 空 都不算授权）
 
-Java 侧（318 条，不需要设备与 `android.jar`）：
+Java 侧（344 条，不需要设备与 `android.jar`）：
 
+- `OverlayLayout`（1.8.4 外审复核）：六档位置的 gravity / dp 偏移与旧 `applyPos` 一致（未知值退 `top_left`）；同位置 / 同紧凑态重复设置不触发同步；位置更新失败保留期望几何，按 500ms→1000→2000→4000 封顶退避重试，恢复后新位置最终生效；新位置到来立即重置退避；紧凑/展开更新失败同样保留期望态并重试
 - `Reading.readIntervalMs`（1.8.2 性能项）：有读数（`fps ≥ 0`，含 `0` 卡死读数）返回 500ms，空闲（`fps = -1`，即 `--` / 读数过期 / 无文件）返回 2000ms——读线程据此退避，`overlay.state` 心跳仍每 2 秒写一次
 - `Reading.overlayBeat`（1.8.2）：overlay.state 实际是单行空格分隔 `beat=… attached=… retry=… stopping=… pos=…`，单行 / 只有 `beat=N` / 前导空白都能取到；缺 `beat=`、`xbeat=99`（非整 token）、`beat=` 空值、`beat=abc`、`null` 一律返回 -1。真机验证发现旧实现按整行 `substring(5)` 解析会被 ` attached=1…` 噎住，设置页「浮层服务」永远显示未运行
 
@@ -226,7 +227,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 35. Android 17 Shizuku 降级提示（1.8.2 外审复核）：`ShizukuPolicy` 的 `AUTH_BLOCKED_SDK = 37`、文案含「当前系统不支持授权」、有 `clickHint`；`SettingsActivity` 走 `ShizukuPolicy.stateText` / `ShizukuPolicy.clickHint` / `shzText(`；README / architecture / 设置页至少一处含该文案；Java 单测覆盖 `shizuku/blocked_no_permission` 与 `shizuku/click_blocked_hint`
 36. 依赖还原与构建前检查（1.8.2 外审复核）：`Common.ps1` 有 `Get-ShizukuDeps` / `Get-ShizukuDepStatus`；`tools/restore-deps.ps1` 校验 AAR 与 jar SHA-256 并抽 `classes.jar`；`build-apk.ps1` 在 `javac 编译 Java 源码` 之前调用 `Get-ShizukuDepStatus` 且报错含 `restore-deps.ps1`；libs/README、build.md、README 都提到 `restore-deps.ps1`
 37. 设计边界（1.8.2 外审复核）：`architecture.md` 与 README 写明不采集触摸 / 陀螺仪 / 网络，不能单凭 FPS 日志判断角色漂移根因
-38. 不抢焦点防冻结（1.8.4）：`AndroidManifest.xml` 的 `OverlayService` 必须 `exported="true"` 且挂 `android.permission.DUMP`；`OverlayService.java` 必须有 `setCompactWindow` / `lp.width = 1` / `layoutSynced` 且不再出现 `root.setVisibility(View.GONE)`；`fpsd_guard.sh` 必须走 `am start-foreground-service` / `start_overlay_service`，直接拉 `MainActivity` 的命令只允许保留在「进程缺失且不在对局」那一处兜底，对局中（`reading_active`）绝不出现；`start-mobile.ps1` 只在服务启动失败信息含 `not exported` / `Permission Denial` 等旧版本特征时才退回静默 Activity，其它失败保留「不退回静默 Activity」提示
+38. 不抢焦点防冻结（1.8.4）：`AndroidManifest.xml` 的 `OverlayService` 必须 `exported="true"` 且挂 `android.permission.DUMP`；`OverlayService.java` 必须有 `setCompactWindow` / `syncWindowLayout` / `ensureWindowSynced` / `layout.wantPos` / `layout.wantCompact` / `lp.width = 1`，不再出现 `applyPos` 与 `root.setVisibility(View.GONE)`；窗口几何统一在纯状态类 `OverlayLayout`（`geometry()` + `markFailed()` 退避重试），`Tests.java` 覆盖位置/紧凑更新失败后的重试恢复；`fpsd_guard.sh` 必须走 `am start-foreground-service` / `start_overlay_service`，直接拉 `MainActivity` 的命令只允许保留在「进程缺失且不在对局」那一处兜底，对局中（`reading_active`）绝不出现；`start-mobile.ps1` 只在服务启动失败信息含 `not exported` / `Permission Denial` 等旧版本特征时才退回静默 Activity，其它失败保留「不退回静默 Activity」提示
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

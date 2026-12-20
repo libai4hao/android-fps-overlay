@@ -57,7 +57,8 @@
      36. 依赖还原：tools/restore-deps.ps1 按固定 SHA-256 还原四个 jar，build-apk 在 javac 前自检并提示恢复
      37. 设计边界：文档写明不采集触摸 / 传感器 / 网络，不能单凭 FPS 日志判断角色漂移根因
      38. 不抢焦点防冻结（1.8.4）：OverlayService 导出 + DUMP 权限、无读数保持 1×1 可见占位不再 GONE，
-         guard 只有空闲兜底那一处静默拉 MainActivity，对局分支只走 start-foreground-service
+         窗口几何（位置+紧凑）统一走 OverlayLayout/syncWindowLayout、失败退避重试；guard 只有空闲兜底那一处
+         静默拉 MainActivity，对局分支只走 start-foreground-service
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -667,13 +668,24 @@ Check '设计边界：文档写明不采集触摸/传感器/网络，不能定�
 # ---------- 34 不抢焦点防冻结（1.8.4） ----------
 # 对局中 proc 缺失/冻结/服务失联只能无焦点拉起 OverlayService；旧版 am start MainActivity 会把
 # App 任务拉到前台、切走游戏并清 TimeStats。无读数时窗口必须保持可见占位（1×1），不能再 GONE。
+# 窗口几何（位置 + 紧凑/展开）统一走 OverlayLayout + syncWindowLayout，失败退避重试
+# （1.8.4 外审复核：旧 applyPos 失败后 curPos 已变，同位置样本被相等判断挡掉，窗口停在旧位置）。
 $manifestSrc = Read-Text 'app/AndroidManifest.xml'
 $svcNode = [regex]::Match($manifestSrc, '(?s)<service\s+android:name="\.OverlayService".*?</service>').Value
+$layoutSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/OverlayLayout.java'
+$layoutOk = ($layoutSrc -match 'markFailed') -and
+            ($layoutSrc -match 'RETRY_MAX_MS = 4000') -and
+            ($layoutSrc -match 'static Geometry geometry\(') -and
+            ($svc -match 'syncWindowLayout') -and ($svc -match 'ensureWindowSynced') -and
+            ($svc -match 'layout\.wantPos') -and ($svc -match 'layout\.wantCompact') -and
+            ($svc -notmatch 'applyPos') -and
+            ($javaTestSrc -match 'overlayLayout/retry_applies_new_pos') -and
+            ($javaTestSrc -match 'overlayLayout/backoff_cap_stays')
 $anchorOk = ($svcNode -match 'android:exported="true"') -and
             ($svcNode -match 'android:permission="android\.permission\.DUMP"') -and
             ($svc -match 'setCompactWindow') -and ($svc -match 'lp\.width = 1') -and
-            ($svc -match 'layoutSynced') -and
-            ($svc -notmatch 'root\.setVisibility\(View\.GONE\)')
+            ($svc -notmatch 'root\.setVisibility\(View\.GONE\)') -and
+            $layoutOk
 $guardSrc = Read-Text 'scripts/fpsd_guard.sh'
 $gSvcOk = ($guardSrc -match 'am start-foreground-service') -and
           ($guardSrc -match 'start_overlay_service')
@@ -687,7 +699,7 @@ $smOk = ($smSrc -match 'not exported\|Permission Denial\|SecurityException\|Requ
         ($smSrc -match '不退回静默 Activity')
 Check '不抢焦点防冻结（1.8.4）：OverlayService 导出+DUMP、无读数可见占位，guard 对局中不拉界面' `
     ($anchorOk -and $gSvcOk -and $gNoStealOk -and $smOk) `
-    "导出+DUMP=$($svcNode -match 'android:exported="true"') 占位=$($svc -match 'setCompactWindow') 重试=$($svc -match 'layoutSynced') guard服务=$gSvcOk amStart次数=$amStartCount start-mobile回退=$smOk"
+    "导出+DUMP=$($svcNode -match 'android:exported="true"') 占位=$($svc -match 'setCompactWindow') 几何同步重试=$layoutOk guard服务=$gSvcOk amStart次数=$amStartCount start-mobile回退=$smOk"
 
 Write-Host ''
 if ($failed -gt 0) {

@@ -52,6 +52,7 @@ if (-not $javac -or -not $java) {
 # 路径统一用 '/'：CI 在 Linux 上跑，反斜杠会被当成文件名的一部分
 $sources = @(
     'app/src/com/libai4hao/fpsoverlay/Reading.java',
+    'app/src/com/libai4hao/fpsoverlay/OverlayLayout.java',
     'app/src/com/libai4hao/fpsoverlay/PosFile.java',
     'app/src/com/libai4hao/fpsoverlay/HistoryStore.java',
     'app/src/com/libai4hao/fpsoverlay/UpdatePolicy.java',

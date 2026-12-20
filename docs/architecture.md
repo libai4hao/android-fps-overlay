@@ -148,7 +148,7 @@ layoutInDisplayCutoutMode = SHORT_EDGES; // API 28+：允许延伸到短边刘�
 
 `layoutInDisplayCutoutMode = SHORT_EDGES`（1.8.2 加）是为了横屏游戏：不设时部分 ROM 会把悬浮窗从刘海一侧整体挤开，`top_left` 贴不到屏幕真实左上角。目标机（PKG110，居中打孔）横屏时挖孔在短边中间，不挡左上角读数；左刘海机型则让浮层能按用户选择贴住左上角，是否被刘海遮住由用户换位置规避。minSdk 26，API 26–27 没有这个字段，用版本判断跳过。
 
-位置用 `gravity + offset` 表达（左上/右上/左下/右下/顶部居中/右侧居中），改位置只需改 `LayoutParams` 再 `updateViewLayout`，不重建窗口。
+位置与紧凑/展开由纯状态类 `OverlayLayout` 统一管理（不 import `android.*`，单测在 `tests/java`）：位置仍用 `gravity + offset` 表达（左上/右上/左下/右下/顶部居中/右侧居中），但每次改变都先把期望几何（`gravity`、`x/y`、紧凑/展开）写进 `LayoutParams` 与 `View` 外观，再只走一次 `syncWindowLayout()` → `updateViewLayout`，不重建窗口。成功标记已同步，同状态样本不再重复调用；失败保留期望几何（不丢新位置），按 500ms 起翻倍、封顶 4s 的退避由 500ms tick 的 `ensureWindowSynced()` 重试直到生效（1.8.4 外审复核：旧实现位置失败后 `curPos` 已变，后续同位置样本被相等判断挡掉，窗口会停在旧位置）。
 
 位置有两条来源：菜单里点选时走**显式命令**（`onStartCommand` 的 `pos` extra），读线程（活跃 500ms / 空闲 2 秒）读 `pos.txt` 只是兜底。两者会撞车：命令生效之后，主线程可能才消费到"命令之前读出来的"那份样本，里面的 `pos` 是旧值，`usePos` 会照它 `updateViewLayout` 把刚设好的位置切回去（真机上就是"点了右下角，一秒后自己跳回左上角"）。所以命令到达时记下 `cmdAt`，主线程丢掉比它更早产出的样本——只丢那一份，下一份读到的就是新值。
 
@@ -214,7 +214,7 @@ layoutInDisplayCutoutMode = SHORT_EDGES; // API 28+：允许延伸到短边刘�
 
 **浮层 App 的恢复路径（1.8.4 重做）。** 1.8.3 及以前的 guard 在进程缺失/冻结/服务失联时先发 `WakeReceiver` 广播，2 秒解不开就退回 `am start MainActivity --ez silent true`。真机日志显示每次进对局 5–20 秒就会因进程被 ROM 冻住触发一次回退：Activity 把整个 App 任务（历史页/设置页）拉到前台，游戏失焦，`fpsd.sh` 立刻记「已退出」并清 TimeStats，十几秒后再「进入」，一局被切碎并丢约 20 秒样本。现在改成两层：
 
-- **App 侧防冻结**：`OverlayService` 无读数时不再把 `root` 设 `View.GONE`（真机 `mViewVisibility=0x8`、无 surface，等于"没有可见窗口"，ColorOS 会把前台服务也冻进 freezer）。现在始终保持窗口 `VISIBLE`，无读数时收成 1×1 透明、`FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE` 的可见占位（`setCompactWindow(true)`），有读数时恢复气泡尺寸/背景；`pos=off` 或服务停止时整个窗口移除。真机实测（PKG110 / Android 17）：亮屏状态下退到别的应用后 `cgroup.freeze` 持续为 `0`，心跳每 2 秒前进，历史页/游戏不会再因为等待第一拍读数被冻住。熄屏进入 Dozing 后系统仍会把它冻住（`cgroup.freeze=1`），点亮屏幕回到 Awake 时自动解冻为 `0`，所以不影响亮屏对局。
+- **App 侧防冻结**：`OverlayService` 无读数时不再把 `root` 设 `View.GONE`（真机 `mViewVisibility=0x8`、无 surface，等于"没有可见窗口"，ColorOS 会把前台服务也冻进 freezer）。现在始终保持窗口 `VISIBLE`，无读数时收成 1×1 透明、`FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE` 的可见占位（`setCompactWindow(true)`），有读数时恢复气泡尺寸/背景；位置与紧凑/展开共用 `OverlayLayout` + `syncWindowLayout()` 统一同步（失败按退避重试），`pos=off` 或服务停止时整个窗口移除。真机实测（PKG110 / Android 17）：亮屏状态下退到别的应用后 `cgroup.freeze` 持续为 `0`，心跳每 2 秒前进，历史页/游戏不会再因为等待第一拍读数被冻住。熄屏进入 Dozing 后系统仍会把它冻住（`cgroup.freeze=1`），点亮屏幕回到 Awake 时自动解冻为 `0`，所以不影响亮屏对局。
 - **guard 侧无焦点拉起**：`OverlayService`（1.8.4 起）`exported=true` + `android:permission="android.permission.DUMP"`（signature|privileged，只有 shell/root 持有），guard 改用 `am start-foreground-service -n <pkg>/.OverlayService`。真机实测进程被 `am force-stop` 后也能直接拉起，不创建 Activity、`topResumedActivity` 不变；进程仍在但服务停止时同样幂等恢复。**但进程已经冻在 freezer（`cgroup.freeze=1`）时，ColorOS 会拒绝 startService**（`am` 打印 `Error: Not found; no service started.`），`am broadcast` 与 `am unfreeze` 也解不开——所以冻结分支仍每 120 秒试一次起服务（别的 ROM 可能有效）并记日志，**但无论成败都不在对局中 `am start`**；旧版本 App 服务未导出时的 `am start --ez silent true` 回退只在游戏不在前台（读数 `--`）才允许走。对局数据优先于当场显示浮层。
 
 ## 7.5 免电脑启动（Shizuku，1.6.0）
@@ -419,7 +419,7 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 
 `采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）；版本不一致时改为提示用「用 Shizuku 启动采集」或电脑端重新部署。
 
-数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段与双口径统计（对局口径排除场外 / 前台口径含整段前台，场外时长按时间跨度；纯 Java，不 import `android.*`，318 条单测在 `tests/java`）。切局、低帧口径与统计口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。单局详情始终显示「对局平均 / 最低帧率」，有场外样本时追加「前台平均 / 最低帧率」与「场外时长」；列表的「对局均 / 最低」与最低帧率告警色也都按对局口径，结算界面锁 30 帧不会再让「低帧段 0 段」的一局亮警告色。
+数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段与双口径统计（对局口径排除场外 / 前台口径含整段前台，场外时长按时间跨度；纯 Java，不 import `android.*`，344 条单测在 `tests/java`）。切局、低帧口径与统计口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。单局详情始终显示「对局平均 / 最低帧率」，有场外样本时追加「前台平均 / 最低帧率」与「场外时长」；列表的「对局均 / 最低」与最低帧率告警色也都按对局口径，结算界面锁 30 帧不会再让「低帧段 0 段」的一局亮警告色。
 
 导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。
 
