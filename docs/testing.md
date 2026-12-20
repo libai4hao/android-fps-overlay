@@ -116,7 +116,9 @@ Pester 侧（96 条）：
 - 历史迁移的五个纯函数：日期识别只认 `fps-` + 8 位数字 + `.csv`（`fps-2026.csv`、`fps-2026121.csv`、`notes-fps-…` 一律 `$null`，不靠名字猜日期）；导入名 `-import` / `-import-2` 顺延且不占用采集侧的 `-v1` / `-2`；每天的源文件排成一个计划、跳过非历史文件、目标里已有的名字不重用；前五列拼 key 让九列与十列文件的同一拍相等（表头、空行、列数不够返回 `$null`）；按目标目录已有行与源内自比去重，重复跑返回 0 行、坏行计入丢弃
 - 应用内更新 / 一键安装的纯函数（1.8.0）：GitHub 发布直链（`latest` 与指定标签两种形态；仓库名带 `..`、不是 `owner/repo`、标签或资产名想拼路径都抛错）；sha256 侧车文本取首 token、大写转小写，太短 / 非十六进制 / 空 / `$null` 一律空串（调用方据此拒装）；`appops get … SYSTEM_ALERT_WINDOW` 输出只认 `allow`（`deny` / `ignore` / `No operations.` / 空 都不算授权）
 
-Java 侧（223 条，不需要设备与 `android.jar`）：
+Java 侧（231 条，不需要设备与 `android.jar`）：
+
+- `Reading.overlayBeat`（1.8.2）：overlay.state 实际是单行空格分隔 `beat=… attached=… retry=… stopping=… pos=…`，单行 / 只有 `beat=N` / 前导空白都能取到；缺 `beat=`、`xbeat=99`（非整 token）、`beat=` 空值、`beat=abc`、`null` 一律返回 -1。真机验证发现旧实现按整行 `substring(5)` 解析会被 ` attached=1…` 噎住，设置页「浮层服务」永远显示未运行
 
 - `Reading.fpsColor`（1.8.2）：按 `fps ÷ hz` 分档——60Hz 满帧 60 是绿、54 是 90% 绿、53 是黄、42（70%）是黄、41 是红；120Hz 满帧绿、108（90%）绿、107 黄、90 黄（不是绿）、84（70%）黄、83 红；90Hz 的 81 是绿；`hz ≤ 0` 时回退绝对阈值 110 / 80 / 79
 - `PosFile.isValidPos`（1.8.2）：六个位置与 `off` 全部接受；`null`、空串、大小写变体（`TOP_LEFT` / `OFF`）、带空白、未知值（`center`）、路径穿越、带换行的多行内容、超长串全部拒绝

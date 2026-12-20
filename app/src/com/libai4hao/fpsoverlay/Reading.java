@@ -51,6 +51,29 @@ final class Reading {
     }
 
     /**
+     * 从 overlay.state 的一行里取 beat（epoch 秒）；找不到或不是整数返回 -1。
+     * 字段实际写法是**单行空格分隔**（"beat=1797760696 attached=1 retry=0 stopping=0 pos=top_left"），
+     * 但仍按"beat= 后面紧跟的数字"去取，兼容分行写法的老文件。
+     * 1.8.2 真机验证发现：SettingsActivity.overlayBeat 原来对整行 startsWith("beat=") 后
+     * 直接 Long.parseLong(line.substring(5))，遇到单行格式把后面一串 " attached=1…" 一起
+     * parse，NumberFormatException 被吞 → 设置页「浮层服务」永远显示"未运行"、点一下才会拉起。
+     */
+    static long overlayBeat(String line) {
+        if (line == null) return -1;
+        int i = line.indexOf("beat=");
+        if (i < 0) return -1;
+        if (i > 0 && !Character.isWhitespace(line.charAt(i - 1))) return -1;
+        int j = i + 5;
+        while (j < line.length() && line.charAt(j) >= '0' && line.charAt(j) <= '9') j++;
+        if (j == i + 5) return -1;
+        try {
+            return Long.parseLong(line.substring(i + 5, j));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /**
      * 共享文件目录：external files 拿不到时退回同路径的绝对路径。
      * 个别 ROM 上 getExternalFilesDir() 会返回 null，App 与服务必须落到同一个目录，
      * 否则用户点了位置/关闭、服务却读到另一份旧文件。

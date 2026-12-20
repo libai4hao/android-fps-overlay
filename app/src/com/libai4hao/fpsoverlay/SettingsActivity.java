@@ -1049,9 +1049,10 @@ public class SettingsActivity extends Activity {
             r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
             String line;
             while ((line = r.readLine()) != null) {
-                if (line.startsWith("beat=")) {
-                    return Long.parseLong(line.substring(5).trim());
-                }
+                // 解析走 Reading.overlayBeat：overlay.state 实际是单行空格分隔，旧实现
+                // 对整行 substring(5) 直接 parseLong 会抛异常被吞，导致这里永远返回 -1
+                long b = Reading.overlayBeat(line);
+                if (b > 0) return b;
             }
         } catch (Throwable ignored) {
         } finally {

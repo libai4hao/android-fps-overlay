@@ -33,6 +33,7 @@ public final class Tests {
             posFile();
             posWhitelist();
             fpsColor();
+            overlayBeat();
             historyParse();
             historySessions();
             historyLow();
@@ -234,6 +235,22 @@ public final class Tests {
         eq("fpsColor/hz0_fallback_warn", "#FFD166", Reading.fpsColor(80, 0));
         eq("fpsColor/hz0_fallback_bad", "#FF8A80", Reading.fpsColor(79, 0));
         eq("fpsColor/hz_negative_fallback", "#FF8A80", Reading.fpsColor(60, -1));
+    }
+
+    /**
+     * overlay.state 心跳解析：实际格式是单行空格分隔；老实现整行 substring(5) 再 parseLong
+     * 会被 " attached=1…" 噎住（NumberFormatException 被吞 → 设置页永远"未运行"）。
+     */
+    private static void overlayBeat() {
+        eq("overlayBeat/single_line", 1797760696L,
+                Reading.overlayBeat("beat=1797760696 attached=1 retry=0 stopping=0 pos=top_left"));
+        eq("overlayBeat/only_beat", 42L, Reading.overlayBeat("beat=42"));
+        eq("overlayBeat/leading_space", 7L, Reading.overlayBeat("  beat=7 attached=0"));
+        eq("overlayBeat/missing", -1L, Reading.overlayBeat("attached=1 retry=0 stopping=0 pos=off"));
+        eq("overlayBeat/not_whole_token", -1L, Reading.overlayBeat("xbeat=99 attached=1"));
+        eq("overlayBeat/empty_value", -1L, Reading.overlayBeat("beat= attached=1"));
+        eq("overlayBeat/non_digit", -1L, Reading.overlayBeat("beat=abc attached=1"));
+        eq("overlayBeat/null", -1L, Reading.overlayBeat(null));
     }
 
     /** CSV 解析：十列/九列/五列/无表头、坏行跳过、排序去重、跨午夜累加 */
