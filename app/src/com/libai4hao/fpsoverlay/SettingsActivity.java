@@ -105,6 +105,7 @@ public class SettingsActivity extends Activity {
      * 一离开设置页就消失的）。只能由用户点「重新检查」离开这个状态。
      */
     private static final int UPD_BLOCKED = 7;
+    private static final String MSG_ALLOW_INSTALL = "请先允许「帧率浮层」安装未知应用，返回后再点安装";
     private static final Object UPD_LOCK = new Object();
     private static final android.os.Handler UPD_MAIN =
             new android.os.Handler(android.os.Looper.getMainLooper());
@@ -729,11 +730,17 @@ public class SettingsActivity extends Activity {
         boolean newer = cached.length() > 0 && UpdatePolicy.isNewer(cached, cur);
         if (newer) {
             updCachedVersion = cached;
+            String readyMsg = "已下载 " + cached + "（sha256 校验通过），点下面安装";
             // 不覆盖 UPD_FOUND：已发现比缓存更新的 Release 时，不能被缓存里的旧包盖掉提示；
             // 也不覆盖 UPD_BLOCKED：被签名校验拦下的包不能被重新认成"可安装"。
             if (updState == UPD_IDLE || updState == UPD_LATEST || updState == UPD_ERROR) {
                 updState = UPD_DOWNLOADED;
-                updMsg = "已下载 " + cached + "（sha256 校验通过），点下面安装";
+                updMsg = readyMsg;
+            } else if (updState == UPD_DOWNLOADED) {
+                // 1.8.3：从「安装未知应用」系统页授权返回时，把过期的权限引导换成常规已下载提示
+                String refreshed = UpdatePolicy.grantedResumeMsg(
+                        AppUpdate.canInstall(this), updMsg, MSG_ALLOW_INSTALL, readyMsg);
+                if (refreshed != null) updMsg = refreshed;
             }
         } else {
             updCachedVersion = "";
@@ -920,7 +927,7 @@ public class SettingsActivity extends Activity {
         if (!AppUpdate.canInstall(this)) {
             try {
                 startActivity(AppUpdate.unknownSourcesIntent(this));
-                updMsg = "请先允许「帧率浮层」安装未知应用，返回后再点安装";
+                updMsg = MSG_ALLOW_INSTALL;
                 renderUpdate();
             } catch (Throwable t) {
                 updState = UPD_ERROR;

@@ -770,6 +770,17 @@ public final class Tests {
         ok("update/pkg_downgrade_code", UpdatePolicy.packageProblem(
                 "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.9.0", "1.9.0", 40, 39) != null);
 
+        // 1.8.3：从「安装未知应用」授权页返回后，过期的权限引导要换回已下载提示
+        String allowHint = "请先允许「帧率浮层」安装未知应用，返回后再点安装";
+        String ready = "已下载 1.9.0（sha256 校验通过），点下面安装";
+        eq("update/resume_allow_ok", ready, UpdatePolicy.grantedResumeMsg(true, allowHint, allowHint, ready));
+        eq("update/resume_allow_not_granted", null,
+                UpdatePolicy.grantedResumeMsg(false, allowHint, allowHint, ready));
+        eq("update/resume_allow_other_msg", null,
+                UpdatePolicy.grantedResumeMsg(true, "下载失败：x", allowHint, ready));
+        eq("update/resume_allow_null_msg", null,
+                UpdatePolicy.grantedResumeMsg(true, null, allowHint, ready));
+
         eq("update/size_bytes", "512 B", UpdatePolicy.formatSize(512));
         eq("update/size_kb", "310 KB", UpdatePolicy.formatSize(317102));
         eq("update/size_mb", "1.5 MB", UpdatePolicy.formatSize(1572864));

@@ -180,6 +180,17 @@ final class UpdatePolicy {
         return null;
     }
 
+    /**
+     * 从「安装未知应用」系统设置页返回后的提示刷新（1.8.3）：
+     * 已下载状态的提示如果还停在权限引导上，而权限现在已经允许，就换回常规的「已下载…点下面安装」；
+     * 其他情况返回 null，保持原提示不动（未授权保留引导，错误/进度文案不覆盖）。
+     */
+    static String grantedResumeMsg(boolean canInstallNow, String currentMsg, String allowHint, String downloadedMsg) {
+        if (!canInstallNow) return null;
+        if (currentMsg == null || allowHint == null || !currentMsg.equals(allowHint)) return null;
+        return downloadedMsg;
+    }
+
     /** 字节数给人看：512 B / 310 KB / 1.5 MB */
     static String formatSize(long bytes) {
         if (bytes < 0) return "-";
