@@ -19,7 +19,8 @@
 
     真机已知的两件事（脚本已据此设计）：
       - 1.8.4 起 OverlayService 导出并挂 DUMP 权限，adb shell 可 am start-foreground-service
-        直接拉起；旧版本 App 服务未导出时 Wake-App 才退回静默 Activity。位置/关闭命令仍走
+        直接拉起；Wake-App 在旧版本服务未导出、或进程冻结需要解冻时才退回静默 Activity
+        （验证脚本可能主动造冻结态，不在对局中使用）。位置/关闭命令仍走
         WakeReceiver 广播（同样挂 DUMP 权限，只有 shell/root 发得进）。
       - OnePlus/ColorOS 会把没有可见窗口的浮层进程按 pid 冻进 cgroup freezer（cgroup.freeze=1），
         冻结期间心跳不动、pos.txt 没人读。1.8.4 起 App 用 1×1 透明可见窗口占位防止进入冻结；

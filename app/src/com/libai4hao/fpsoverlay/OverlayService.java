@@ -66,6 +66,8 @@ public class OverlayService extends Service {
     private GradientDrawable boxBg;
     /** 无读数时收起成 1×1 透明可见窗口（防 ColorOS 等 ROM 把无可见窗口的 App 冻进 freezer） */
     private boolean compact = true;
+    /** compact 对应的 WindowManager.LayoutParams 是否已成功生效；updateViewLayout 失败时下拍重试 */
+    private boolean layoutSynced;
     private TextView tvFps;
     /** 第二行：帧间隔 P95 / 卡顿占比 / 电池温度，只在标准与图表档显示 */
     private TextView tvMeta;
@@ -425,6 +427,7 @@ public class OverlayService extends Service {
         // 进程已经冻住，tick 无法回调，浮层永远出不来，只能靠抢焦点把游戏切走才能解冻。
         // 现在始终保留一个 1×1 透明、不可聚焦不可触摸的可见窗口占位（pos=off 时整个服务退出）。
         compact = true;
+        layoutSynced = false;
         root.setVisibility(View.VISIBLE);
         root.setBackground(null);
         root.setPadding(0, 0, 0, 0);
@@ -441,7 +444,10 @@ public class OverlayService extends Service {
      * ROM 不再按"后台无窗口缓存进程"冻结它；1×1 且无背景，肉眼不可见、也不拦截触摸。
      */
     private void setCompactWindow(boolean wantCompact) {
-        if (root == null || lp == null || compact == wantCompact) return;
+        if (root == null || lp == null) return;
+        // 已同步过就省掉每秒一次的 updateViewLayout；上次失败（layoutSynced=false）则下拍必须重试，
+        // 否则 showReading 时一次瞬时异常会把窗口永远留在 1×1（后续 sameAs 早退不再进这里）。
+        if (compact == wantCompact && (layoutSynced || !attached)) return;
         compact = wantCompact;
         if (wantCompact) {
             lp.width = 1;
@@ -455,12 +461,16 @@ public class OverlayService extends Service {
             root.setPadding(dp(5), dp(1), dp(5), dp(2));
         }
         root.setVisibility(View.VISIBLE);
-        if (attached && wm != null) {
-            try {
-                wm.updateViewLayout(root, lp);
-            } catch (Throwable t) {
-                Log.w(TAG, "updateViewLayout 失败", t);
-            }
+        if (!attached || wm == null) {
+            layoutSynced = false;
+            return;
+        }
+        try {
+            wm.updateViewLayout(root, lp);
+            layoutSynced = true;
+        } catch (Throwable t) {
+            layoutSynced = false;
+            Log.w(TAG, "updateViewLayout 失败", t);
         }
     }
 
@@ -470,6 +480,7 @@ public class OverlayService extends Service {
         try {
             wm.addView(root, lp);
             attached = true;
+            layoutSynced = true;
             addRetry = 0;
             Log.i(TAG, "浮层已挂载，pos=" + curPos);
         } catch (Throwable t) {

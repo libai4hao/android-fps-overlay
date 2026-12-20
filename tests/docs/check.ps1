@@ -672,6 +672,7 @@ $svcNode = [regex]::Match($manifestSrc, '(?s)<service\s+android:name="\.OverlayS
 $anchorOk = ($svcNode -match 'android:exported="true"') -and
             ($svcNode -match 'android:permission="android\.permission\.DUMP"') -and
             ($svc -match 'setCompactWindow') -and ($svc -match 'lp\.width = 1') -and
+            ($svc -match 'layoutSynced') -and
             ($svc -notmatch 'root\.setVisibility\(View\.GONE\)')
 $guardSrc = Read-Text 'scripts/fpsd_guard.sh'
 $gSvcOk = ($guardSrc -match 'am start-foreground-service') -and
@@ -680,9 +681,13 @@ $gSvcOk = ($guardSrc -match 'am start-foreground-service') -and
 $amStartCount = ([regex]::Matches($guardSrc, 'am start -n \$APP_PKG/\.MainActivity')).Count
 $gNoStealOk = ($amStartCount -eq 1) -and
               ($guardSrc -match '(?s)elif reading_active; then.*?else.*?am start -n \$APP_PKG/\.MainActivity')
+# start-mobile 只在旧版本服务未导出的错误特征下才回退静默 Activity，其它失败不得拉界面
+$smSrc = Read-Text 'tools/start-mobile.ps1'
+$smOk = ($smSrc -match 'not exported\|Permission Denial\|SecurityException\|Requires permission') -and
+        ($smSrc -match '不退回静默 Activity')
 Check '不抢焦点防冻结（1.8.4）：OverlayService 导出+DUMP、无读数可见占位，guard 对局中不拉界面' `
-    ($anchorOk -and $gSvcOk -and $gNoStealOk) `
-    "导出+DUMP=$($svcNode -match 'android:exported="true"') 占位=$($svc -match 'setCompactWindow') guard服务=$gSvcOk amStart次数=$amStartCount"
+    ($anchorOk -and $gSvcOk -and $gNoStealOk -and $smOk) `
+    "导出+DUMP=$($svcNode -match 'android:exported="true"') 占位=$($svc -match 'setCompactWindow') 重试=$($svc -match 'layoutSynced') guard服务=$gSvcOk amStart次数=$amStartCount start-mobile回退=$smOk"
 
 Write-Host ''
 if ($failed -gt 0) {

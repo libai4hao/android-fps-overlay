@@ -166,7 +166,7 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 
 两条真机前提（脚本已按它们设计，别当成 App 的 bug）：
 
-- **唤醒优先直接起服务，位置命令仍走广播**：1.8.4 起 `OverlayService` 导出并挂 `android.permission="android.permission.DUMP"`（只有 shell/root 持有），`verify-device.ps1` / `start-mobile.ps1` 先 `am start-foreground-service -n <pkg>/.OverlayService` 无焦点拉起/解冻，旧版本服务未导出时才退回 `am start --ez silent true`。位置/关闭命令仍走 `am broadcast -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos <位置>`，不往 Service 塞 `pos`；1.7.11 起 `MainActivity` 也不再接受 `--es pos`——它是 exported 的 launcher 入口，兼作命令通道等于把"关浮层 / 改位置"开放给第三方。
+- **唤醒优先直接起服务，位置命令仍走广播**：1.8.4 起 `OverlayService` 导出并挂 `android.permission="android.permission.DUMP"`（只有 shell/root 持有），`start-mobile.ps1` 先 `am start-foreground-service -n <pkg>/.OverlayService` 无焦点拉起；只有失败信息表明旧版本服务未导出（`not exported` / `Permission Denial` / `Requires permission`）时才退回 `am start --ez silent true`，锁屏 Doze 冻结等其它失败只报告原因、不退回界面。`verify-device.ps1` 的 `Wake-App` 在旧版本未导出或进程冻结需解冻时退回静默 Activity（验证脚本会主动造冻结态，不在对局中使用）。位置/关闭命令仍走 `am broadcast -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos <位置>`，不往 Service 塞 `pos`；1.7.11 起 `MainActivity` 也不再接受 `--es pos`——它是 exported 的 launcher 入口，兼作命令通道等于把"关浮层 / 改位置"开放给第三方。
 - **广播前必须先唤醒**：targetSdk 34 会延后投递给后台进程的广播，本机（PKG110 / ColorOS）实测 App 无可见窗口时单独发的广播**整条丢弃**（`am broadcast` 仍打印 `result=0`，接收器没有日志）。所以命令要两条一起发——先 `Wake-App` 把进程拉成前台服务（旧版是 `am start --ez silent true`），再广播；`verify-device.ps1` 的 `Invoke-OverlayCommand` 与 `install-apk.ps1` 的恢复位置都按这个顺序。
 - **心跳不是连续在跳**：ColorOS / HyperOS 一类 ROM 会把后台的浮层进程按 pid 冻进 cgroup freezer（`cgroup.freeze=1`），冻结期间心跳停、`pos.txt` 没人读。所以心跳类断言必须先唤醒再采样，写状态前也要先确认已经解冻（`apps/uid_<uid>/pid_<pid>` 与 `uid_<uid>/pid_<pid>` 两种布局都试）。
 
@@ -226,7 +226,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 35. Android 17 Shizuku 降级提示（1.8.2 外审复核）：`ShizukuPolicy` 的 `AUTH_BLOCKED_SDK = 37`、文案含「当前系统不支持授权」、有 `clickHint`；`SettingsActivity` 走 `ShizukuPolicy.stateText` / `ShizukuPolicy.clickHint` / `shzText(`；README / architecture / 设置页至少一处含该文案；Java 单测覆盖 `shizuku/blocked_no_permission` 与 `shizuku/click_blocked_hint`
 36. 依赖还原与构建前检查（1.8.2 外审复核）：`Common.ps1` 有 `Get-ShizukuDeps` / `Get-ShizukuDepStatus`；`tools/restore-deps.ps1` 校验 AAR 与 jar SHA-256 并抽 `classes.jar`；`build-apk.ps1` 在 `javac 编译 Java 源码` 之前调用 `Get-ShizukuDepStatus` 且报错含 `restore-deps.ps1`；libs/README、build.md、README 都提到 `restore-deps.ps1`
 37. 设计边界（1.8.2 外审复核）：`architecture.md` 与 README 写明不采集触摸 / 陀螺仪 / 网络，不能单凭 FPS 日志判断角色漂移根因
-38. 不抢焦点防冻结（1.8.4）：`AndroidManifest.xml` 的 `OverlayService` 必须 `exported="true"` 且挂 `android.permission.DUMP`；`OverlayService.java` 必须有 `setCompactWindow` / `lp.width = 1` 且不再出现 `root.setVisibility(View.GONE)`；`fpsd_guard.sh` 必须走 `am start-foreground-service` / `start_overlay_service`，直接拉 `MainActivity` 的命令只允许保留在「进程缺失且不在对局」那一处兜底，对局中（`reading_active`）绝不出现
+38. 不抢焦点防冻结（1.8.4）：`AndroidManifest.xml` 的 `OverlayService` 必须 `exported="true"` 且挂 `android.permission.DUMP`；`OverlayService.java` 必须有 `setCompactWindow` / `lp.width = 1` / `layoutSynced` 且不再出现 `root.setVisibility(View.GONE)`；`fpsd_guard.sh` 必须走 `am start-foreground-service` / `start_overlay_service`，直接拉 `MainActivity` 的命令只允许保留在「进程缺失且不在对局」那一处兜底，对局中（`reading_active`）绝不出现；`start-mobile.ps1` 只在服务启动失败信息含 `not exported` / `Permission Denial` 等旧版本特征时才退回静默 Activity，其它失败保留「不退回静默 Activity」提示
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

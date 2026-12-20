@@ -135,8 +135,17 @@ try {
         Write-Host '   已通过前台服务拉起浮层（不经过界面）'
     } else {
         $trimmed = ($svcOut -replace '\s+', ' ').Trim()
-        Write-Host "   前台服务拉起失败（$trimmed），退回静默模式"
-        Invoke-AdbChecked -Arguments @('shell', "am start -n $appPkg/.MainActivity --ez silent true") -Action '拉起浮层 App'
+        # 只有旧版本 APK（OverlayService 未导出）才退回静默 Activity；锁屏 Doze / 进程冻结时的
+        # "Not found; no service started" 等失败绝不 am start——那会把 App 任务拉到前台，
+        # 对局中来这么一下就会切走游戏焦点（宁可自检报失败让用户解锁后重跑）。
+        $oldService = $svcOut -match 'not exported|Permission Denial|SecurityException|Requires permission'
+        if ($oldService) {
+            Write-Host "   前台服务拉起失败（$trimmed，旧版本服务未导出），退回静默模式" -ForegroundColor Yellow
+            Invoke-AdbChecked -Arguments @('shell', "am start -n $appPkg/.MainActivity --ez silent true") -Action '拉起浮层 App'
+        } else {
+            Write-Host "   前台服务拉起失败（$trimmed）" -ForegroundColor Yellow
+            Write-Host '   不退回静默 Activity（避免对局中抢焦点）；请确认屏幕已点亮/解锁（Dozing 下进程会被冻结）且已安装 1.8.4 APK 后重试'
+        }
     }
     Start-Sleep -Seconds 3
 } finally {
