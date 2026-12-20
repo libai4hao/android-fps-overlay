@@ -313,7 +313,9 @@ match_zone() {
 zone_temp() {
   # 用内建 read + 整数算术替代 $(cat) 与 awk：5 拍一次的温度读取也不再起子进程
   _raw=""
-  IFS= read -r _raw < "$1/temp" 2>/dev/null || return 1
+  # 不靠 read 退出码判空：sysfs/测试夹具的 temp 文件常没有换行，POSIX read 在 EOF 返回非 0
+  # 但变量已经读到；后面的格式校验会拦下空值。
+  IFS= read -r _raw < "$1/temp" 2>/dev/null
   case "$_raw" in
     -*) _v=${_raw#-}; case "$_v" in ''|*[!0-9]*) return 1 ;; esac ;;
     ''|*[!0-9]*) return 1 ;;
