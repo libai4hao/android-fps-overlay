@@ -13,7 +13,23 @@
 | `shizuku-aidl-13.1.5.jar` | `dev.rikka.shizuku:aidl:13.1.5` | 23,673 | `33fe7191cdd69fcb66d649264f3b0c47acb2f3d6343afc05b98dbbff6f221963` | `584945c98f21b0c4e3ccdb74b51528f89852174c30bb2a4786c43a8ca456e496` |
 | `shizuku-shared-13.1.5.jar` | `dev.rikka.shizuku:shared:13.1.5` | 2,614 | `4659642c9339be0a26e9c65bb8648f7ad6d8f4a465f557993ccbc78802381635` | `8557b8c715d374f8da18e148ca5b971d1c7435e91447e6d4f7664403c7328760` |
 
+> **源码归档包可能不含 `libs/*.jar`**（只带这份 README 记录来源与哈希）。仓库里的 `libs/` 是提交了
+> 这四个 jar 的；拿到不完整源码包 / 全新环境时先还原（1.8.2 外审复核补的交付闭环）：
+>
+> ```powershell
+> pwsh -File tools\restore-deps.ps1          # 缺哪个补哪个，已存在且校验通过的跳过
+> pwsh -File tools\restore-deps.ps1 -Force    # 强制重下四个
+> ```
+>
+> 脚本从 Maven Central 下载四个 AAR → 校验 AAR SHA-256 → 抽 `classes.jar` → 校验 jar SHA-256 → 落到
+> `libs/`；任一校验不过立即报错，不留下未校验的 jar。`tools/build-apk.ps1` 开头也会核对这四个文件
+> （`Get-ShizukuDepStatus`）：缺失或哈希不符直接停止并提示先跑 `restore-deps.ps1`，不会拖到 `javac`
+> 才报"找不到符号"。
+
 ## 怎么重新生成
+
+标准做法是上面的 `tools/restore-deps.ps1`（清单与哈希写在 `tools/lib/Common.ps1` 的
+`Get-ShizukuDeps`，Pester 会拿本文件表格对照，改版本时两处一起改）。
 
 AAR 的下载地址（Maven Central）：
 

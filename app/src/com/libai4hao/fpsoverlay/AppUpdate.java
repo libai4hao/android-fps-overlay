@@ -253,8 +253,11 @@ final class AppUpdate {
     }
 
     /**
-     * 下载包的签名校验：先核对它是否恰好由写死的官方发布证书签名（防止本机已装的是
-     * 别人签的包时"同签名"比较失去基准），再要求与本机已装版本同签名以允许覆盖安装。
+     * 下载包交给系统安装器之前的统一校验（1.8.2 外审复核补齐身份核对）：
+     *   1) 身份：包名 = 本应用；versionName = 本次 Release 声明（下载时落盘的 version.txt）；
+     *      versionCode 严格大于本机已装（同号重装、降级包都拒绝，避免交给系统安装器才报错）；
+     *   2) 签名：恰好由写死的官方发布证书签名（防止本机已装的是别人签的包时"同签名"比较失去基准），
+     *      再要求与本机已装版本同签名以允许覆盖安装。
      * 通过返回 null，否则返回给用户看的说明。
      */
     static String signatureProblem(Context c, File apk) {
@@ -266,6 +269,11 @@ final class AppUpdate {
             PackageInfo mine = pm.getPackageInfo(c.getPackageName(), flags);
             PackageInfo theirs = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
             if (theirs == null) return "安装包读不出来（文件损坏），请重新下载";
+            long mineCode = Build.VERSION.SDK_INT >= 28 ? mine.getLongVersionCode() : mine.versionCode;
+            long theirCode = Build.VERSION.SDK_INT >= 28 ? theirs.getLongVersionCode() : theirs.versionCode;
+            String pkg = UpdatePolicy.packageProblem(c.getPackageName(), theirs.packageName,
+                    downloadedVersion(c), theirs.versionName, mineCode, theirCode);
+            if (pkg != null) return pkg;
             List<String> a = signerDigests(mine);
             List<String> b = signerDigests(theirs);
             if (a.isEmpty() || b.isEmpty()) return "读不到签名信息，无法确认能否覆盖安装";
@@ -277,7 +285,7 @@ final class AppUpdate {
             }
             return null;
         } catch (Throwable t) {
-            return "签名校验出错：" + describe(t);
+            return "安装包校验出错：" + describe(t);
         }
     }
 

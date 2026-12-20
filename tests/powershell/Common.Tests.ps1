@@ -756,3 +756,57 @@ Describe 'Test-OverlayPermissionAllowed' {
         Test-OverlayPermissionAllowed -AppOpsOutput $null | Should -BeFalse
     }
 }
+
+Describe 'Shizuku 依赖还原（Get-ShizukuDeps / Get-ShizukuDepStatus）' {
+    It '清单固定四个 13.1.5 jar，URL / SHA-256 与 libs/README.md 表格逐项一致' {
+        $deps = @(Get-ShizukuDeps)
+        $deps.Count | Should -Be 4
+        (@($deps | ForEach-Object { $_.Artifact }) -join ',') | Should -Be 'api,provider,aidl,shared'
+        $readme = Get-Content (Join-Path $root 'libs\README.md') -Raw -Encoding UTF8
+        foreach ($d in $deps) {
+            $d.JarName | Should -Be "shizuku-$($d.Artifact)-13.1.5.jar"
+            $d.Url | Should -Be "https://repo1.maven.org/maven2/dev/rikka/shizuku/$($d.Artifact)/13.1.5/$($d.Artifact)-13.1.5.aar"
+            $d.AarSha256 | Should -Match '^[0-9a-f]{64}$'
+            $d.JarSha256 | Should -Match '^[0-9a-f]{64}$'
+            $readme | Should -Match ([regex]::Escape('`' + $d.JarName + '`'))
+            $readme | Should -Match ([regex]::Escape($d.AarSha256))
+            $readme | Should -Match ([regex]::Escape($d.JarSha256))
+        }
+    }
+
+    It '空目录：四个 jar 都报 Missing，Ok=false' {
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) ('deps-empty-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        try {
+            $st = Get-ShizukuDepStatus -LibsDir $tmp
+            $st.Ok | Should -BeFalse
+            $st.Missing.Count | Should -Be 4
+            $st.BadHash.Count | Should -Be 0
+        } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It '内容不对：记为 BadHash 而不是 Missing' {
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) ('deps-bad-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        try {
+            Set-Content -LiteralPath (Join-Path $tmp 'shizuku-api-13.1.5.jar') -Value 'not a jar' -Encoding Ascii
+            $st = Get-ShizukuDepStatus -LibsDir $tmp
+            $st.Ok | Should -BeFalse
+            $st.BadHash | Should -Contain 'shizuku-api-13.1.5.jar'
+            $st.Missing.Count | Should -Be 3
+        } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It '仓库 libs/ 四个 jar 齐全且 SHA-256 对得上' {
+        $st = Get-ShizukuDepStatus -LibsDir (Join-Path $root 'libs')
+        $st.Ok | Should -BeTrue
+    }
+
+    It 'Get-FileSha256Hex：缺失 / 空路径返回空串，正常文件返回 64 位小写十六进制' {
+        Get-FileSha256Hex -Path (Join-Path $root 'no_such_file.bin') | Should -Be ''
+        Get-FileSha256Hex -Path '' | Should -Be ''
+        Get-FileSha256Hex -Path $null | Should -Be ''
+        $hash = Get-FileSha256Hex -Path (Join-Path $root 'libs\README.md')
+        $hash | Should -Match '^[0-9a-f]{64}$'
+    }
+}

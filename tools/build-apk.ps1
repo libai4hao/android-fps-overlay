@@ -70,6 +70,19 @@ $OutDir   = [System.IO.Path]::GetFullPath($OutDir)
 
 function Write-Step([string]$msg) { Write-Host "[build] $msg" -ForegroundColor Cyan }
 
+# 0. 第三方依赖自检：先于签名配置 / 工具链 / javac。归档包或残缺的检出可能不带 libs/*.jar，
+#    没有它们 javac 会报几十条"找不到符号 Shizuku"，看不出是少了还原步骤。
+#    缺了或 SHA-256 不符就立刻停下并提示 tools/restore-deps.ps1（1.8.2 外审复核）。
+$libsDir = Join-Path $repoRoot 'libs'
+$depStatus = Get-ShizukuDepStatus -LibsDir $libsDir
+if (-not $depStatus.Ok) {
+    $why = @()
+    if ($depStatus.Missing.Count -gt 0) { $why += ('缺少 ' + ($depStatus.Missing -join ', ')) }
+    if ($depStatus.BadHash.Count -gt 0) { $why += ('哈希不符 ' + ($depStatus.BadHash -join ', ')) }
+    throw ("第三方依赖不完整（$($why -join '；')）。请先运行：pwsh -File tools/restore-deps.ps1" +
+        "（缺 libs/*.jar 的源码包 / 归档包需要它按 libs/README.md 的 SHA-256 还原）")
+}
+
 # 先定签名：-Release 缺 keystore 这类配置错误要立刻报，不要等工具链探测完
 # 调试 keystore 固定放 build\ 下，**不跟 -OutDir 走**：keytool 每次生成的证书序列号与有效期都是新的，
 # 换输出目录就换 keystore，等于换了一把钥匙，产物 sha 必然不同（这正是换目录重建对不上的原因之一）。
@@ -139,12 +152,9 @@ foreach ($f in @($unsigned, $aligned, $finalApk)) {
 #    Shizuku 的 api/provider/aidl/shared 在 Maven 上只有 AAR，这里放的是从 AAR 里取出的
 #    classes.jar（来源、版本与 sha256 见 libs/README.md）。javac 与 d8 都直接吃 jar，
 #    不需要 Gradle，也不需要 androidx（这几个 jar 不引用 androidx 的任何类）。
-$libJars = @()
-$libsDir = Join-Path $repoRoot 'libs'
-if (Test-Path -LiteralPath $libsDir) {
-    $libJars = @(Get-ChildItem -LiteralPath $libsDir -Filter *.jar | Sort-Object Name | ForEach-Object { $_.FullName })
-}
-if ($libJars.Count -gt 0) { Write-Step "第三方 jar: $($libJars.Count) 个（libs/）" }
+#    开头已用 Get-ShizukuDepStatus 核对齐全且哈希一致，这里只负责收集。
+$libJars = @(Get-ChildItem -LiteralPath $libsDir -Filter *.jar | Sort-Object Name | ForEach-Object { $_.FullName })
+Write-Step "第三方 jar: $($libJars.Count) 个（libs/，SHA-256 已核对）"
 
 # 1. javac
 Write-Step 'javac 编译 Java 源码'

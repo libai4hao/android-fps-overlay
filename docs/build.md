@@ -23,6 +23,15 @@
 pwsh -File tools\build-apk.ps1
 ```
 
+缺第三方依赖时（不完整的源码包 / 归档包可能不带 `libs/*.jar`），先还原再构建：
+
+```powershell
+pwsh -File tools\restore-deps.ps1    # 从 Maven Central 取四个 Shizuku AAR，抽 classes.jar 并逐个校验 SHA-256
+```
+
+`build-apk.ps1` 开头会核对四个 jar 是否齐全且哈希一致，缺了直接停下并提示这一步（不会等到
+`javac` 才报一堆"找不到符号"）。依赖清单与固定哈希见 [libs/README.md](../libs/README.md)。
+
 可选参数：
 
 | 参数 | 说明 |

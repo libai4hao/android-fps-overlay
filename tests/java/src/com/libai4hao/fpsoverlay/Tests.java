@@ -31,6 +31,7 @@ public final class Tests {
             displayMode();
             dirOr();
             posFile();
+            posFileReplace();
             posWhitelist();
             fpsColor();
             overlayBeat();
@@ -41,6 +42,7 @@ public final class Tests {
             historyLowWithDroppedBeats();
             historyExport();
             updatePolicy();
+            shizukuPolicy();
         } finally {
             deleteTree(root);
         }
@@ -193,6 +195,102 @@ public final class Tests {
         ok("posFile/mkdir_tmp_blocker", new File(d3, "pos.txt.tmp").mkdirs());
         eq("posFile/write_failed", PosFile.Result.WRITE_FAILED, PosFile.save(d3, "off"));
         ok("posFile/write_failed_no_dst", !new File(d3, "pos.txt").exists());
+    }
+
+    /** 可注入的失败原语：模拟"rename 不能覆盖已存在文件"的 FUSE，以及备份 / 恢复步骤失败 */
+    private static final class FakeOps implements PosFile.Ops {
+        final boolean noOverwrite;
+        boolean failTmpRename;
+        boolean failRestore;
+
+        FakeOps(boolean noOverwrite) { this.noOverwrite = noOverwrite; }
+
+        @Override public boolean rename(File src, File dst) {
+            if (noOverwrite && dst.exists()) return false;
+            if (failTmpRename && src.getName().endsWith(".tmp")) {
+                failTmpRename = false; // 只在换入 tmp 那一击失败，之后的恢复允许成功
+                return false;
+            }
+            if (failRestore && src.getName().endsWith(".bak")) return false;
+            return src.renameTo(dst);
+        }
+
+        @Override public boolean delete(File f) { return f.delete(); }
+    }
+
+    /**
+     * 1.8.2 外审复核：覆盖已有配置时第二次 rename 失败，旧内容必须保留（旧实现先删旧目标，
+     * 第二步再失败旧配置就没了）。用注入的 Ops 模拟，不靠"目标被非空目录占住"那种删不掉的巧合。
+     */
+    private static void posFileReplace() throws Exception {
+        // A. 不支持覆盖 + 换入 tmp 失败一次：旧 pos.txt / mode.txt / collect.txt 原样保留，不留 tmp / bak
+        //    （三条逐字展开而不是 for 循环：check.ps1 按字面量静态数用例条数，循环会让文档与静态数对不上）
+        File da1 = new File(root, "replA_pos");
+        da1.mkdirs();
+        write(new File(da1, "pos.txt"), "top_right");
+        FakeOps a1 = new FakeOps(true);
+        a1.failTmpRename = true;
+        eq("posReplace/fail_second_rename/pos.txt", PosFile.Result.RENAME_FAILED,
+                PosFile.save(da1, "pos.txt", "off", a1));
+        eq("posReplace/keeps_old/pos.txt", "top_right", read(new File(da1, "pos.txt")));
+        ok("posReplace/no_tmp/pos.txt", !new File(da1, "pos.txt.tmp").exists());
+        ok("posReplace/no_bak/pos.txt", !new File(da1, "pos.txt.bak").exists());
+
+        File da2 = new File(root, "replA_mode");
+        da2.mkdirs();
+        write(new File(da2, "mode.txt"), "chart");
+        FakeOps a2 = new FakeOps(true);
+        a2.failTmpRename = true;
+        eq("posReplace/fail_second_rename/mode.txt", PosFile.Result.RENAME_FAILED,
+                PosFile.save(da2, "mode.txt", "minimal", a2));
+        eq("posReplace/keeps_old/mode.txt", "chart", read(new File(da2, "mode.txt")));
+        ok("posReplace/no_tmp/mode.txt", !new File(da2, "mode.txt.tmp").exists());
+        ok("posReplace/no_bak/mode.txt", !new File(da2, "mode.txt.bak").exists());
+
+        File da3 = new File(root, "replA_collect");
+        da3.mkdirs();
+        write(new File(da3, "collect.txt"), "1");
+        FakeOps a3 = new FakeOps(true);
+        a3.failTmpRename = true;
+        eq("posReplace/fail_second_rename/collect.txt", PosFile.Result.RENAME_FAILED,
+                PosFile.save(da3, "collect.txt", "0", a3));
+        eq("posReplace/keeps_old/collect.txt", "1", read(new File(da3, "collect.txt")));
+        ok("posReplace/no_tmp/collect.txt", !new File(da3, "collect.txt.tmp").exists());
+        ok("posReplace/no_bak/collect.txt", !new File(da3, "collect.txt.bak").exists());
+
+        // B. 不支持覆盖但两步都成功：新内容到位，bak 清掉
+        File db = new File(root, "replB");
+        db.mkdirs();
+        write(new File(db, "pos.txt"), "top_right");
+        eq("posReplace/fuse_ok", PosFile.Result.OK,
+                PosFile.save(db, "pos.txt", "off", new FakeOps(true)));
+        eq("posReplace/fuse_ok_content", "off", read(new File(db, "pos.txt")));
+        ok("posReplace/fuse_ok_no_bak", !new File(db, "pos.txt.bak").exists());
+        ok("posReplace/fuse_ok_no_tmp", !new File(db, "pos.txt.tmp").exists());
+
+        // C. 换入失败且恢复也失败：旧内容仍在 .bak 里（不丢），下一次正常写入把它接回来并清掉 bak
+        File dc = new File(root, "replC");
+        dc.mkdirs();
+        write(new File(dc, "pos.txt"), "bottom_left");
+        FakeOps bad = new FakeOps(true);
+        bad.failTmpRename = true;
+        bad.failRestore = true;
+        eq("posReplace/restore_fail", PosFile.Result.RENAME_FAILED,
+                PosFile.save(dc, "pos.txt", "off", bad));
+        eq("posReplace/restore_fail_in_bak", "bottom_left", read(new File(dc, "pos.txt.bak")));
+        ok("posReplace/restore_fail_no_tmp", !new File(dc, "pos.txt.tmp").exists());
+        eq("posReplace/restore_fail_next_save", PosFile.Result.OK, PosFile.save(dc, "pos.txt", "off"));
+        eq("posReplace/restore_fail_next_content", "off", read(new File(dc, "pos.txt")));
+        ok("posReplace/restore_fail_bak_cleaned", !new File(dc, "pos.txt.bak").exists());
+
+        // D. 正常路径覆盖成功后，上次崩溃残留的 .bak 也要清掉
+        File dd = new File(root, "replD");
+        dd.mkdirs();
+        write(new File(dd, "mode.txt"), "standard");
+        write(new File(dd, "mode.txt.bak"), "minimal");
+        eq("posReplace/stale_bak_save", PosFile.Result.OK, PosFile.save(dd, "mode.txt", "chart"));
+        eq("posReplace/stale_bak_content", "chart", read(new File(dd, "mode.txt")));
+        ok("posReplace/stale_bak_cleaned", !new File(dd, "mode.txt.bak").exists());
     }
 
     /** WakeReceiver 的 pos 白名单：六个位置加 off；空值、大小写/空白变体、超长串、多行内容都不认 */
@@ -468,6 +566,9 @@ public final class Tests {
         eq("history/locked30_no_segment", 0, one.segments.size());
         eq("history/locked30_short", 0, one.shortLowCount);
         eq("history/locked30_no_off", 0, one.offSeconds);
+        eq("history/locked30_duration", 4, one.durationSec);
+        eq("history/locked30_game_frames", 4, one.gameFrames);
+        eq("history/locked30_fg_avg", "30.0", HistoryStore.fmt1(one.fgAvgFps));
 
         // 场外（大厅/结算）：120 局的结算界面锁 30 帧、屏幕回到 60Hz，连续 5 秒 —— 不算低帧，
         // 也不进低帧线的基准（这正是"低帧口径不适合三角洲"的账：以前整段会被标成低帧）
@@ -484,6 +585,14 @@ public final class Tests {
         eq("history/off_settlement_seconds", 5, one.offSeconds);
         eq("history/off_settlement_no_segment", 0, one.segments.size());
         eq("history/off_settlement_low_th", 89, one.lowTh);
+        // 对局口径排除场外（结算的 30 帧不再拉低均值 / 最低），前台口径包含整段前台
+        eq("history/off_settlement_frames", 8, one.frames);
+        eq("history/off_settlement_game_frames", 3, one.gameFrames);
+        eq("history/off_settlement_game_avg", "118.3", HistoryStore.fmt1(one.avgFps));
+        eq("history/off_settlement_game_min", 118, one.minFps);
+        eq("history/off_settlement_fg_avg", "63.0", HistoryStore.fmt1(one.fgAvgFps));
+        eq("history/off_settlement_fg_min", 29, one.fgMinFps);
+        eq("history/off_settlement_duration", 8, one.durationSec);
 
         // 采样缺一拍不算断：真机约 1.06 秒一拍（1 秒锚点 + 每拍约 60ms 开销），dumpsys 慢的秒会整拍丢掉。按"差 ≤1 才连续"
         // 会把一段结算切成 3–4 秒的碎片，碎片过不了 5 秒门槛，反倒被当成低帧段
@@ -495,8 +604,33 @@ public final class Tests {
                 "20:00:04,30,60,30.0,ok,0,0,33,50,g",
                 "20:00:05,30,60,30.0,ok,0,0,33,50,g",
                 "20:00:06,118,120,120.0,ok,0,0,16,20,g"))).get(0);
-        eq("history/off_gap_tolerated_seconds", 4, one.offSeconds);
+        // 场外时长按时间跨度算（01..05 = 5 秒）：中间缺的 03 秒虽然只有 4 条样本，也占着时间
+        eq("history/off_gap_tolerated_seconds", 5, one.offSeconds);
         eq("history/off_gap_tolerated_no_segment", 0, one.segments.size());
+        eq("history/off_gap_game_avg", "118.0", HistoryStore.fmt1(one.avgFps));
+        eq("history/off_gap_game_min", 118, one.minFps);
+        eq("history/off_gap_fg_avg", "59.3", HistoryStore.fmt1(one.fgAvgFps));
+        eq("history/off_gap_fg_min", 30, one.fgMinFps);
+
+        // 场外分两段（中间夹回对局样本）：时长各按各自跨度累加，中间的对局秒不计入场外
+        one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "21:00:00,118,120,120.0,ok,0,0,16,20,g",
+                "21:00:01,30,60,30.0,ok,0,0,33,50,g",
+                "21:00:02,30,60,30.0,ok,0,0,33,50,g",
+                "21:00:03,30,60,30.0,ok,0,0,33,50,g",
+                "21:00:04,30,60,30.0,ok,0,0,33,50,g",
+                "21:00:05,30,60,30.0,ok,0,0,33,50,g",
+                "21:00:06,118,120,120.0,ok,0,0,16,20,g",
+                "21:00:07,30,60,30.0,ok,0,0,33,50,g",
+                "21:00:08,30,60,30.0,ok,0,0,33,50,g",
+                "21:00:09,30,60,30.0,ok,0,0,33,50,g",
+                "21:00:10,30,60,30.0,ok,0,0,33,50,g",
+                "21:00:11,30,60,30.0,ok,0,0,33,50,g",
+                "21:00:12,118,120,120.0,ok,0,0,16,20,g"))).get(0);
+        eq("history/off_two_blocks_seconds", 10, one.offSeconds);
+        eq("history/off_two_blocks_game_frames", 3, one.gameFrames);
+        eq("history/off_two_blocks_game_avg", "118.0", HistoryStore.fmt1(one.avgFps));
 
         // 对局里从 120 掉到 50、刷新率没降：这就是低帧，旧口径卡在 45 反而漏了
         one = HistoryStore.sessions("20261211", HistoryStore.parse(Arrays.asList(
@@ -561,7 +695,7 @@ public final class Tests {
         eq("history/summary_header", HistoryStore.SUMMARY_HEADER, sum[0]);
         eq("history/summary_one_line", 2, sum.length);
         eq("history/summary_line",
-                "20261211,15:00:00,15:00:03,com.tencent.tmgp.dfm,4,49.5,20,3,1,1,3,33", sum[1]);
+                "20261211,15:00:00,15:00:03,com.tencent.tmgp.dfm,4,4,49.5,20,49.5,20,0,3,1,1,3,33", sum[1]);
 
         eq("history/short_pkg", "dfm", HistoryStore.shortPkg("com.tencent.tmgp.dfm"));
         eq("history/short_pkg_empty", "unknown", HistoryStore.shortPkg(""));
@@ -617,10 +751,55 @@ public final class Tests {
         ok("update/cert_pin_null", UpdatePolicy.releaseSignerProblem(null) != null);
         ok("update/cert_pin_multi", UpdatePolicy.releaseSignerProblem(Arrays.asList(
                 UpdatePolicy.RELEASE_CERT_SHA256, "c4010de7483671954f00c15c2c72f9eaac1fe999eeb20549b9d5fae92638eeeb")) != null);
+
+        // 包身份核对（1.8.2 外审复核）：包名、versionName 与发布声明一致、versionCode 严格大于本机
+        eq("update/pkg_ok", null, UpdatePolicy.packageProblem(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.8.2", "1.8.2", 38, 39));
+        ok("update/pkg_wrong_pkg", UpdatePolicy.packageProblem(
+                "com.libai4hao.fpsoverlay", "com.other.app", "1.8.2", "1.8.2", 38, 39) != null);
+        ok("update/pkg_null_pkg", UpdatePolicy.packageProblem(
+                "com.libai4hao.fpsoverlay", null, "1.8.2", "1.8.2", 38, 39) != null);
+        ok("update/pkg_wrong_version", UpdatePolicy.packageProblem(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.9.0", "1.8.2", 38, 39) != null);
+        ok("update/pkg_empty_expected", UpdatePolicy.packageProblem(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "", "1.9.0", 38, 39) != null);
+        ok("update/pkg_null_apk_version", UpdatePolicy.packageProblem(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.9.0", null, 38, 39) != null);
+        ok("update/pkg_same_code", UpdatePolicy.packageProblem(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.9.0", "1.9.0", 39, 39) != null);
+        ok("update/pkg_downgrade_code", UpdatePolicy.packageProblem(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.9.0", "1.9.0", 40, 39) != null);
+
         eq("update/size_bytes", "512 B", UpdatePolicy.formatSize(512));
         eq("update/size_kb", "310 KB", UpdatePolicy.formatSize(317102));
         eq("update/size_mb", "1.5 MB", UpdatePolicy.formatSize(1572864));
         eq("update/size_negative", "-", UpdatePolicy.formatSize(-1));
+    }
+
+    /**
+     * Android 17 Shizuku 降级提示（1.8.2 外审复核）：SDK 37 起授权被系统堵死，
+     * 未就绪的状态行必须明说「当前系统不支持授权」，点击不再反复弹授权而是提示走电脑端；
+     * 更老的系统或已就绪（root 等路径）不受影响。
+     */
+    private static void shizukuPolicy() {
+        ok("shizuku/sdk36_not_blocked", !ShizukuPolicy.authBlocked(36));
+        ok("shizuku/sdk37_blocked", ShizukuPolicy.authBlocked(37));
+        ok("shizuku/sdk38_blocked", ShizukuPolicy.authBlocked(38));
+        eq("shizuku/blocked_no_permission", "未授权（当前系统不支持授权）",
+                ShizukuPolicy.stateText("未授权", true, false));
+        eq("shizuku/blocked_not_running", "未运行（当前系统不支持授权）",
+                ShizukuPolicy.stateText("未运行", true, false));
+        eq("shizuku/blocked_no_app", "未安装（当前系统不支持授权）",
+                ShizukuPolicy.stateText("未安装", true, false));
+        eq("shizuku/blocked_ready_keeps_base", "已就绪",
+                ShizukuPolicy.stateText("已就绪", true, true));
+        eq("shizuku/not_blocked_keeps_base", "未授权",
+                ShizukuPolicy.stateText("未授权", false, false));
+        ok("shizuku/click_blocked_hint", ShizukuPolicy.clickHint(true, false) != null);
+        ok("shizuku/click_blocked_hint_mentions_pc",
+                ShizukuPolicy.clickHint(true, false).contains("start-mobile"));
+        eq("shizuku/click_blocked_ready_null", null, ShizukuPolicy.clickHint(true, true));
+        eq("shizuku/click_not_blocked_null", null, ShizukuPolicy.clickHint(false, false));
     }
 
     private static void eq(String name, Object want, Object got) {

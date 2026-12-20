@@ -647,6 +647,34 @@ got=$(grep -c ',ok,' "$sim_csv")
 [ "$got" -ge 10 ] && got='>=10'
 eq '脚本挂住：其余拍照常出 ok' '>=10' "$got"
 
+# ---------- 连续零帧计数：无效采样必须打断"连续" ----------
+# 帧差 df 只有字面量 0 才算零帧；空串 / "-" / unknown 是无效采样（没选出图层、还没基线），
+# 不代表"仍然零帧"。旧实现无效采样不清零，0,0,unknown,0 会被拼成"连续 3 秒零帧"，
+# 触发 need_clear 重建基线并白丢样本（1.8.1 外审报告 P2）。
+uz_fn=$(sed -n '/^update_zeros()/,/^}/p' "$root/scripts/fpsd.sh")
+got=$(sh -c '
+'"$uz_fn"'
+zeros=0
+for d in 0 0 unknown 0; do update_zeros "$d"; done
+echo "$zeros"')
+eq '零帧：0,0,unknown,0 不凑成连续 3 秒（无效采样清零）' '1' "$got"
+got=$(sh -c '
+'"$uz_fn"'
+zeros=0
+for d in 0 0 0; do update_zeros "$d"; done
+echo "$zeros"')
+eq '零帧：0,0,0 连续 3 秒触发' '3' "$got"
+got=$(sh -c '
+'"$uz_fn"'
+zeros=2
+for d in "" "-" 118; do update_zeros "$d"; done
+echo "$zeros"')
+eq '零帧：空串 / "-" / 正数都清零连续计数' '0' "$got"
+got=$(grep -c 'update_zeros "\$df"' "$root/scripts/fpsd.sh")
+eq '零帧：主循环经 update_zeros 更新计数' '1' "$got"
+got=$(grep -c '\[ "\$df" -eq 0 \]' "$root/scripts/fpsd.sh")
+eq '零帧：不再保留旧的算术比较写法' '0' "$got"
+
 # ---------- 温度列：机型差异全在这一列上 ----------
 #
 # 同一台真机的 100+ 个 zone 里，type=battery 给 27900（毫摄氏度）、socd 给 12（哨兵值）、

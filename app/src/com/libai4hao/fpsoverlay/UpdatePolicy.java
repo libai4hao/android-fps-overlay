@@ -149,6 +149,37 @@ final class UpdatePolicy {
         return null;
     }
 
+    /**
+     * 下载包的身份核对（1.8.2 外审复核：同签名不代表一定是同一个应用 / 同一版本）：
+     *   1) 包名必须等于本应用包名；
+     *   2) versionName 必须等于本次 Release 声明的版本（下载时写入 version.txt 的远端 tag 版本）；
+     *   3) versionCode 必须严格大于本机已装（同号重装 / 降级包都不放行）。
+     * 通过返回 null，否则返回直接给用户看的原因。签名核对在 releaseSignerProblem 里另做。
+     */
+    static String packageProblem(String expectedPkg, String apkPkg,
+                                 String expectedVersion, String apkVersion,
+                                 long currentCode, long apkCode) {
+        if (expectedPkg == null || expectedPkg.length() == 0
+                || apkPkg == null || apkPkg.length() == 0) {
+            return "安装包包名读不出来，已拒绝安装（请重新下载或改用电脑端 tools/update.ps1）";
+        }
+        if (!expectedPkg.equals(apkPkg)) {
+            return "安装包包名与本应用不一致（" + apkPkg + "），已拒绝安装";
+        }
+        if (!isVersion(expectedVersion) || apkVersion == null || !isVersion(apkVersion)) {
+            return "安装包版本号读不出来，已拒绝安装（请重新下载）";
+        }
+        if (!apkVersion.equals(expectedVersion)) {
+            return "安装包版本（" + apkVersion + "）与本次发布声明（" + expectedVersion
+                    + "）不一致，已拒绝安装（请重新下载）";
+        }
+        if (apkCode <= currentCode) {
+            return "安装包版本号（" + apkCode + "）不高于本机已装（" + currentCode
+                    + "），不能覆盖升级，已拒绝安装";
+        }
+        return null;
+    }
+
     /** 字节数给人看：512 B / 310 KB / 1.5 MB */
     static String formatSize(long bytes) {
         if (bytes < 0) return "-";

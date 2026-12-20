@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（29 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（37 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -19,7 +19,7 @@
      12. fpsd.sh 的 CSV_HEADER 必须是十列，且与 data-format.md 里的示例逐字一致
      13. App 解析用的 HistoryStore.HEADER 必须与脚本写出的 CSV_HEADER 逐字相同
      14. 低帧与切局常量（45 / 30 / 3）必须与 data-format.md 写的一致
-     15. 汇总表头必须是 12 列、以 max_interval_p95 结尾，且 data-format.md 提到该列名
+     15. 汇总表头必须是 16 列（含对局/前台双口径与场外时长）、以 max_interval_p95 结尾，且 data-format.md 逐字出现
      16. Shizuku 的清单四件套与 libs/ 里必需的 jar 必须都在
      17. 包名必须在清单 / 采集脚本 / 守护脚本 / 两个 tools 脚本 / 源码目录间一致，
          且仓库里不许再有旧包名残留（1.7.5 换过一次：com.doubao.* → com.libai4hao.*）
@@ -46,6 +46,16 @@
      29. pos 白名单（PosFile.isValidPos 被 WakeReceiver 调用，六个位置名两边一致）、
          UPD_BLOCKED 终态不被 syncUpdateCache 覆盖、version.txt 写失败删包、
          应用内更新标「实验性」且三处文档/文案写明 sha256 只防传输损坏
+     30. 发布证书指纹写死（UpdatePolicy.RELEASE_CERT_SHA256 出现在 build.md / architecture.md，
+         AppUpdate.signatureProblem 先调 releaseSignerProblem(b)）+ 历史回拨按文件内行序解析
+     31. 历史统计双口径：对局口径排除场外、前台口径含整段前台，场外时长按时间跨度，
+         data-format.md 有口径表，SessionActivity / HistoryActivity 标注对局 / 前台
+     32. 连续零帧：fpsd.sh 的 update_zeros 在无效 df 时清零，shell 单测覆盖 0,0,unknown,0 与 0,0,0
+     33. 配置原子覆盖：PosFile 备份 .bak + 失败恢复、不再删旧目标，OverlayService 复用，三文件失败用例在
+     34. 更新包身份校验：UpdatePolicy.packageProblem 核对包名 / versionName / versionCode，AppUpdate 接入
+     35. Android 17 Shizuku 降级提示：ShizukuPolicy SDK 37 门槛、状态行「当前系统不支持授权」、点击提示电脑端
+     36. 依赖还原：tools/restore-deps.ps1 按固定 SHA-256 还原四个 jar，build-apk 在 javac 前自检并提示恢复
+     37. 设计边界：文档写明不采集触摸 / 传感器 / 网络，不能单凭 FPS 日志判断角色漂移根因
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -269,11 +279,18 @@ Check '低帧、场外与切局常量与 data-format 一致' `
 # ---------- 11 汇总表头 ----------
 # 列名里带 max_ 就是为了不让人把"局内 interval_p95 的最大值"误读成重算的全局分位数；
 # 名字被改回 interval_p95 就等于把那个歧义又放回文档里。
-$summaryHeader = if ($store -match '(?s)String SUMMARY_HEADER\s*=\s*"([^"]+)"') { $Matches[1] } else { '' }
+# SUMMARY_HEADER 在 Java 里是多行字符串拼接（多个字面量用 + 相连）：先把 `= ...;` 里的
+# 字符串字面量按顺序拼起来，再按逗号数算列数（只抓第一个字面量会把 16 列误算成 12 列）。
+$summaryHeader = ''
+$sm = [regex]::Match($store, '(?s)String SUMMARY_HEADER\s*=\s*(.*?);')
+if ($sm.Success) {
+    $summaryHeader = ((@([regex]::Matches($sm.Groups[1].Value, '"([^"]*)"') | ForEach-Object { $_.Groups[1].Value })) -join '')
+}
 $summaryCols = if ($summaryHeader) { ($summaryHeader -split ',').Count } else { 0 }
-Check '汇总表头 12 列且以 max_interval_p95 结尾' `
-    ($summaryCols -eq 12 -and $summaryHeader -match ',max_interval_p95$' -and $dataFmt.Contains('max_interval_p95')) `
-    "SUMMARY_HEADER=[$summaryHeader] 列数=$summaryCols 文档提到=$($dataFmt.Contains('max_interval_p95'))"
+Check '汇总表头 16 列（含对局/前台双口径与场外时长）且以 max_interval_p95 结尾' `
+    ($summaryCols -eq 16 -and $summaryHeader -eq 'date,start,end,pkg,frames,game_frames,avg_fps,min_fps,fg_avg_fps,fg_min_fps,off_seconds,jank,dropped,low_segments,low_seconds,max_interval_p95' -and
+     $dataFmt.Contains($summaryHeader) -and $dataFmt.Contains('max_interval_p95')) `
+    "SUMMARY_HEADER=[$summaryHeader] 列数=$summaryCols 文档逐字含=$($dataFmt.Contains($summaryHeader))"
 
 # ---------- 12 Shizuku：清单三件套 + libs 依赖 ----------
 # 没有 Gradle 的清单合并，provider / V3_SUPPORT / 权限 / queries 全靠手写：
@@ -548,6 +565,102 @@ $historyOk = ($hsSrc -match 'static List<Row> parseDay\(List<List<String>>\s+fil
              ($histSrc -notmatch 'HistoryStore\.parse\s*\(\s*lines\s*\)')
 Check '发布证书指纹写死（与文档一致）+ 历史回拨按文件内行序解析' ($certPinOk -and $historyOk) `
     "指纹=[$certPin] pin/文档=$certPinOk 回拨解析/调用=$historyOk"
+
+# ---------- 27 历史统计双口径（1.8.2 外审复核） ----------
+# 对局口径 = 排除场外（avg_fps / min_fps），前台口径 = 含整段前台（fg_avg_fps / fg_min_fps）；
+# 低帧线 / 低帧段 / 告警色都按对局口径；场外时长按时间跨度累计（不是样本条数）。
+# 文档、纯函数、两个界面、汇总表头五处必须说同一套话。
+$histStatsOk = ($hsSrc -match 'double fgAvg') -and ($hsSrc -match 'gameN\+\+') -and
+               ($hsSrc -match 'offEnd - offStart \+ 1') -and
+               ($hsSrc -match 'durationSec = last\.sec - first\.sec \+ 1') -and
+               ($hsSrc -match 'this\.fgAvgFps = fgAvgFps') -and ($hsSrc -match 'this\.gameFrames = gameFrames') -and
+               ($dataFmt.Contains('对局平均')) -and ($dataFmt.Contains('前台平均')) -and ($dataFmt.Contains('场外时长')) -and
+               ($dataFmt -match '末秒 − 首秒 \+ 1')
+$sessSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/SessionActivity.java'
+$histUiSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryActivity.java'
+$histUiOk = ($sessSrc.Contains('对局平均帧率')) -and ($sessSrc.Contains('对局最低帧率')) -and
+            ($sessSrc.Contains('前台平均帧率')) -and ($sessSrc.Contains('前台最低帧率')) -and
+            ($sessSrc.Contains('场外时长')) -and ($histUiSrc.Contains('对局均')) -and
+            ($histUiSrc -notmatch 's\.frames \+ " 秒"')
+Check '历史统计双口径（对局/前台）+ 场外按时长 + 界面标注一致' ($histStatsOk -and $histUiOk) `
+    "HistoryStore=$histStatsOk UI=$histUiOk"
+
+# ---------- 28 连续零帧无效采样清零（1.8.2 外审复核） ----------
+# 无效 df（空串 / "-" / 非数字）不是"仍然零帧"：必须打断连续计数，否则 0,0,unknown,0 会被拼成 3 秒冻结。
+$zeroFn = $fpsd -match '(?ms)^update_zeros\(\)\s*\{.*?\n\}'
+$zeroCall = ($fpsd -match 'update_zeros "\$df"') -and ($fpsd -notmatch '\[ "\$df" -eq 0 \]')
+$shellTest = Read-Text 'tests/shell/run.sh'
+$zeroTest = $shellTest.Contains('0 0 unknown 0') -and $shellTest.Contains('0 0 0') -and
+            $shellTest.Contains("update_zeros()")
+Check '连续零帧：无效采样清零 + shell 单测覆盖 0,0,unknown,0 / 0,0,0' ($zeroFn -and $zeroCall -and $zeroTest) `
+    "函数=$zeroFn 调用=$zeroCall 单测=$zeroTest"
+
+# ---------- 29 配置原子覆盖不丢旧值（1.8.2 外审复核） ----------
+# PosFile 覆盖失败时先把旧文件挪到 .bak、失败再挪回；不再有"删掉旧目标再试"的写法；
+# OverlayService 写 overlay.state 复用 PosFile.replace。
+$posSafe = ($posSrc -match 'interface Ops') -and ($posSrc -match 'static Result replace\(File tmp, File dst, Ops ops\)') -and
+           ($posSrc -match 'ops\.rename\(dst, bak\)') -and ($posSrc -match 'ops\.rename\(bak, dst\)') -and
+           ($posSrc -notmatch 'dst\.delete\(\)') -and ($posSrc -match 'bakOf\(dst\)')
+$svcSafe = ($svc -match 'PosFile\.replace\(tmp, dst, PosFile\.REAL_OPS\)') -and ($svc -notmatch 'dst\.delete\(\)')
+$javaTestSrc = Read-Text 'tests/java/src/com/libai4hao/fpsoverlay/Tests.java'
+$posTest = $javaTestSrc.Contains('posReplace/fail_second_rename/pos.txt') -and
+           $javaTestSrc.Contains('posReplace/fail_second_rename/mode.txt') -and
+           $javaTestSrc.Contains('posReplace/fail_second_rename/collect.txt')
+Check '配置原子覆盖：备份+恢复、不删旧目标，OverlayService 复用，三文件失败用例在' ($posSafe -and $svcSafe -and $posTest) `
+    "PosFile=$posSafe OverlayService=$svcSafe 用例=$posTest"
+
+# ---------- 30 更新包身份校验（1.8.2 外审复核） ----------
+# 同签名不代表同一个应用 / 同一版本：交系统安装器前还要核对包名、versionName 与发布声明一致、
+# versionCode 严格大于本机。
+$pkgPolicy = ($updPolicy -match 'static String packageProblem\(') -and ($updPolicy -match '!expectedPkg\.equals\(apkPkg\)') -and
+             ($updPolicy -match '!apkVersion\.equals\(expectedVersion\)') -and ($updPolicy -match 'apkCode <= currentCode')
+$pkgApp = ($updApp -match 'UpdatePolicy\.packageProblem\(c\.getPackageName\(\), theirs\.packageName') -and
+          ($updApp -match 'downloadedVersion\(c\)') -and ($updApp -match 'getLongVersionCode\(\)') -and
+          ($updApp -match 'UpdatePolicy\.releaseSignerProblem\(b\)')
+$pkgDoc = ($arch -match '包名') -and ($arch -match 'versionName') -and ($arch -match 'versionCode') -and
+          ($testing -match 'packageProblem')
+$pkgTest = $javaTestSrc.Contains('update/pkg_wrong_pkg') -and $javaTestSrc.Contains('update/pkg_wrong_version') -and
+           $javaTestSrc.Contains('update/pkg_downgrade_code')
+Check '更新包校验包名 + versionName 与发布声明一致 + versionCode 严格升级' ($pkgPolicy -and $pkgApp -and $pkgDoc -and $pkgTest) `
+    "Policy=$pkgPolicy App=$pkgApp 文档=$pkgDoc 用例=$pkgTest"
+
+# ---------- 31 Android 17 Shizuku 降级提示（1.8.2 外审复核） ----------
+# Android 17（SDK 37）起 shell 的 GRANT_RUNTIME_PERMISSIONS 被收回：未就绪时设置页必须明说
+# 「当前系统不支持授权」，点击不再反复弹授权 / 打开 Shizuku，而是提示走电脑端 start-mobile。
+$shzPolicySrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/ShizukuPolicy.java'
+$shzUiOk = ($shzPolicySrc -match 'AUTH_BLOCKED_SDK\s*=\s*37') -and
+           ($shzPolicySrc.Contains('当前系统不支持授权')) -and ($shzPolicySrc -match 'static String clickHint\(') -and
+           ($settingsSrc -match 'ShizukuPolicy\.stateText') -and ($settingsSrc -match 'ShizukuPolicy\.clickHint') -and
+           ($settingsSrc -match 'shzText\(') -and
+           (($readme + $arch + $settingsSrc).Contains('当前系统不支持授权')) -and
+           ($javaTestSrc.Contains('shizuku/blocked_no_permission') -and $javaTestSrc.Contains('shizuku/click_blocked_hint'))
+Check 'Android 17 Shizuku 降级提示（状态标明不支持授权 + 点击指引电脑端）' $shzUiOk `
+    "Policy=$($shzPolicySrc -match 'AUTH_BLOCKED_SDK\s*=\s*37') 设置页=$($settingsSrc -match 'ShizukuPolicy\.clickHint') 测试=$($javaTestSrc.Contains('shizuku/blocked_no_permission'))"
+
+# ---------- 32 依赖还原与构建前检查（1.8.2 外审复核） ----------
+# 源码归档包可能不带 libs/*.jar：tools/restore-deps.ps1 按固定 SHA-256 从 Maven 还原；
+# build-apk.ps1 在 javac 之前就核对依赖，缺了立刻停并提示 restore-deps.ps1。
+$restoreSrc = Read-Text 'tools/restore-deps.ps1'
+$buildSrc = Read-Text 'tools/build-apk.ps1'
+$commonSrc = Read-Text 'tools/lib/Common.ps1'
+$depGateIdx = $buildSrc.IndexOf('Get-ShizukuDepStatus')
+$javacIdx = $buildSrc.IndexOf('Write-Step ''javac 编译 Java 源码''')
+$depsOk = ($commonSrc -match 'function Get-ShizukuDeps') -and ($commonSrc -match 'function Get-ShizukuDepStatus') -and
+          ($restoreSrc -match 'Get-ShizukuDeps') -and ($restoreSrc -match 'AarSha256') -and ($restoreSrc -match 'JarSha256') -and
+          ($restoreSrc -match 'classes\.jar') -and ($depGateIdx -ge 0) -and ($javacIdx -gt $depGateIdx) -and
+          ($buildSrc -match 'restore-deps\.ps1') -and
+          ((Read-Text 'libs/README.md') -match 'restore-deps\.ps1') -and ($buildText -match 'restore-deps\.ps1') -and
+          ($readme -match 'restore-deps\.ps1')
+Check '依赖还原 restore-deps.ps1 + build-apk 在 javac 前核对依赖并提示恢复' $depsOk `
+    "Common 清单/自检=$($commonSrc -match 'Get-ShizukuDepStatus') restore=$($restoreSrc.Length -gt 0) gateBeforeJavac=$($depGateIdx -ge 0 -and $javacIdx -gt $depGateIdx) 文档=$($buildText -match 'restore-deps\.ps1')"
+
+# ---------- 33 设计边界写进文档（外审复核：不扩采集） ----------
+# FPS 工具只测渲染侧（帧率 / 刷新率 / 帧间隔 / 卡顿 / 温度），不采集触摸、传感器、网络，
+# 不能单凭 FPS 日志判断角色漂移的根因——扩采集前先守好现有数据的可靠性。
+$boundaryOk = ($arch -match '不采集触摸') -and ($arch -match '陀螺仪') -and ($arch -match '网络') -and
+              ($arch -match '不能单凭') -and ($readme -match '不采集触摸')
+Check '设计边界：文档写明不采集触摸/传感器/网络，不能定位漂移根因' $boundaryOk `
+    "architecture=$($arch -match '不采集触摸') README=$($readme -match '不采集触摸')"
 
 Write-Host ''
 if ($failed -gt 0) {

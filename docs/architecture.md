@@ -241,6 +241,12 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 
 **边界要说清楚**：无 root 时 Shizuku 每次重启都要重新启动（官方说明），所以这一步给的是「免电脑启动 / 免电脑恢复」，不是「开机自启」。没装 / 没运行 / 没授权时 App 完全照旧：设置页显示状态并提示回电脑端启动，其余链路一行不改。
 
+**Android 17 的降级提示（1.8.2 外审复核）**：在这台目标机（Android 17 / SDK 37）上 Shizuku 授权路径被系统收回，不是 App 内改等待时间或进程清理顺序能解决的，因此把「当前系统不支持授权」做成明确的产品状态，而不是让用户反复点：
+
+- `ShizukuPolicy`（纯函数，`tests/java` 覆盖）：`AUTH_BLOCKED_SDK = 37`；`authBlocked(sdkInt)` 判 SDK ≥ 37；`stateText(基础文案, blocked, ready)` 在未就绪时追加「（当前系统不支持授权）」；`clickHint(blocked, ready)` 给出走电脑端 `tools/start-mobile` 的提示。
+- 设置页状态行、自检行、点击状态行与「用 Shizuku 启动采集」按钮都改用 `ShizukuPolicy`：Android 17+ 未就绪时只显示说明与电脑端指引，不再弹授权框 / 打开 Shizuku；已就绪（如 root 起服务）照常可用，不加否定文案。
+- Shizuku 相关功能迭代暂停，等上游兼容方案或系统权限机制变化后再恢复验收；电脑端 `tools/start-mobile.ps1` 仍是稳定主路径。
+
 验收清单（真机）：
 
 - 三态降级：没装 → 灰；没运行 → 点它打开 Shizuku；没授权 → 弹授权框；就绪 → 可直接启动
@@ -275,6 +281,10 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 | 一台机器同时玩两个游戏 | `TARGET_PKG` 可以是空格分隔的多个包（`start-mobile.ps1 -Package "com.a.game com.b.game"`）：前台判定逐个试 `oom_score_adj` / `topResumedActivity`，`timestats.awk` 把多个包名拼成一条边界正则，同一时刻只有前台那个在出帧，剩下的被帧差筛掉；CSV 的 `pkg` 列写这一拍命中的包。**从 A 直接切到 B** 时写一条 `switch` 并重建基线（1.7.7 起，见第 5 节末），历史侧据此切局 |
 
 换机型的验证顺序：`start-mobile.ps1 -Serial <序列号>` 部署 → `verify-device.ps1` 过 9 条 → 进游戏看一眼第五列是否有合理温度（40℃ 左右而不是 0 或 `-`），第 6 列在正常机型上应是 `BAT`。
+
+## 7.7 能力边界：FPS 工具不定位角色漂移的根因
+
+采集只覆盖渲染侧：FPS、屏幕刷新率、帧间隔 P95、上屏延迟 P95、jank / dropped frames、温度及其来源。**不采集触摸**输入时序、陀螺仪采样、触控到显示延迟，也不采集网络 RTT / 丢包。因此它能说明「角色漂移发生时有没有伴随明显的渲染卡顿」，但**不能单凭** FPS 日志判断漂移是输入、传感器、网络还是游戏本身导致的。短期内不扩展这些采集模块：先把现有 FPS 与帧时间记录做可靠，确有需要再按实际问题引入诊断数据，避免把一个简洁工具扩张成难维护的游戏诊断平台。
 
 ## 8. 采样节拍
 
@@ -410,7 +420,7 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 
 `采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）；版本不一致时改为提示用「用 Shizuku 启动采集」或电脑端重新部署。
 
-数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，252 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
+数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段与双口径统计（对局口径排除场外 / 前台口径含整段前台，场外时长按时间跨度；纯 Java，不 import `android.*`，314 条单测在 `tests/java`）。切局、低帧口径与统计口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。单局详情始终显示「对局平均 / 最低帧率」，有场外样本时追加「前台平均 / 最低帧率」与「场外时长」；列表的「对局均 / 最低」与最低帧率告警色也都按对局口径，结算界面锁 30 帧不会再让「低帧段 0 段」的一局亮警告色。
 
 导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。
 
@@ -421,7 +431,7 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 1. `AppUpdate.fetchLatest()` GET `https://api.github.com/repos/libai4hao/android-fps-overlay/releases/latest`（10s 连接 / 15s 读取超时），取 `tag_name`、`app.apk` 与 `app.apk.sha256` 两个资产的 `browser_download_url` 与大小；标签经 `UpdatePolicy.versionFromTag` 规范化；
 2. `UpdatePolicy.isNewer(remote, local)` 按数字段比较 `versionName`（比不出来、相同、更旧都不提示更新）；
 3. 点「下载并安装」：先取 `app.apk.sha256`（`UpdatePolicy.parseSha256` 必须给出 64 位十六进制），再流式下载到 `cache/update/app.apk.part` 边下边算 SHA-256，对不上就删掉半成品；对上了改名成 `cache/update/app.apk` 并写 `version.txt`（下载进度/取消只改 UI 状态，不留半截"可安装"的包）；
-4. `signatureProblem()` 用 `GET_SIGNING_CERTIFICATES`（API 26–27 退化到 `GET_SIGNATURES`）取本机包与下载包的签名证书摘要：先要求下载包**恰好只有一张**签名证书且 SHA-256 等于 `UpdatePolicy.RELEASE_CERT_SHA256`（写死的官方发布证书指纹，`releaseSignerProblem`），再要求与本机已装包签名一致；任一不过（调试签名、改过的包、多签名、本机装的是别的签名包）都提前说明并建议用 PC 端 `tools/install.ps1`，不等系统安装器报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`；
+4. `signatureProblem()` 先用 `UpdatePolicy.packageProblem()` 核对包身份（1.8.2 外审复核）：包名必须等于当前应用包名、versionName 必须等于本次 Release 声明的版本（下载时写入的 `version.txt`）、versionCode 必须严格大于本机已装（同号重装 / 降级包都拒绝），任一不符直接说明并拒绝，不交给系统安装器；再用 `GET_SIGNING_CERTIFICATES`（API 26–27 退化到 `GET_SIGNATURES`）取本机包与下载包的签名证书摘要：先要求下载包**恰好只有一张**签名证书且 SHA-256 等于 `UpdatePolicy.RELEASE_CERT_SHA256`（写死的官方发布证书指纹，`releaseSignerProblem`），再要求与本机已装包签名一致；任一不过（调试签名、改过的包、多签名、本机装的是别的签名包）都提前说明并建议用 PC 端 `tools/install.ps1`，不等系统安装器报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`；
 5. `canRequestPackageInstalls()` 为假时跳 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`（`package:` 本应用），授权后返回再点安装；
 6. `ACTION_VIEW` + `application/vnd.android.package-archive` 交给系统安装器，读权限通过 `FLAG_GRANT_READ_URI_PERMISSION` 临时授予 `UpdateProvider`。
 

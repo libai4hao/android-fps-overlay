@@ -285,7 +285,9 @@ public class SettingsActivity extends Activity {
         body.addView(section("免电脑启动（Shizuku）"));
         LinearLayout shz = card();
         TextView sdesc = tv("手机装了 Shizuku 并授权后，可以直接在手机上起采集，不用再连电脑。"
-                + "没装 / 没运行 / 没授权时一切照旧，仍然用电脑端 start-mobile。", 12, C_DIM, false);
+                + "Android 17 起系统收回了 shell 的授权权限，Shizuku 免电脑启动在这类系统上不可用"
+                + "（状态会标出「当前系统不支持授权」）；没装 / 没运行 / 没授权时一切照旧，仍然用电脑端 start-mobile。",
+                12, C_DIM, false);
         sdesc.setPadding(0, 0, 0, dp(8));
         shz.addView(sdesc);
         shz.addView(btn("用 Shizuku 启动采集", C_TEXT, 0x227BD88F, new View.OnClickListener() {
@@ -304,7 +306,8 @@ public class SettingsActivity extends Activity {
         // 防不了发布源被篡改。真正的防线是：下载包必须恰好由 App 里写死的官方发布证书指纹签名，
 // 且与本机已装包的签名一致，再加上系统安装器自己的同签名检查——别让用户把 sha256 当成签名校验。
         TextView udesc = tv("（实验性）点「检查更新」才会联网：从 GitHub 取最新发布包，下载后核对 app.apk.sha256"
-                + "（与安装包同源，只防传输损坏），再核对安装包是否由官方发布证书签名且与本机已装版本一致，"
+                + "（与安装包同源，只防传输损坏），再核对安装包是否由官方发布证书签名、包名 / 版本是否与本次发布一致"
+                + "且可覆盖升级（versionCode 大于本机），"
                 + "才交给系统安装器覆盖安装（悬浮窗权限与历史数据保留）。证书指纹比对与系统安装器的同签名检查"
                 + "才是防篡改的防线；没把握时优先用电脑端 tools/update.ps1。", 12, C_DIM, false);
         udesc.setPadding(0, 0, 0, dp(8));
@@ -549,7 +552,7 @@ public class SettingsActivity extends Activity {
         // 会把设置页冻住几百毫秒：所以这里先用上一轮的缓存画，后台再取一次校准。
         final ShizukuBridge.State shzState = shzStateCache;
         shzValue = addStatus("Shizuku",
-                shzState == null ? "检测中…" : ShizukuBridge.stateText(shzState),
+                shzState == null ? "检测中…" : shzText(shzState),
                 shzState == ShizukuBridge.State.READY ? C_ACCENT
                         : (shzState == null || shzState == ShizukuBridge.State.NO_APP ? C_DIM : C_WARN),
                 new View.OnClickListener() {
@@ -557,6 +560,16 @@ public class SettingsActivity extends Activity {
                         // 点的时候用当下最新的缓存，而不是建这一行时的快照
                         ShizukuBridge.State cur = shzStateCache;
                         if (cur == null) cur = ShizukuBridge.State.NOT_RUNNING;
+                        // Android 17+ 未授权：明说系统不支持，不再跳 Shizuku / 弹授权让人反复点
+                        if (cur != ShizukuBridge.State.NO_APP) {
+                            String hint = ShizukuPolicy.clickHint(
+                                    ShizukuPolicy.authBlocked(Build.VERSION.SDK_INT),
+                                    cur == ShizukuBridge.State.READY);
+                            if (hint != null) {
+                                Toast.makeText(SettingsActivity.this, hint, Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                        }
                         switch (cur) {
                             case NO_APP:
                                 Toast.makeText(SettingsActivity.this,
@@ -1035,6 +1048,13 @@ public class SettingsActivity extends Activity {
     }
 
     private void startCollectWith(ShizukuBridge.State st) {
+        // Android 17+ 未就绪：不弹授权、不打开 Shizuku，直接说明系统不支持并给电脑端路径
+        String hint = ShizukuPolicy.clickHint(
+                ShizukuPolicy.authBlocked(Build.VERSION.SDK_INT), st == ShizukuBridge.State.READY);
+        if (hint != null) {
+            Toast.makeText(this, hint, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (st != ShizukuBridge.State.READY) {
             Toast.makeText(this, "Shizuku " + ShizukuBridge.stateText(st) + "，先装好 / 启动 / 授权",
                     Toast.LENGTH_LONG).show();
@@ -1087,7 +1107,7 @@ public class SettingsActivity extends Activity {
                         }
                         // target 可能已经被下一次 refresh 换掉了，那就别再改这个旧的
                         if (target != null && target == shzValue) {
-                            target.setText(ShizukuBridge.stateText(st));
+                            target.setText(shzText(st));
                             target.setTextColor(st == ShizukuBridge.State.READY ? C_ACCENT
                                     : (st == ShizukuBridge.State.NO_APP ? C_DIM : C_WARN));
                         }
@@ -1095,6 +1115,16 @@ public class SettingsActivity extends Activity {
                 });
             }
         }, "shizuku-probe").start();
+    }
+
+    /**
+     * Shizuku 状态行文案：Android 17+ 未就绪时带「当前系统不支持授权」（见 ShizukuPolicy）。
+     * 只是显示层的收口；真正的启动 / 授权仍走 ShizukuBridge 原逻辑（Android 17 上会被同一限制挡住）。
+     */
+    private static String shzText(ShizukuBridge.State st) {
+        return ShizukuPolicy.stateText(ShizukuBridge.stateText(st),
+                ShizukuPolicy.authBlocked(Build.VERSION.SDK_INT),
+                st == ShizukuBridge.State.READY);
     }
 
     /** overlay.state 里的 beat（秒）；文件没有或读不出时返回 -1 */

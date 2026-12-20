@@ -179,12 +179,19 @@ public class SessionActivity extends Activity {
 
         LinearLayout head = card();
         head.addView(tv(s.startText + "–" + s.endText, 19, C_TEXT, true));
-        TextView dur = tv("时长 " + s.frames + " 秒有效样本"
+        TextView dur = tv("时长 " + s.durationSec + " 秒 · 有效样本 " + s.frames + " 条"
                 + (s.offSeconds > 0 ? "（含场外 " + s.offSeconds + " 秒）" : ""), 12, C_DIM, false);
         dur.setPadding(0, dp(4), 0, dp(8));
         head.addView(dur);
-        kv(head, "平均帧率", Math.round(s.avgFps) + " fps", C_TEXT);
-        kv(head, "最低帧率", s.minFps + " fps", s.minFps < s.lowTh ? C_WARN : C_TEXT);
+        // 主口径是「对局」（排除大厅 / 结算）：低帧段与告警色都按它算，结算锁 30 帧不再把整局指标和颜色带偏。
+        // 有场外样本时另列「前台」口径（含整段前台），两套数字的差就是场外那几秒。
+        kv(head, "对局平均帧率", Math.round(s.avgFps) + " fps", C_TEXT);
+        kv(head, "对局最低帧率", s.minFps + " fps", s.minFps < s.lowTh ? C_WARN : C_TEXT);
+        if (s.offSeconds > 0) {
+            kv(head, "前台平均帧率", Math.round(s.fgAvgFps) + " fps", C_TEXT);
+            kv(head, "前台最低帧率", s.fgMinFps + " fps", C_TEXT);
+            kv(head, "场外时长", s.offSeconds + " 秒（大厅 / 结算）", C_DIM);
+        }
         kv(head, "卡顿 / 掉帧", s.jank + " / " + s.dropped, C_TEXT);
         kv(head, "帧间隔 P95", s.maxIntervalP95 < 0 ? "--" : s.maxIntervalP95 + " ms", C_TEXT);
         kv(head, "低帧段", s.segments.size() + " 段 · " + s.lowSeconds() + " 秒",
@@ -195,7 +202,7 @@ public class SessionActivity extends Activity {
         body.addView(head);
 
         LinearLayout list = card();
-        list.addView(tv("低帧段（连续 ≥3 秒 < " + s.lowTh + " fps，按本局对局段水平换算"
+        list.addView(tv("低帧段（对局口径：连续 ≥3 秒 < " + s.lowTh + " fps，按本局对局段水平换算"
                 + (s.offSeconds > 0 ? "；大厅/结算 " + s.offSeconds + " 秒已排除" : "") + "）", 12, C_DIM, false));
         if (s.segments.isEmpty()) {
             TextView ok = tv("这一局没有低帧段", 13, C_ACCENT, false);

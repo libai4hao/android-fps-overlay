@@ -497,8 +497,9 @@ public class OverlayService extends Service {
      * 看护脚本据此判断 Service 是否真的在跑，而不是拿 pidof 当替代品——
      * addView 重试到上限后服务会 stopSelf()，进程却还留着。
      *
-     * 不复用 PosFile：这里不 fsync（每 2 秒重写一次，丢一拍无所谓）、失败即丢，
-     * 也不需要把原因带回给 UI，硬抽公共类只会多一层参数。
+     * 写临时文件本身不 fsync（每 2 秒重写一次，丢一拍无所谓）、失败即丢；
+     * 但替换复用 PosFile.replace（1.8.2 外审复核）：不能像旧实现那样"改名失败就先把旧文件删掉"，
+     * 否则第二步再失败会把上一拍的健康状态也弄丢，看护脚本当成就地失联。
      */
     private void writeState(long now) {
         File d = dir();
@@ -514,12 +515,10 @@ public class OverlayService extends Service {
                     + " pos=" + curPos + "\n");
             w.close();
             w = null;
-            // 临时文件 + rename：guard 不会读到写了一半的状态
-            if (!tmp.renameTo(dst)) {
-                dst.delete();
-                if (!tmp.renameTo(dst)) {
-                    tmp.delete();
-                }
+            // 临时文件 + 可恢复替换：guard 不会读到写了一半的状态，覆盖失败也不丢旧状态
+            PosFile.Result rr = PosFile.replace(tmp, dst, PosFile.REAL_OPS);
+            if (rr != PosFile.Result.OK) {
+                Log.w(TAG, "写 " + STATE_NAME + " 失败: " + rr);
             }
         } catch (Throwable t) {
             Log.w(TAG, "写 " + STATE_NAME + " 失败", t);

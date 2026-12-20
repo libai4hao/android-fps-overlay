@@ -175,6 +175,20 @@ reset_baseline() {
   prevt=0
 }
 
+# 更新"连续零帧"计数 zeros（全局）：$1 = 本拍帧差 df。
+#   0           → 计数 +1（这一秒确实零帧）
+#   正数        → 清零（出帧了）
+#   空串/非数字 → 清零（没选出图层、还没基线、df 是 "-"：这是无效采样，不是"仍然零帧"）
+# 1.8.2 外审复核：以前无效采样不清零，零帧 → 零帧 → 无效 → 零帧 会被拼成"连续 3 秒零帧"，
+# 触发不必要的 need_clear 重建基线、白丢样本。注释本来就写着"空值或非数字不代表零帧"。
+# 用函数而不是内联 case 是为了能在 tests/shell 里单独喂序列验证；不要套 $( ) 调用——热路径少一个子 shell。
+update_zeros() {
+  case "$1" in
+    0) zeros=$((zeros + 1)) ;;
+    *) zeros=0 ;;
+  esac
+}
+
 mkdir -p "$D" "$LOGDIR" "$HISTDIR" 2>/dev/null
 
 # pidof 可用时，"查不到进程"就是"目标应用没在跑"，可以直接判不在前台、不必 dump activity。
@@ -964,13 +978,10 @@ while true; do
       [ "$note" = "stall" ] || stallprobe=0
       just_resumed=0
     fi
-    # df 可能是空串或 "-"（这一拍没选出图层、或该图层还没基线）：那不是"零帧"。
-    # [ "" -eq 0 ] 会报 illegal number，而这条路径每秒可能走一次，错误会一直灌进
-    # guard 重定向的 fpsd.out——所以先验数字，再比较。
-    case "$df" in
-      ''|*[!0-9]*) : ;;
-      *) if [ "$df" -eq 0 ]; then zeros=$((zeros + 1)); else zeros=0; fi ;;
-    esac
+    # df 可能是空串或 "-"（这一拍没选出图层、或该图层还没基线）：那不是"零帧"，
+    # 连同空值 / 非数字一起交给 update_zeros 清零连续计数（见函数定义处的说明）。
+    # [ "" -eq 0 ] 会报 illegal number，所以函数里按字符串字面量 "0" 判，不拿它做算术比较。
+    update_zeros "$df"
   fi
 
   # 本拍快照留档给下一拍算帧差；没有匹配到图层就清掉，避免下一拍拿旧基线乱减

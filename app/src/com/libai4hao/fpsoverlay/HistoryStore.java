@@ -16,6 +16,11 @@ import java.util.Locale;
  * 真低 = 对局段里 fps &lt; 0.75×本局对局段 P90（下限 20，无上限；stall 天然落在里面，
  * 不重复计段）；大厅/结算这类"场外"秒（刷新率同时降档、连续 ≥5 秒）不算低帧；
  * 没跑满只做判定、不切段（当前不进 UI 与摘要），连续 ≥3 秒的真低才成段，1–2 秒的算短时抖动只进摘要。
+ *
+ * 统计分两套口径（1.8.2 外审复核收口）：
+ *   对局口径（avgFps / minFps）—— 排除场外样本，评估实际游戏性能；低帧线、低帧段、告警色都用它；
+ *   前台口径（fgAvgFps / fgMinFps）—— 包含整段前台的场外样本，评估完整游戏会话。
+ * 场外时长 offSeconds 按时间跨度累计（末秒 − 首秒 + 1，缺拍的空秒也计入），不是样本行数。
  */
 final class HistoryStore {
 
@@ -41,7 +46,8 @@ final class HistoryStore {
     static final String HEADER =
             "time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg";
     static final String SUMMARY_HEADER =
-            "date,start,end,pkg,frames,avg_fps,min_fps,jank,dropped,low_segments,low_seconds,max_interval_p95";
+            "date,start,end,pkg,frames,game_frames,avg_fps,min_fps,fg_avg_fps,fg_min_fps,off_seconds,"
+                    + "jank,dropped,low_segments,low_seconds,max_interval_p95";
 
     /** 一行样本；`exit_game` / `switch` 这类没有帧率的行 sample() 为 false */
     static final class Row {
@@ -62,7 +68,8 @@ final class HistoryStore {
 
         /**
          * 这一秒是否属于"场外"（大厅 / 结算）：连续 ≥{@link #OFF_MIN_SEC} 秒、帧率不到本局基准的
-         * 一半、且刷新率同时降档。场外秒不算低帧、不算"没跑满"，但照旧算进均值与局时长。
+         * 一半、且刷新率同时降档。场外秒不算低帧、不算"没跑满"，也不进对局口径的均值 / 最低；
+         * 仍计入前台口径与局时长。
          */
         boolean off;
 
@@ -113,9 +120,13 @@ final class HistoryStore {
         final int endSec;
         final String startText;
         final String endText;
-        final int frames;           // 有效样本行数
-        final double avgFps;
-        final int minFps;
+        final int durationSec;      // 局时长（秒）：endSec − startSec + 1，含缺拍的空秒
+        final int frames;           // 前台有效样本行数（含场外）
+        final int gameFrames;       // 对局有效样本行数（不含场外）
+        final double avgFps;        // 对局平均帧率（排除场外）
+        final int minFps;           // 对局最低帧率（排除场外）
+        final double fgAvgFps;      // 前台平均帧率（整段前台，含场外）
+        final int fgMinFps;         // 前台最低帧率（整段前台，含场外）
         final int lowTh;            // 本局的低帧线（自适应，见 lowThreshold）
         final int jank;             // 段/秒增量合计；没有数据的行不参与
         final int dropped;
@@ -123,11 +134,13 @@ final class HistoryStore {
         final List<Segment> segments;
         final int shortLowCount;    // 1–2 秒的真低：次数
         final int shortLowSeconds;  // 它们加起来多少秒
-        final int offSeconds;       // 场外秒数（大厅/结算，已从低帧里排除）
+        final int offSeconds;       // 场外时长（秒，按时间跨度累计；不是样本条数）
         final List<Row> rows;
 
         Session(String date, String pkg, int startSec, int endSec, String startText, String endText,
-                int frames, double avgFps, int minFps, int lowTh, int jank, int dropped,
+                int durationSec, int frames, int gameFrames,
+                double avgFps, int minFps, double fgAvgFps, int fgMinFps,
+                int lowTh, int jank, int dropped,
                 int maxIntervalP95,
                 List<Segment> segments, int shortLowCount, int shortLowSeconds, int offSeconds,
                 List<Row> rows) {
@@ -137,9 +150,13 @@ final class HistoryStore {
             this.endSec = endSec;
             this.startText = startText;
             this.endText = endText;
+            this.durationSec = durationSec;
             this.frames = frames;
+            this.gameFrames = gameFrames;
             this.avgFps = avgFps;
             this.minFps = minFps;
+            this.fgAvgFps = fgAvgFps;
+            this.fgMinFps = fgMinFps;
             this.lowTh = lowTh;
             this.jank = jank;
             this.dropped = dropped;
@@ -363,8 +380,30 @@ final class HistoryStore {
         // 先标场外（大厅/结算），再算低帧线：结算界面那 30 帧不该进基准，也不该被当成低帧
         markOff(rows);
         int lowTh = lowThreshold(rows);
-        int offSecs = 0;
-        for (Row r : rows) if (r.off) offSecs++;
+        // 两套统计口径（见类注释）：对局口径排除场外，低帧线 / 低帧段 / 告警色也都按它；
+        // 前台口径包含整段前台样本。场外时长按时间跨度累计（缺拍的空秒也算），不是行数。
+        int gameN = 0, gameSum = 0, gameMin = Integer.MAX_VALUE;
+        int offSecs = 0, offStart = -1, offEnd = -1;
+        for (Row r : rows) {
+            if (r.off) {
+                if (offStart < 0) offStart = r.sec;
+                offEnd = r.sec;
+            } else {
+                if (offStart >= 0) {
+                    offSecs += offEnd - offStart + 1;
+                    offStart = -1;
+                }
+                gameN++;
+                gameSum += r.fps;
+                if (r.fps < gameMin) gameMin = r.fps;
+            }
+        }
+        if (offStart >= 0) offSecs += offEnd - offStart + 1;
+        double fgAvg = (double) sum / rows.size();
+        // gameN 理论上不会为 0（markOff 的候选线是 P90 的一半，最高那一档样本永远不是场外）；
+        // 真出现全被标场外的极端数据时退回前台口径，不给 NaN / 0。
+        double avgFps = gameN > 0 ? (double) gameSum / gameN : fgAvg;
+        int gameMinFps = gameN > 0 ? gameMin : min;
         int i = 0;
         while (i < rows.size()) {
             if (!isLow(rows.get(i), lowTh)) { i++; continue; }
@@ -392,8 +431,11 @@ final class HistoryStore {
         }
         Row first = rows.get(0);
         Row last = rows.get(rows.size() - 1);
-        return new Session(date, pkg, first.sec, last.sec, first.time, last.time, rows.size(),
-                (double) sum / rows.size(), min, lowTh, jank, dropped, maxIp, segs, shortCount,
+        int durationSec = last.sec - first.sec + 1;
+        return new Session(date, pkg, first.sec, last.sec, first.time, last.time,
+                durationSec, rows.size(), gameN,
+                avgFps, gameMinFps, fgAvg, min,
+                lowTh, jank, dropped, maxIp, segs, shortCount,
                 shortSecs, offSecs, rows);
     }
 
@@ -510,7 +552,12 @@ final class HistoryStore {
         return sb.toString();
     }
 
-    /** 汇总导出：一局一行；max_interval_p95 是局内各秒的最大值，不是重算的分位数 */
+    /**
+     * 汇总导出：一局一行。
+     * frames / game_frames 是样本行数（前台含场外 / 对局不含场外）；avg_fps / min_fps 为对局口径，
+     * fg_avg_fps / fg_min_fps 为前台口径；off_seconds 是场外时长（时间跨度，不是样本条数）；
+     * max_interval_p95 是局内各秒的最大值，不是重算的分位数。
+     */
     static String summaryCsv(List<Session> sessions) {
         StringBuilder sb = new StringBuilder(SUMMARY_HEADER).append('\n');
         for (Session s : sessions) {
@@ -519,8 +566,12 @@ final class HistoryStore {
                     .append(s.endText).append(',')
                     .append(s.pkg).append(',')
                     .append(s.frames).append(',')
+                    .append(s.gameFrames).append(',')
                     .append(fmt1(s.avgFps)).append(',')
                     .append(s.minFps).append(',')
+                    .append(fmt1(s.fgAvgFps)).append(',')
+                    .append(s.fgMinFps).append(',')
+                    .append(s.offSeconds).append(',')
                     .append(s.jank).append(',')
                     .append(s.dropped).append(',')
                     .append(s.segments.size()).append(',')

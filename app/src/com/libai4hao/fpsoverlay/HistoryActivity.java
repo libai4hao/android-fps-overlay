@@ -485,7 +485,8 @@ public class HistoryActivity extends Activity {
             top.addView(tv(HistoryStore.shortPkg(s.pkg), 12, C_DIM, false));
             box.addView(top);
 
-            String stat = "均 " + Math.round(s.avgFps) + " · 最低 " + s.minFps
+            // 列表里显示对局口径（排除大厅 / 结算），与低帧段、告警色同一套口径
+            String stat = "对局均 " + Math.round(s.avgFps) + " · 最低 " + s.minFps
                     + " · 卡顿 " + s.jank;
             TextView mid = tv(stat, 13, C_DIM, false);
             mid.setPadding(0, dp(5), 0, 0);
@@ -498,7 +499,8 @@ public class HistoryActivity extends Activity {
             LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             fp.weight = 1;
-            foot.addView(tv(p95 + " · " + s.frames + " 秒", 12, C_DIM, false), fp);
+            foot.addView(tv(p95 + " · " + s.durationSec + " 秒"
+                    + (s.offSeconds > 0 ? "（场外 " + s.offSeconds + "s）" : ""), 12, C_DIM, false), fp);
             if (s.hasLow()) {
                 foot.addView(tv("⚠ " + s.segments.size() + " 段低帧 · " + s.lowSeconds() + "s",
                         12, C_WARN, false));

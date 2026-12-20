@@ -7,11 +7,11 @@
 | 层 | 位置 | 依赖 | 覆盖内容 |
 | --- | --- | --- | --- |
 | awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、脚本语法与换行 |
-| Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测、GitHub 发布直链 / sha256 文本 / 悬浮窗 appops 输出（1.8.0） |
-| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界、颜色分档（1.8.2）、共享目录回退、pos.txt 与 mode.txt 原子写的成功与三条失败路径、pos 白名单（1.8.2）、读线程轮询间隔（活跃 500ms / 空闲 2000ms，1.8.2 性能项）、历史切局与导出文件名（含汇总文件名的筛选后缀，1.8.2）、应用内更新的版本比较 / sha256 / 大小格式（1.8.0） |
+| Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测、GitHub 发布直链 / sha256 文本 / 悬浮窗 appops 输出（1.8.0）、Shizuku 依赖清单与 libs/README 对照 / 缺件与哈希自检（1.8.2 外审复核） |
+| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界、颜色分档（1.8.2）、共享目录回退、pos.txt 与 mode.txt 原子写（含可注入失败：覆盖失败不丢旧值，1.8.2 外审复核）、pos 白名单（1.8.2）、读线程轮询间隔（活跃 500ms / 空闲 2000ms，1.8.2 性能项）、历史切局 / 对局与前台双口径 / 场外时长按时间跨度 / 导出文件名（含汇总文件名的筛选后缀，1.8.2）、应用内更新的版本比较 / sha256 / 大小格式（1.8.0）/ 包名与版本核对（1.8.2 外审复核）、Android 17 Shizuku 降级文案与点击提示（1.8.2 外审复核） |
 | 真机冒烟 | `tools/start-mobile.ps1` 第 5 步、`tools/verify-device.ps1` | 一台手机 | 部署自检（进程、守护、窗口、读数新鲜度 ≤6 秒；读数是 `--` 时按设计不刷新，不判新鲜度）；回归冒烟（心跳前进、`attached`、关闭不复活、恢复） |
 
-Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、颜色分档、目录回退）、`PosFile`（原子写 pos.txt 与 mode.txt、`isValidPos` 白名单）、`HistoryStore`（解析 / 切局 / 低帧 / 导出文件名）与 `UpdatePolicy`（1.8.0：版本比较 / sha256 校验和 / 大小格式）不 import 任何 `android.*`，单独用 `javac` 编这几个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
+Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、颜色分档、目录回退）、`PosFile`（原子写 pos.txt 与 mode.txt、可恢复替换、`isValidPos` 白名单）、`HistoryStore`（解析 / 切局 / 低帧 / 双口径统计 / 导出文件名）、`UpdatePolicy`（1.8.0：版本比较 / sha256 校验和 / 大小格式；1.8.2：发布证书指纹、包名与版本核对）与 `ShizukuPolicy`（1.8.2：Android 17 降级文案与点击提示）不 import 任何 `android.*`，单独用 `javac` 编这几个文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
 
 ## 解析器的契约
 
@@ -51,7 +51,7 @@ Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、�
 
 ## 覆盖的用例
 
-shell 侧（211 条，全部不需要网络）：
+shell 侧（216 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -100,7 +100,7 @@ shell 侧（211 条，全部不需要网络）：
 - 子 shell 假象：造一个"父进程 + 它 fork 的子进程"都在匹配列表里（真的父子关系），guard 不得记"发现 2 个"，也不得杀掉父进程
 - `sh -n` 语法检查；八个设备端文件不得含 CRLF
 
-Pester 侧（96 条）：
+Pester 侧（101 条）：
 
 - `adb devices` 输出解析：表头、守护进程日志、`offline` / `unauthorized` 都要正确处理
 - 设备选择：唯一在线、指定序列号、指定了离线设备、无设备、多台在线（后三种必须报错）
@@ -116,7 +116,7 @@ Pester 侧（96 条）：
 - 历史迁移的五个纯函数：日期识别只认 `fps-` + 8 位数字 + `.csv`（`fps-2026.csv`、`fps-2026121.csv`、`notes-fps-…` 一律 `$null`，不靠名字猜日期）；导入名 `-import` / `-import-2` 顺延且不占用采集侧的 `-v1` / `-2`；每天的源文件排成一个计划、跳过非历史文件、目标里已有的名字不重用；前五列拼 key 让九列与十列文件的同一拍相等（表头、空行、列数不够返回 `$null`）；按目标目录已有行与源内自比去重，重复跑返回 0 行、坏行计入丢弃
 - 应用内更新 / 一键安装的纯函数（1.8.0）：GitHub 发布直链（`latest` 与指定标签两种形态；仓库名带 `..`、不是 `owner/repo`、标签或资产名想拼路径都抛错）；sha256 侧车文本取首 token、大写转小写，太短 / 非十六进制 / 空 / `$null` 一律空串（调用方据此拒装）；`appops get … SYSTEM_ALERT_WINDOW` 输出只认 `allow`（`deny` / `ignore` / `No operations.` / 空 都不算授权）
 
-Java 侧（252 条，不需要设备与 `android.jar`）：
+Java 侧（314 条，不需要设备与 `android.jar`）：
 
 - `Reading.readIntervalMs`（1.8.2 性能项）：有读数（`fps ≥ 0`，含 `0` 卡死读数）返回 500ms，空闲（`fps = -1`，即 `--` / 读数过期 / 无文件）返回 2000ms——读线程据此退避，`overlay.state` 心跳仍每 2 秒写一次
 - `Reading.overlayBeat`（1.8.2）：overlay.state 实际是单行空格分隔 `beat=… attached=… retry=… stopping=… pos=…`，单行 / 只有 `beat=N` / 前导空白都能取到；缺 `beat=`、`xbeat=99`（非整 token）、`beat=` 空值、`beat=abc`、`null` 一律返回 -1。真机验证发现旧实现按整行 `substring(5)` 解析会被 ` attached=1…` 噎住，设置页「浮层服务」永远显示未运行
@@ -130,12 +130,13 @@ Java 侧（252 条，不需要设备与 `android.jar`）：
 - `Reading.tempC`（1.6.0）：`1`–`120` 保留、`0` 与 `-273`（传感器未接的哨兵值）拒绝、`121` 拒绝、`-` / 缺列 → `null`、小数按向下取整收下（`41.5` → `41`；`0.9` 取整成 0 后照样拒绝）、`NaN` → `null`、前后空格能 trim
 - `Reading.tempSource`（1.7.7）：`BAT` / `SOC` / `CPU` 原样（大小写都能认、首尾空白 trim）、只有五列（老脚本）→ `null`（调用方按电池显示）、`-` 与 `null` → `null`、认不出来的标签（如 `SKIN`）→ `null`
 - `Reading.dirOr`：`getExternalFilesDir()` 有值就用它，返回 `null` 时退回 `/sdcard/Android/data/<包名>/files`（App 与服务必须落到同一个目录）
-- `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`；带文件名重载（`mode.txt`）走同一套流程、不碰 `pos.txt`
+- `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`；带文件名重载（`mode.txt`）走同一套流程、不碰 `pos.txt`；**可恢复替换（1.8.2 外审复核）**：注入的 `Ops` 模拟"rename 不能覆盖已存在目标 + 换入 tmp 失败一次"时，`pos.txt` / `mode.txt` / `collect.txt` 的旧内容原样保留且不留 `.tmp` / `.bak`；FUSE 两步都成功时新内容到位、`.bak` 清掉；换入与恢复都失败时旧内容仍在 `.bak`，下一次正常写入接回并清掉 `.bak`；正常覆盖后清掉上次崩溃残留的 `.bak`
 - `HistoryStore.parse` / `parseDay`（1.8.2 M5）：十列表头按列名定位（不是硬编码下标）、九列老文件把 `pkg` 当空串、`exit_game` 行留名不留帧、坏行（列不够 / 时间非法 / 既无 fps 又不是 exit_game）跳过；单个文件按写入行序，`time` 倒退（回拨）时有效秒顺延为上一有效秒 +1、显示时间同步改成顺延后的 `HH:MM:SS`（原始 `tod` 保留），相邻重复行只留一条；同日多文件 `parseDay` 每个文件各自顺延，再按有效秒稳定合并（同秒保持输入文件顺序），不再按原始 `tod` 全局排序
 - `HistoryStore.sessions`：`exit_game` 收尾、相邻样本差 &gt; 30 秒断局、正好 30 秒不断、只有 exit_game 的空片段不生成局、`-2.csv` 与 `-v1.csv` 合并后同一局不被切开；**`pkg` 变化切局**（A→B 两局、A→B→A 三局）、`switch` 标记切局、老文件 `pkg` 为空串时不参与判断（一整天只有一局）
-- `HistoryStore.build` / 低帧口径（1.7.9 改）：先把大厅/结算这类「场外」秒摘掉（连续 ≥5 秒（缺一拍不算断）、`fps ≤ 基准帧率一半` 且 `hz ≤ 基准刷新率 75%`），再取 `lowTh = max(20, round(0.75 × 对局段 P90))`，**没有上限**（锁 30 帧的局线落在 23；120 局落在 89–90，掉到 50 才叫低帧）；场外秒不算低帧、不标没跑满、不进低帧线基准，但照旧计入时长与均值（`offSeconds` 写进局详情）；对局中系统临时切 60Hz 的 4 秒段太短、不归场外，仍算低帧；`isLow` 是 `fps &lt; lowTh`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ lowTh`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
-- 导出：明细只出有效帧行（不含 `exit_game`）、`lowOnly` 收窄到段内、汇总每局一行且表头 12 列、文件名带日期 / 包名短名 / `-low` 后缀；汇总文件名（1.8.2）同样带游戏标签与 `-low`（同日 `fps-summary-all-20261211.csv`、跨日带短包名、低帧带 `-low`），不同筛选导出不再同名互盖
-- `UpdatePolicy`（1.8.0）：标签 `v1.8.0` / ` 1.8 ` / `V2.0.0` 规范化；`v` 单独、带后缀（`v1.8.0-rc1`）、空段（`v1..8`）返回空串；`isNewer` 按数字段比较（`1.8.0 > 1.7.11`、`1.10.0 > 1.9.0`、`1.8 == 1.8.0`、超长数字段不溢出），比不出来（空 / `dev`）不算新；`sha256Hex("abc")` 与已知值一致；`parseSha256` 认 `sha256sum` 格式并转小写，太短 / 非十六进制 / 空 / `$null` 返回空串；`formatSize` 的 B / KB / MB 与负数边界；`releaseSignerProblem`（1.8.2）：官方发布证书指纹单签名通过（大小写不敏感），调试证书、空列表、`$null`、多签名（官方 + 另一张）全部拒绝
+- `HistoryStore.build` / 低帧口径与双口径统计（1.8.2 外审复核改）：先把大厅/结算这类「场外」秒摘掉（连续 ≥5 秒（缺一拍不算断）、`fps ≤ 基准帧率一半` 且 `hz ≤ 基准刷新率 75%`），再取 `lowTh = max(20, round(0.75 × 对局段 P90))`，**没有上限**（锁 30 帧的局线落在 23；120 局落在 89–90，掉到 50 才叫低帧）；场外秒不算低帧、不标没跑满、不进低帧线基准。**对局口径**（`avgFps` / `minFps`）排除场外样本，**前台口径**（`fgAvgFps` / `fgMinFps`）包含整段前台；**场外时长**（`offSeconds`）按时间跨度累计（每段末秒 − 首秒 + 1，缺拍的空秒也算；两段分开累加），不再是样本条数；`durationSec = end − start + 1`，`frames` / `gameFrames` 分别是前台 / 对局有效样本条数；对局中系统临时切 60Hz 的 4 秒段太短、不归场外，仍算低帧；`isLow` 是 `fps &lt; lowTh`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ lowTh`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
+- 导出：明细只出有效帧行（不含 `exit_game`）、`lowOnly` 收窄到段内、汇总每局一行且表头 16 列（`frames,game_frames,avg_fps,min_fps,fg_avg_fps,fg_min_fps,off_seconds` 双口径字段）、文件名带日期 / 包名短名 / `-low` 后缀；汇总文件名（1.8.2）同样带游戏标签与 `-low`（同日 `fps-summary-all-20261211.csv`、跨日带短包名、低帧带 `-low`），不同筛选导出不再同名互盖
+- `UpdatePolicy`（1.8.0）：标签 `v1.8.0` / ` 1.8 ` / `V2.0.0` 规范化；`v` 单独、带后缀（`v1.8.0-rc1`）、空段（`v1..8`）返回空串；`isNewer` 按数字段比较（`1.8.0 > 1.7.11`、`1.10.0 > 1.9.0`、`1.8 == 1.8.0`、超长数字段不溢出），比不出来（空 / `dev`）不算新；`sha256Hex("abc")` 与已知值一致；`parseSha256` 认 `sha256sum` 格式并转小写，太短 / 非十六进制 / 空 / `$null` 返回空串；`formatSize` 的 B / KB / MB 与负数边界；`releaseSignerProblem`（1.8.2）：官方发布证书指纹单签名通过（大小写不敏感），调试证书、空列表、`$null`、多签名（官方 + 另一张）全部拒绝；**`packageProblem`（1.8.2 外审复核）**：包名 / versionName 与发布声明一致 / versionCode 严格大于本机才通过，错包名、空包名、错版本、空声明版本、空 APK 版本、同号重装、降级版本号全部拒绝
+- `ShizukuPolicy`（1.8.2 外审复核）：`authBlocked(36)=false`、`authBlocked(37/38)=true`；未就绪（未授权 / 未运行 / 未安装）时 `stateText` 追加「（当前系统不支持授权）」，已就绪或未受堵系统保持原文案；`clickHint` 只在 blocked 且未就绪时给出（含 `start-mobile` 指引），已就绪 / 未受堵返回 `null`
 
 ## 本地运行
 
@@ -181,7 +182,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 30 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 37 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -197,7 +198,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 12. `fpsd.sh` 的 `CSV_HEADER` 必须是十列、以 `,pkg` 结尾，且 `docs/data-format.md` 里逐字出现过这一行
 13. App 侧 `HistoryStore.HEADER` 必须与脚本的 `CSV_HEADER` 逐字相同——两边各存一份字符串是刻意的（App 不读 shell 变量），但也最容易一边加列、另一边忘掉，列名差一个字符 App 就按错的列取 `fps`
 14. `HistoryStore` 的 `LOW_MIN_FPS` / `OFF_MIN_SEC` / `OFF_FPS_RATIO` / `OFF_HZ_RATIO` / `GAP_SEC` / `SEG_MIN_SEC` 必须与 `data-format.md` 写的 20（下限线，"0.75 × 本局对局段 P90"）/ 5 秒（场外段）/ 0.5 与 0.75（场外阈值）/ 30 秒 / 3 秒对得上，且文档里要有 `fps < lowTh` 这一句（UI、汇总表、`-low` 导出共用这套口径，改一处忘一处就会各算各的）
-15. 汇总表头必须是 12 列、以 `max_interval_p95` 结尾，且文档提到该列名（`max_` 前缀就是为了不让人误读成重算的全局分位数）
+15. 汇总表头必须是 16 列（依次为 `date,start,end,pkg,frames,game_frames,avg_fps,min_fps,fg_avg_fps,fg_min_fps,off_seconds,jank,dropped,low_segments,low_seconds,max_interval_p95`）、以 `max_interval_p95` 结尾，且文档逐字出现该表头（`max_` 前缀就是为了不让人误读成重算的全局分位数；后加的 `game_frames` / `fg_*` / `off_seconds` 是 1.8.2 对局与前台双口径）
 16. Shizuku 的清单四件套（provider / `V3_SUPPORT` meta-data / `API_V23` 权限 / `<queries>` 包名）与 `libs/` 里那两个必需的 jar 必须都在——没有 Gradle 的清单合并，少任何一条都能编过，但装机后 `pingBinder` 永远 false，现象只是"Shizuku 未运行"
 17. 包名必须在五处一致：`AndroidManifest.xml` 的 `package`、`fpsd.sh` 与 `fpsd_guard.sh` 的 `APP_PKG`、`install-apk.ps1` 与 `verify-device.ps1` 的 `$appPkg`；源码目录必须正好是 `app/src/<包名转路径>`；`OverlayService` 里那条 `/sdcard/Android/data/<pkg>/files` 回退路径也得跟包名一致。另外 `app/` `scripts/` `tools/` `tests/` `.github/` 里不许再出现旧包名 `com.doubao.*`——1.7.5 换包名时加的这一条，漏改任何一处都不会报错，只会让历史页一直空着。两个文件合法例外：`check.ps1` 自己的正则里有旧名、`install-apk.ps1` 的 `-LegacyPkg` 默认值和帮助文本要拿旧名去探手机；`docs/` 与 `CHANGELOG.md` 不在扫描范围，它们本来就要讲这段迁移
 18. 位置命令只走 `WakeReceiver`：`MainActivity` 不许再往服务里塞 `pos`（它是 exported 的 launcher 入口，任何应用都能启动，兼作命令通道等于把"关浮层 / 改位置"开放给第三方），`WakeReceiver` 必须既 `PosFile.save` 落盘、又把 `pos` 转给服务——1.7.10 复查发现、1.7.11 收口，这条防它回潮
@@ -213,6 +214,13 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 28. Shizuku 脚本投递（1.8.2）：`ShizukuBridge.java` 不许再出现 `scriptsDir` / `syncScripts` / `cp -f`，必须经 `getOutputStream()` 的 stdin 直写（`cat > … .new`），`architecture.md` 写明 stdin 与 `.new`
 29. 自检与更新边界（1.8.2）：`WakeReceiver` 调用 `PosFile.isValidPos(pos)` 且六个位置名在 `PosFile` 与 `SettingsActivity` 两边一致；`UPD_BLOCKED` 终态存在且 `syncUpdateCache` 的覆盖条件行不含它；`AppUpdate` 检查 `version.txt` 写返回值；README / build.md / 设置页三处写「只防传输损坏」，README 与设置页标「实验性」
 30. 发布证书指纹与历史回拨解析（1.8.2）：`UpdatePolicy.RELEASE_CERT_SHA256` 必须是 64 位小写十六进制并出现在 `docs/build.md` 和 `architecture.md`，`AppUpdate.signatureProblem` 必须先调用 `releaseSignerProblem(b)`；`HistoryStore` 必须有 `parseDay(List<List<String>> files)`、文件内回拨 `r.sec = prev + 1` 与 `r.time = fmtHms(r.sec)`，且不再出现 `a.tod - b.tod` 全局排序；`HistorySource` 必须调用 `HistoryStore.parseDay(dayFiles)` 而不是 `parse(lines)`
+31. 历史统计双口径（1.8.2 外审复核）：`HistoryStore` 必须区分对局口径（排除场外，`avgFps` / `minFps`）与前台口径（`fgAvgFps` / `fgMinFps`），场外时长按时间跨度（`offEnd - offStart + 1`）、`durationSec = last.sec - first.sec + 1`；`data-format.md` 有「对局平均 / 前台平均 / 场外时长」口径表与「末秒 − 首秒 + 1」；`SessionActivity` 同时出现「对局平均帧率 / 对局最低帧率 / 前台平均帧率 / 前台最低帧率 / 场外时长」，`HistoryActivity` 写「对局均」且不再把样本条数当秒数（`s.frames + " 秒"`）
+32. 连续零帧无效采样清零（1.8.2 外审复核）：`fpsd.sh` 必须有 `update_zeros()` 且主循环用 `update_zeros "$df"`，不再保留 `[ "$df" -eq 0 ]` 旧写法；`tests/shell/run.sh` 覆盖 `0 0 unknown 0` 不触发与 `0 0 0` 触发
+33. 配置原子覆盖不丢旧值（1.8.2 外审复核）：`PosFile` 有可注入的 `Ops`、`replace(File tmp, File dst, Ops ops)`、`ops.rename(dst, bak)` / `ops.rename(bak, dst)` 与 `bakOf(dst)`，且不再出现 `dst.delete()`；`OverlayService.writeState` 调 `PosFile.replace(tmp, dst, PosFile.REAL_OPS)` 且不再有 `dst.delete()`；`Tests.java` 含 `pos.txt` / `mode.txt` / `collect.txt` 三个失败用例
+34. 更新包身份核对（1.8.2 外审复核）：`UpdatePolicy.packageProblem` 比对包名、versionName 与发布声明一致、versionCode 严格大于本机；`AppUpdate.signatureProblem` 调用 `UpdatePolicy.packageProblem(c.getPackageName(), theirs.packageName, downloadedVersion(c), ...)`、用 `getLongVersionCode()` 取版本号并保留 `releaseSignerProblem(b)`；`architecture.md` 写明包名 / versionName / versionCode，`testing.md` 与 `Tests.java` 覆盖错包名 / 错版本 / 降级
+35. Android 17 Shizuku 降级提示（1.8.2 外审复核）：`ShizukuPolicy` 的 `AUTH_BLOCKED_SDK = 37`、文案含「当前系统不支持授权」、有 `clickHint`；`SettingsActivity` 走 `ShizukuPolicy.stateText` / `ShizukuPolicy.clickHint` / `shzText(`；README / architecture / 设置页至少一处含该文案；Java 单测覆盖 `shizuku/blocked_no_permission` 与 `shizuku/click_blocked_hint`
+36. 依赖还原与构建前检查（1.8.2 外审复核）：`Common.ps1` 有 `Get-ShizukuDeps` / `Get-ShizukuDepStatus`；`tools/restore-deps.ps1` 校验 AAR 与 jar SHA-256 并抽 `classes.jar`；`build-apk.ps1` 在 `javac 编译 Java 源码` 之前调用 `Get-ShizukuDepStatus` 且报错含 `restore-deps.ps1`；libs/README、build.md、README 都提到 `restore-deps.ps1`
+37. 设计边界（1.8.2 外审复核）：`architecture.md` 与 README 写明不采集触摸 / 陀螺仪 / 网络，不能单凭 FPS 日志判断角色漂移根因
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 
