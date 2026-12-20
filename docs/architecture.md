@@ -24,9 +24,12 @@ fps = (totalFrames_now - totalFrames_prev) / (t_now - t_prev)
 
 两个坑：
 
-1. **时间精度**。`date +%s` 只有秒级，抖动 ±0.5 秒，会把 120fps 算成 141fps。改用 `/proc/uptime`（10ms 精度）转毫秒：
+1. **时间精度**。`date +%s` 只有秒级，抖动 ±0.5 秒，会把 120fps 算成 141fps。改用 `/proc/uptime`（10ms 精度）转毫秒。1.8.2 性能项起用 shell 内建 `read` 直接读（不再每拍 3 次 fork awk），结果放全局 `ms_now` 供调用方复用：
    ```sh
-   now_ms() { awk '{ printf "%d", $1 * 1000 }' /proc/uptime; }
+   now_ms() {
+     read -r _up _ < /proc/uptime
+     # 取整数秒 + 小数补/截到 3 位，写进全局 ms_now；调用方 `now_ms; now=$ms_now`
+   }
    ```
 2. **计数器冻结**。`timestats` 的累计值在某些 ROM 上会停更（观察到 `totalFrames` 卡住不动，差分恒为 0，表现为浮层一直显示 `0`）。对策是检测到"连续 3 秒零帧"时做一次 `--timestats -clear` 重建基线（早期版本是无条件每 110 秒清一次，每次会丢 3–4 秒样本，已去掉）。零帧先要排除"已经离开游戏"这一类——那种冻结不该触发重建，见第 5 节。
 
@@ -98,7 +101,7 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 
 白名单与 `*batt*` 兜底都没命中时（部分精简 ROM 连 `battery` 类型都没有），退到 `dumpsys battery` 的 `temperature`（Android 官方 0.1℃ 口径，`279` → 27℃）；它也读不到或给 0 时，才看扫到的 SoC / CPU 节点并标来源（`SOC` / `CPU`）；连那些都没有才写 `-`。几条路径都用向下取整，同一个温度不会因为走哪条给出两个数。温度是慢变量，5 拍读一次。
 
-App 每 500ms 读一次，**按更新时间挑新鲜的那份**：
+App 读线程活跃时每 500ms 读一次，空闲（读数为 `--`、过期或无读数文件）时退避到 2 秒一轮（与采集脚本闲置分支同拍；`overlay.state` 心跳仍每 2 秒写一次），**按更新时间挑新鲜的那份**：
 
 - 两个候选按 `lastModified` 从新到旧排，最新的一份超过 6 秒没更新就直接判过期、隐藏浮层
 - 新鲜的里读到 `--` 就隐藏，不拿另一份的旧数字顶上
@@ -106,7 +109,7 @@ App 每 500ms 读一次，**按更新时间挑新鲜的那份**：
 
 早期版本只判 `/data/local/tmp/fps.txt`「存在且可读」，镜像写失败时那份会停在旧内容，external files 明明在更新，浮层却按过期隐藏。现在按新鲜度选，并在 logcat 里打实际读的路径。
 
-这些读（含 `pos.txt`）都在**专属读线程**里做，主线程只消费读线程产出的样本：每份样本带产出时刻、来源路径、新鲜度和 fps（或隐藏原因），内容没变就不碰视图。`/sdcard` 走 FUSE，单次 `open` 卡上几百毫秒是常态，读放在主线程时 `tick` 会一起停摆——浮层定在最后一帧，日志也断，任务还会排队堆积。挪走之后读线程卡住只表现为「样本变旧」：超过 6 秒没新样本，主线程按过期隐藏浮层，读线程恢复后自动重新显示。`pos.txt` 读到 `off` 或 `stopSelf()` 都会让读线程退出。
+这些读（含 `pos.txt`）都在**专属读线程**里做，主线程只消费读线程产出的样本：每份样本带产出时刻、来源路径、新鲜度和 fps（或隐藏原因），内容没变就不碰视图。`/sdcard` 走 FUSE，单次 `open` 卡上几百毫秒是常态，读放在主线程时 `tick` 会一起停摆——浮层定在最后一帧，日志也断，任务还会排队堆积。挪走之后读线程卡住只表现为「样本变旧」：超过 6 秒没新样本，主线程按过期隐藏浮层，读线程恢复后自动重新显示。`pos.txt` 读到 `off` 或 `stopSelf()` 都会让读线程退出。1.8.2 性能项起，读线程在空闲（`fps < 0`）时把轮询间隔从 500ms 退避到 2000ms（`Reading.readIntervalMs`），桌面待机不再每秒做 8 次 FUSE stat/open；从桌面切回游戏最多多等约 2 秒出数。设置页 `refresh()` 的同类读（`pos.txt` / `collect.txt` / `mode.txt` / `overlay.state` / `fpsd.beat` / `fpsd.ver` / 历史目录列表）也整套挪到后台线程采集（`gather()`），主线程只按快照渲染，旧一轮结果用 `refreshSeq` 丢弃。
 
 ## 5. 前台判断
 
@@ -144,7 +147,7 @@ alpha = 0.8f;
 
 位置用 `gravity + offset` 表达（左上/右上/左下/右下/顶部居中/右侧居中），改位置只需改 `LayoutParams` 再 `updateViewLayout`，不重建窗口。
 
-位置有两条来源：菜单里点选时走**显式命令**（`onStartCommand` 的 `pos` extra），读线程每 500ms 读 `pos.txt` 只是兜底。两者会撞车：命令生效之后，主线程可能才消费到"命令之前读出来的"那份样本，里面的 `pos` 是旧值，`usePos` 会照它 `updateViewLayout` 把刚设好的位置切回去（真机上就是"点了右下角，一秒后自己跳回左上角"）。所以命令到达时记下 `cmdAt`，主线程丢掉比它更早产出的样本——只丢那一份，下一份读到的就是新值。
+位置有两条来源：菜单里点选时走**显式命令**（`onStartCommand` 的 `pos` extra），读线程（活跃 500ms / 空闲 2 秒）读 `pos.txt` 只是兜底。两者会撞车：命令生效之后，主线程可能才消费到"命令之前读出来的"那份样本，里面的 `pos` 是旧值，`usePos` 会照它 `updateViewLayout` 把刚设好的位置切回去（真机上就是"点了右下角，一秒后自己跳回左上角"）。所以命令到达时记下 `cmdAt`，主线程丢掉比它更早产出的样本——只丢那一份，下一份读到的就是新值。
 
 显示形态刻意做小：11sp 数字 + 下面一行 9sp 的明细，4dp 圆角、半透明底。刷新率只在日志里记录，不上屏，避免占地方。
 
@@ -272,7 +275,7 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 
 ## 8. 采样节拍
 
-1 秒一拍，用**绝对锚点**推进（`tick += 1000`，睡到下一个 tick），不是"每轮补差额（1000 - 本轮耗时）"。补差额会把每轮的 fork/sleep 开销（约 50–60ms）累加进去：实测周期变成 1.06 秒，约 18 秒就越过一个整秒，CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响；某一拍超时就直接跳到下一个整秒，不补拍（补拍会产生重复时间戳）。
+1 秒一拍，用**绝对锚点**推进（`tick += 1000`，睡到下一个 tick），不是"每轮补差额（1000 - 本轮耗时）"。补差额会把每轮的 fork/sleep 开销（约 50–60ms）累加进去：实测周期变成 1.06 秒，约 18 秒就越过一个整秒，CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响；某一拍超时就直接跳到下一个整秒，不补拍（补拍会产生重复时间戳）。1.8.2 性能项把热路径的 fork 从每拍约 35 个降到约 19 个（`now_ms` 改内建 `read`、wall clock 每拍一次 `date` 复用、`next_stamp`/卡顿占比/睡眠秒数改 shell 算术、`publish` 用内建 `printf` 写 tmpfs、温度读取改内建 `read`）：真机 PKG110 实测游戏内 `fpsd` 从 112 → 86 jiffies/30s（约 3.7% → 2.9% 单核），空闲从约 1.6% 降到约 0.5%；剩下的主要是 `dumpsys SurfaceFlinger --timestats -dump` 与 5 个 awk 解析器，暂不值当改常驻 awk（先把 P95/卡顿/差分合并进一个常驻进程是大改）。
 
 帧数差分的时间窗取"两次 dump 各自完成的时刻"，不是这一拍的起点。`dumpsys --timestats -dump` 本身要 150–300ms，拿起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高、撞上刷新率上限被钳制（CSV 里 `clamp`）。
 
@@ -404,7 +407,7 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 
 `采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）；版本不一致时改为提示用「用 Shizuku 启动采集」或电脑端重新部署。
 
-数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，231 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
+数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 做解析、切局、低帧段（纯 Java，不 import `android.*`，234 条单测在 `tests/java`）。切局与低帧口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。
 
 导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。
 

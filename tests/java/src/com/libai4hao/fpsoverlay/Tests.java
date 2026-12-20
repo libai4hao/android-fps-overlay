@@ -34,6 +34,7 @@ public final class Tests {
             posWhitelist();
             fpsColor();
             overlayBeat();
+            readInterval();
             historyParse();
             historySessions();
             historyLow();
@@ -235,6 +236,13 @@ public final class Tests {
         eq("fpsColor/hz0_fallback_warn", "#FFD166", Reading.fpsColor(80, 0));
         eq("fpsColor/hz0_fallback_bad", "#FF8A80", Reading.fpsColor(79, 0));
         eq("fpsColor/hz_negative_fallback", "#FF8A80", Reading.fpsColor(60, -1));
+    }
+
+    /** 读线程轮询间隔（1.8.2 性能项）：有读数 500ms；空闲（fps=-1，即 -- / 过期）退避 2000ms */
+    private static void readInterval() {
+        eq("readInterval/active", 500L, Reading.readIntervalMs(60));
+        eq("readInterval/zero_is_active", 500L, Reading.readIntervalMs(0));
+        eq("readInterval/idle", 2000L, Reading.readIntervalMs(-1));
     }
 
     /**

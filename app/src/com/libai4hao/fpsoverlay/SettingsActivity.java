@@ -68,6 +68,25 @@ public class SettingsActivity extends Activity {
     /** 上一轮后台读到的 fpsd.log 末尾几行：重画时先用它顶上，免得每次进设置页都闪一下"读取中…" */
     private volatile String logTailCache;
 
+    // ---- 1.8.2 性能项（M6）：refresh() 读文件挪后台线程 ----
+    /** 上一轮采集开关（collect.txt = off）；采集按钮点击时直接用它算下一个值，不在主线程再读文件 */
+    private volatile boolean curCollectOff;
+    /** 每次 refresh 自增；后台读完回主线程时若已不是最新一轮就丢弃，防止慢 FUSE 把新状态盖回旧的 */
+    private volatile int refreshSeq;
+
+    /** refresh() 后台线程采集的文件快照：全是不可变值，主线程只拿它渲染 */
+    private static final class Snap {
+        String pos;
+        boolean collectOff;
+        String mode;
+        boolean collecting;
+        long beat;
+        String scriptVer;
+        int histFiles;
+        long histBytes;
+        long histNewest;
+    }
+
     // ---- 应用更新（1.8.0）：手动检查 GitHub 最新 Release → 下载校验 → 系统安装器 ----
     // 状态放 static：下载在后台线程跑，退出设置页再进来时要能接上进度，而不是回到空闲、
     // 再点一次「下载并安装」跟原线程抢同一个 app.apk.part。updBusy 是进程级单飞闸；
@@ -244,7 +263,7 @@ public class SettingsActivity extends Activity {
         colCard.addView(cdesc);
         collectBtn = btn("停止采集", C_DANGER, 0x2AFF7B72, new View.OnClickListener() {
             @Override public void onClick(View v) {
-                boolean wasOff = "off".equals(readCollect());
+                boolean wasOff = curCollectOff;
                 String next = wasOff ? "on" : "off";
                 if (PosFile.save(OverlayService.dataDir(SettingsActivity.this), "collect.txt", next)
                         != PosFile.Result.OK) {
@@ -252,6 +271,7 @@ public class SettingsActivity extends Activity {
                             Toast.LENGTH_LONG).show();
                     return;
                 }
+                curCollectOff = "off".equals(next);
                 Toast.makeText(SettingsActivity.this, wasOff
                         ? "已恢复采集：采集进程最多 20 秒后自己回来"
                         : "已停止采集：5 秒内退出并关掉 TimeStats", Toast.LENGTH_LONG).show();
@@ -343,9 +363,57 @@ public class SettingsActivity extends Activity {
         return root;
     }
 
+    /**
+     * 重画设置页。1.8.2 性能项（M6）：pos / collect / mode / overlay.state / fpsd.beat /
+     * fpsd.ver / 历史目录列表全是 `/sdcard`（FUSE）或 /data/local/tmp 文件读，以前在 onResume
+     * 的主线程上直接读，FUSE 一卡就把进设置页冻住几百毫秒。现在整包丢到后台线程采集，
+     * 回主线程只做一次渲染；更晚发起的 refresh 会让旧结果作废（refreshSeq）。
+     */
     private void refresh() {
-        curPos = readPos();
-        refreshCollect();
+        final int seq;
+        synchronized (this) { seq = ++refreshSeq; }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final Snap snap = gather();
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (seq != refreshSeq) return;
+                        renderSnap(snap);
+                    }
+                });
+            }
+        }, "settings-refresh").start();
+    }
+
+    /** 后台线程跑：把 refresh() 需要读的文件一次读齐（FUSE 读全都留在这里，不碰主线程） */
+    private Snap gather() {
+        Snap s = new Snap();
+        s.pos = readPos();
+        s.collectOff = "off".equals(readCollect());
+        s.mode = readMode();
+        s.collecting = HistorySource.collecting(this);
+        s.beat = overlayBeat();
+        s.scriptVer = readScriptVersion();
+        File hd = HistorySource.dir(this);
+        File[] list = hd.isDirectory() ? hd.listFiles() : null;
+        if (list != null) {
+            for (File f : list) {
+                if (f.isFile() && HistorySource.dateOf(f.getName()) != null) {
+                    s.histFiles++;
+                    s.histBytes += f.length();
+                    if (f.lastModified() > s.histNewest) s.histNewest = f.lastModified();
+                }
+            }
+        }
+        return s;
+    }
+
+    /** 主线程跑：只按后台采集好的快照渲染界面，不再读文件 */
+    private void renderSnap(Snap s) {
+        curPos = s.pos;
+        curCollectOff = s.collectOff;
+        refreshCollect(s.collectOff);
         grid.removeAllViews();
         LinearLayout row = null;
         for (int i = 0; i < items.length; i++) {
@@ -381,7 +449,7 @@ public class SettingsActivity extends Activity {
         }
 
         // 显示形态：与位置同一套"点一下即生效"的做法，只是写到 mode.txt
-        curMode = readMode();
+        curMode = s.mode;
         modeRow.removeAllViews();
         String[][] modes = new String[][]{
                 {"极简", Reading.MODE_MINIMAL},
@@ -407,7 +475,7 @@ public class SettingsActivity extends Activity {
         boolean overlay = Settings.canDrawOverlays(this);
         boolean notify = Build.VERSION.SDK_INT < 33 || checkSelfPermission(
                 Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
-        boolean collecting = HistorySource.collecting(this);
+        boolean collecting = s.collecting;
 
         addStatus("悬浮窗权限", overlay ? "已授权" : "未授权", overlay ? C_ACCENT : C_DANGER,
                 overlay ? null : new View.OnClickListener() {
@@ -431,7 +499,7 @@ public class SettingsActivity extends Activity {
                 });
         // 浮层服务与采集脚本是两条独立的链路：服务在跑不代表 shell 采集还活着，反之亦然。
         // 以前合成一行"采集"，点了还会去起服务，说的和做的不是一件事。
-        long beat = overlayBeat();
+        long beat = s.beat;
         boolean svc = beat > 0 && (System.currentTimeMillis() / 1000 - beat) <= 30;
         addStatus("浮层服务", svc ? "运行中" : "未运行", svc ? C_ACCENT : C_WARN,
                 new View.OnClickListener() {
@@ -445,7 +513,7 @@ public class SettingsActivity extends Activity {
         // App 可读）。应用内更新只换 APK，/data/local/tmp 里的脚本要另行部署（Shizuku 启动采集
         // 或电脑端 start-mobile / update.ps1）；版本对不上时直接写在这一行里，不让用户猜
         // 为什么新功能没生效。老脚本不写这个文件 → 版本未知，同样提示重新部署。
-        String scriptVer = readScriptVersion();
+        String scriptVer = s.scriptVer;
         String appVer = version();
         final boolean verMatch = scriptVer.length() > 0 && scriptVer.equals(appVer);
         String scriptText;
@@ -507,26 +575,13 @@ public class SettingsActivity extends Activity {
                 });
         probeShizukuState();
 
-        int files = 0;
-        long bytes = 0;
-        long newest = 0;
-        File hd = HistorySource.dir(this);
-        File[] list = hd.isDirectory() ? hd.listFiles() : null;
-        if (list != null) {
-            for (File f : list) {
-                if (f.isFile() && HistorySource.dateOf(f.getName()) != null) {
-                    files++;
-                    bytes += f.length();
-                    if (f.lastModified() > newest) newest = f.lastModified();
-                }
-            }
-        }
-        addStatus("历史文件", files + " 个 · " + (bytes / 1024) + " KB", C_TEXT, null);
+        // 历史文件统计已在后台 gather() 里算好（原先是主线程 listFiles/length/lastModified 逐个 stat FUSE）
+        addStatus("历史文件", s.histFiles + " 个 · " + (s.histBytes / 1024) + " KB", C_TEXT, null);
         // 用历史文件的 mtime 而不是 fps.txt：fps.txt 只在游戏前台才每 2 秒写，
         // 桌面上读它永远停在最后一次对局，看起来像"采集停了"
-        addStatus("最新数据", newest > 0
-                ? new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(newest))
-                : "还没有数据", newest > 0 ? C_TEXT : C_WARN, null);
+        addStatus("最新数据", s.histNewest > 0
+                ? new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(s.histNewest))
+                : "还没有数据", s.histNewest > 0 ? C_TEXT : C_WARN, null);
 
         // 采集脚本的最近日志（/data/local/tmp/fpsd.log 末尾 3 行）：没接电脑时靠它判断卡在哪
         // （缺 awk、publish 失败、nolayer 重新 -enable 等都写在这里，写失败类一分钟限一条）。
@@ -914,9 +969,8 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    private void refreshCollect() {
+    private void refreshCollect(boolean off) {
         if (collectBtn == null) return;
-        boolean off = "off".equals(readCollect());
         collectBtn.setText(off ? "恢复采集" : "停止采集");
         collectBtn.setTextColor(off ? C_TEXT : C_DANGER);
         GradientDrawable g = new GradientDrawable();

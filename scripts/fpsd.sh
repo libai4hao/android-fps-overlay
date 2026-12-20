@@ -130,16 +130,17 @@ SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
 publish() {
   pub_fail=0
 
-  # /data/local/tmp（0644，App 优先读这份，绕开部分 ROM 对 external files 的 FUSE 限制）
-  if cp -f "$TMP" "$TMP2" 2>/dev/null &&
+  # /data/local/tmp（0644，App 优先读这份，绕开部分 ROM 对 external files 的 FUSE 限制）。
+  # 内容直接用内建 printf 写 tmpfs（原来 cp $TMP 每拍一次 fork）；$TMP 没写出来时同样走这条，
+  # 镜像照样供数。只有调用方没给内容时才回退 cp。
+  if [ -n "${1:-}" ]; then
+    printf '%s\n' "$1" > "$TMP2" 2>/dev/null || pub_fail=1
+  else
+    cp -f "$TMP" "$TMP2" 2>/dev/null || pub_fail=1
+  fi
+  if [ "$pub_fail" = "0" ] &&
      chmod 644 "$TMP2" 2>/dev/null &&
      mv -f "$TMP2" "$OUT2" 2>/dev/null; then
-    :
-  elif [ -n "${1:-}" ] &&
-       printf '%s\n' "$1" > "$TMP2" 2>/dev/null &&
-       chmod 644 "$TMP2" 2>/dev/null &&
-       mv -f "$TMP2" "$OUT2" 2>/dev/null; then
-    # $TMP 没写出来（external 只读 / 目录被清），镜像仍然供数
     :
   else
     pub_fail=1
@@ -208,17 +209,45 @@ file_age() {
   echo $(( $(date +%s) - mt ))
 }
 
-# 毫秒级时间：date +%s 只有秒精度，会把 120fps 算成 141fps
+# 毫秒级时间：date +%s 只有秒精度，会把 120fps 算成 141fps。
+# 用 shell 内建 read 直接读 /proc/uptime（第一列是 "秒.小数"），不 fork awk；
+# 结果放全局 ms_now，调用方用 `now_ms; now=$ms_now`——`$(now_ms)` 这种命令替换本身也会 fork 一个子 shell（1.8.2 性能项）。
 now_ms() {
-  awk '{ printf "%d", $1 * 1000 }' /proc/uptime
+  # 注意别用 read 的退出码判失败：模拟时钟文件没有换行符，POSIX read 在 EOF 上返回非 0
+  # 但变量已经读到了；/proc/uptime 正常有换行。按读到的值校验更稳。
+  read -r _up _ < /proc/uptime 2>/dev/null
+  case "${_up:-}" in ''|*[!0-9.]*|.*|*.) ms_now=0; return 0 ;; esac
+  _s=${_up%.*}
+  _f=${_up#*.}
+  if [ "$_f" = "$_up" ]; then _f=000; fi
+  # 小数位数不定（内核一般 2 位，测试时钟 3 位）：按毫秒补齐或截断到 3 位
+  case ${#_f} in
+    1) _f=${_f}00 ;;
+    2) _f=${_f}0 ;;
+    *) _f=${_f%"${_f#???}"} ;;
+  esac
+  # 1$_f 避免 08 这类前导零被 shell 当八进制
+  ms_now=$((_s * 1000 + 1$_f - 1000))
 }
 
-csv_path() {
-  echo "$LOGDIR/fps-$(date +%Y%m%d).csv"
-}
-
-hist_path() {
-  echo "$HISTDIR/fps-$(date +%Y%m%d).csv"
+# 本拍的 wall clock：epoch 秒（心跳内容）/ HH:MM:SS（CSV 行首）/ YYYYMMDD（CSV 文件名）。
+# 原来心跳、next_stamp、csv_path、hist_path 各调一次 date（每拍 4 次 fork）；主循环每拍调一次
+# wall_now，输出落到 tmpfs 再 read 内建读入，一次 date fork 拿齐三样，其余地方复用。
+WALLT=/data/local/tmp/fpsd-wall.tmp
+wall_epoch=0
+wall_hms=""
+wall_day=""
+wall_now() {
+  # 正常路径只有一次 date fork；某天 toybox date 不支持这种组合格式时退回分三次取
+  if date '+%s %H:%M:%S %Y%m%d' > "$WALLT" 2>/dev/null &&
+     read -r wall_epoch wall_hms wall_day < "$WALLT" 2>/dev/null &&
+     [ -n "$wall_epoch" ] && [ -n "$wall_hms" ] && [ -n "$wall_day" ]; then
+    return 0
+  fi
+  wall_epoch=$(date +%s 2>/dev/null)
+  wall_hms=$(date +%T 2>/dev/null)
+  wall_day=$(date +%Y%m%d 2>/dev/null)
+  return 0
 }
 
 # 温度：白名单节点只找一次（缓存路径），之后每拍最多读一个文件。
@@ -282,17 +311,17 @@ match_zone() {
 # 不按量级猜单位（旧版把 8.5℃ 猜成 85℃，比不显示更有害）；0 与 -273000（传感器未接）
 # 越界后一律判"这个来源读不出"，把"节点存在"和"读数有效"分开。
 zone_temp() {
-  _raw=$(cat "$1/temp" 2>/dev/null)
+  # 用内建 read + 整数算术替代 $(cat) 与 awk：5 拍一次的温度读取也不再起子进程
+  _raw=""
+  IFS= read -r _raw < "$1/temp" 2>/dev/null || return 1
   case "$_raw" in
-    ''|*[!0-9-]*) return 1 ;;
+    -*) _v=${_raw#-}; case "$_v" in ''|*[!0-9]*) return 1 ;; esac ;;
+    ''|*[!0-9]*) return 1 ;;
+    *) _v=$_raw ;;
   esac
-  _c=$(awk -v v="$_raw" 'BEGIN {
-    if (v < 0) v = -v
-    x = v / 1000
-    if (x >= 1 && x <= 120) printf "%d", x
-  }')
-  [ -n "$_c" ] || return 1
-  TEMP_VAL=$_c
+  # 与 awk 版本同口径：v/1000 在 [1, 120] 内才算有效（绝对值，负值当传感器异常但保留原范围判断）
+  if [ "$_v" -lt 1000 ] || [ "$_v" -gt 120000 ]; then return 1; fi
+  TEMP_VAL=$((_v / 1000))
   return 0
 }
 
@@ -374,17 +403,32 @@ read_temp() {
 # 不用命令替换是因为要在同一层 shell 里记住 last_stamp。
 last_stamp=""
 next_stamp() {
-  stamp_now=$(date +%T)
+  # $1 可选：主循环已经用 wall_now 取到的 HH:MM:SS，复用省一次 date fork；
+  # 不传（单测 / 闲置分支）仍按原样调 date。
+  if [ -n "${1:-}" ]; then
+    stamp_now=$1
+  else
+    stamp_now=$(date +%T)
+  fi
   [ -n "$last_stamp" ] || { last_stamp=$stamp_now; return 0; }
-  # 比大小放到 awk 里做：POSIX sh 没有字符串的 \> 比较，toybox sh 上行为不确定
-  stamp_now=$(printf '%s\n%s\n' "$last_stamp" "$stamp_now" | awk -F: '
-    NR == 1 { last = $1 * 3600 + $2 * 60 + $3 }
-    NR == 2 { cur = $1 * 3600 + $2 * 60 + $3 }
-    END {
-      # 只吸收小幅回拨；跨午夜、长时间挂起后 cur 会远小于 last，必须直接认真实时间
-      if (cur <= last && last - cur < 10) cur = last + 1
-      printf "%02d:%02d:%02d", int(cur / 3600) % 24, int(cur / 60) % 60, cur % 60
-    }')
+  # 比大小不再 fork awk：换成秒数后用 shell 算术。先去前导 0，避免 08/09 被当八进制
+  _sh=${stamp_now%%:*}; _sr=${stamp_now#*:}
+  _sm=${_sr%%:*}; _ss=${_sr#*:}
+  _ph=${last_stamp%%:*}; _pr=${last_stamp#*:}
+  _pm=${_pr%%:*}; _ps=${_pr#*:}
+  _sh=${_sh#0}; _sm=${_sm#0}; _ss=${_ss#0}
+  _ph=${_ph#0}; _pm=${_pm#0}; _ps=${_ps#0}
+  _cur=$((_sh * 3600 + _sm * 60 + _ss))
+  _last=$((_ph * 3600 + _pm * 60 + _ps))
+  # 只吸收小幅回拨；跨午夜、长时间挂起后 cur 会远小于 last，必须直接认真实时间
+  if [ "$_cur" -le "$_last" ] && [ $((_last - _cur)) -lt 10 ]; then
+    _cur=$((_last + 1))
+  fi
+  _sh=$((_cur / 3600 % 24)); _sm=$((_cur / 60 % 60)); _ss=$((_cur % 60))
+  [ "$_sh" -lt 10 ] && _sh="0$_sh"
+  [ "$_sm" -lt 10 ] && _sm="0$_sm"
+  [ "$_ss" -lt 10 ] && _ss="0$_ss"
+  stamp_now="$_sh:$_sm:$_ss"
   last_stamp=$stamp_now
 }
 
@@ -396,7 +440,7 @@ next_stamp() {
 #      （真机 dump 能到 1MB / 223 条，每拍解析 0.3s）。
 switch_target() {
   echo "$(date +%T) 切换目标 $1 → $2，重置基线并清理 TimeStats（-clear）" >> "$SLOG"
-  next_stamp
+  next_stamp "$wall_hms"
   csv_append "$stamp_now,,,,switch,,,,,$1"
   reset_baseline
   exit_cleared=0
@@ -504,10 +548,11 @@ csv_write_fail() {
 # 双写：Download（人看）与 history（App 看）各写一次，互不阻塞。
 # 一边写不了（只读挂载、空间满、目录还没就绪）只影响那一边，采集本身永远不受影响。
 csv_append() {
-  if csv_ensure "$(csv_path)"; then
+  # 日期复用本拍 wall_now 的 wall_day（原来 csv_path/hist_path 各调一次 date + 命令替换）
+  if csv_ensure "$LOGDIR/fps-$wall_day.csv"; then
     printf '%s\n' "$1" >> "$csv_target" 2>/dev/null || csv_write_fail "Download"
   fi
-  if csv_ensure "$(hist_path)"; then
+  if csv_ensure "$HISTDIR/fps-$wall_day.csv"; then
     printf '%s\n' "$1" >> "$csv_target" 2>/dev/null || csv_write_fail "history"
   fi
   return 0
@@ -543,7 +588,9 @@ probe_fg() {
     # 就判定这个包在前台。只读第一个时，恰好第一个是后台进程（:push、副实例）就会把正在
     # 玩的游戏判成"不在前台"，那一整段不采样（1.7.10 复查修）。
     for pid in $pids; do
-      adj=$(tr -d ' \r\n' < "$PROC_ROOT/$pid/oom_score_adj" 2>/dev/null)
+      # 内建 read 代替 $(tr -d ... < file)：10 秒一次的探针也少 fork 两个进程
+      adj=""
+      IFS= read -r adj < "$PROC_ROOT/$pid/oom_score_adj" 2>/dev/null || adj=""
       case "$adj" in
         ''|*[!0-9-]*) continue ;;
       esac
@@ -660,15 +707,16 @@ chmod 644 "$VER" 2>/dev/null
 # 已开启时 enable() 是空操作，不会清计数。
 timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
 nolayer=0
-tick=$(now_ms)
+now_ms; tick=$ms_now
 # 上一轮留下的快照不能当基线：进程刚重启，计数与时间都对不上
 rm -f "$SNAP"
 
 while true; do
-  now=$(now_ms)
+  now_ms; now=$ms_now
+  wall_now
 
-  # 心跳先写：这一拍活着的证据，与发布成败无关
-  date +%s > "$BEAT" 2>/dev/null
+  # 心跳先写：这一拍活着的证据，与发布成败无关（内容复用 wall_now 的 epoch 秒，不再单独 fork date）
+  printf '%s\n' "$wall_epoch" > "$BEAT" 2>/dev/null
 
   # 用户点了「停止采集」（App 设置页写 collect.txt=off）：先发布一次 "-- 0" 让浮层隐藏，
   # 关掉 TimeStats 再退出；守护脚本看到 off 也不会再拉起。5 秒看一次，不每秒 fork 一次 cat。
@@ -733,7 +781,7 @@ while true; do
       # 离开游戏（退出或切到别的应用）那一刻补一条 leave：只标记时刻与包名，不带读数——
       # 带上一拍的 fps 会让历史统计把同一拍算两遍；"走的时候多少帧"看它上面那一行就行。
       if [ -n "$last_fps" ]; then
-        next_stamp
+        next_stamp "$wall_hms"
         csv_append "$stamp_now,,,,leave,,,,,${last_pkg:-$PKG_DEFAULT}"
       fi
     fi
@@ -749,12 +797,12 @@ while true; do
       echo "$(date +%T) 已退出 ${fg_pkg:-$PKG_DEFAULT}，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
     fi
     if [ $((now - lastidle)) -ge 60000 ]; then
-      next_stamp
+      next_stamp "$wall_hms"
       csv_append "$stamp_now,,,,exit_game,,,,,"
       lastidle=$now
     fi
     sleep 2
-    tick=$(now_ms)
+    now_ms; tick=$ms_now
     continue
   fi
 
@@ -777,7 +825,7 @@ while true; do
          awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE")
   # 差分用"取完快照"的时刻，而不是这一拍的起点：dump 本身要 150–300ms，
   # 用起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高（clamp 的主因）
-  dump_at=$(now_ms)
+  now_ms; dump_at=$ms_now
 
   # id / 总帧数 / 刷新率分桶 / 合并 averageFPS / droppedFrames / 与上一拍的帧差 /
   # 该图层上一拍的分桶 / 该图层上一拍的 dropped / 本拍两条直方图
@@ -875,10 +923,15 @@ while true; do
       jpct="-"
       if [ -n "$jcol" ] && [ -n "$df" ]; then
         case "$df" in
-          *[!0-9]*) ;;
-          *) if [ "$df" -gt 0 ]; then
-               jpct=$(awk -v j="$jcol" -v f="$df" 'BEGIN { printf "%.1f", 100 * j / f }')
-             fi ;;
+          ''|*[!0-9]*) ;;
+          *) case "$jcol" in
+               ''|*[!0-9]*) ;;
+               *) if [ "$df" -gt 0 ]; then
+                    # 整数四舍五入到 0.1%，替代每次 fork 一个 awk（公式与 awk 的 %.1f 同口径）
+                    _j10=$(( (1000 * jcol + df / 2) / df ))
+                    jpct="$((_j10 / 10)).$((_j10 % 10))"
+                  fi ;;
+             esac ;;
         esac
       fi
 
@@ -901,7 +954,7 @@ while true; do
       printf -- "%s %s %s %s %s %s\n" "$fpsv" "$hzv" "$ip95" "$jpct" "$TEMP_VAL" "$TEMP_SRC" > "$TMP"
       publish "$fpsv $hzv $ip95 $jpct $TEMP_VAL $TEMP_SRC"
 
-      next_stamp
+      next_stamp "$wall_hms"
       csv_append "$stamp_now,$fpsv,$hzv,$avg,$csv_note,$dcol,$jcol,$ip95,$lp95,${fg_pkg:-$PKG_DEFAULT}"
       # 记住这一局出过数（leave 只在出过数之后才写）
       last_fps=$fpsv
@@ -941,8 +994,13 @@ while true; do
   # 开销（约 50–60ms）累加进去，实测周期变成 1.06 秒，约 18 秒就越过一个整秒，
   # CSV 里表现为规律性缺一条。锚点法不受单轮开销影响，落过的整秒直接跳过、不补拍。
   tick=$((tick + 1000))
-  cur=$(now_ms)
+  now_ms; cur=$ms_now
   while [ "$tick" -le "$cur" ]; do tick=$((tick + 1000)); done
-  wait_s=$(awk -v d=$((tick - cur)) 'BEGIN { printf "%.2f", d / 1000 }')
+  # 睡眠秒数用整数算术算到 0.01 秒，不再每拍 fork 一个 awk
+  _d=$((tick - cur))
+  _cs=$(( (_d + 5) / 10 ))
+  _ws=$((_cs / 100)); _wf=$((_cs % 100))
+  [ "$_wf" -lt 10 ] && _wf="0$_wf"
+  wait_s="$_ws.$_wf"
   sleep "$wait_s"
 done

@@ -44,8 +44,7 @@ public class OverlayService extends Service {
 
     /** 超过这个时长没更新，视为采集侧断了，隐藏浮层 */
     private static final long STALE_MS = 6000;
-    /** 读线程的轮询间隔 */
-    private static final long READ_INTERVAL_MS = 500;
+    // 读线程轮询间隔见 Reading.readIntervalMs：活跃 500ms，空闲退避 2000ms
     /** UI tick 间隔；与读线程的节奏无关，各自跑各自的 */
     private static final long TICK_MS = 500;
     /** 没拿到悬浮窗权限时 addView 必然失败，按这个间隔重试，授权后自动出现 */
@@ -295,14 +294,18 @@ public class OverlayService extends Service {
                         lastStateAt = mono;
                         writeState(System.currentTimeMillis());
                     }
+                    long interval = Reading.READ_IDLE_MS;
                     try {
                         sample = makeSample();
+                        // 1.8.2 性能项：空闲（不在游戏 / 读数过期）时退避到 2 秒一轮，与脚本的
+                        // "-- 0" 节拍一致；活跃时仍 500ms。从桌面切回游戏最多多等 2 秒出数。
+                        interval = Reading.readIntervalMs(sample != null ? sample.fps : -1);
                     } catch (Throwable t2) {
                         Log.w(TAG, "读线程异常", t2);
                     }
                     if (stopping) break;
                     try {
-                        Thread.sleep(READ_INTERVAL_MS);
+                        Thread.sleep(interval);
                     } catch (InterruptedException e) {
                         break;
                     }

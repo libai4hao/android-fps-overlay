@@ -19,6 +19,18 @@ final class Reading {
     static final String MODE_CHART = "chart";
 
     /**
+     * 读线程轮询间隔（1.8.2 性能项）：有读数（fps >= 0）时 500ms 一读，保持现有实时性；
+     * 空闲（"--" / 读数过期 / 两份都不可用）时退避到 2000ms——采集脚本自己这一支也是 2 秒
+     * 一拍，500ms 轮询只是每秒多 8 次 FUSE stat/open。纯函数方便单测（tests/java）。
+     */
+    static final long READ_ACTIVE_MS = 500;
+    static final long READ_IDLE_MS = 2000;
+
+    static long readIntervalMs(int fps) {
+        return fps >= 0 ? READ_ACTIVE_MS : READ_IDLE_MS;
+    }
+
+    /**
      * mode.txt 的规范化。认不出来的值（空文件、手写错、老版本遗留）一律按极简：
      * 1.6.x 的 `compact` 与现在的 `standard` 是同一档，必须映射到同一个值，
      * 否则 Sample.sameAs 会因为写法不同反复判"变了"，每拍重切一次可见性。

@@ -24,6 +24,12 @@
 - **状态自检行长文案限宽换行**：右值超过屏宽 66% 时自动换行，不再把左侧的项目名（如「采集脚本」）挤成 0 宽（真机验证 1.8.2 时发现）。
 - **设置页「浮层服务」不再误报「未运行」**：`overlay.state` 实际是单行空格分隔（`beat=… attached=1 retry=0 stopping=0 pos=…`），设置页解析心跳时按整行取 `beat=` 后的数字，被后面的 ` attached=1…` 噎住、异常被吞导致恒为「未运行」；改走 `Reading.overlayBeat` 只取 `beat=` 后紧跟的数字并补 8 条单测（真机验证 1.8.2 时发现）。
 
+**性能（先量后改）**
+
+- **采集循环降 fork（#5）**：`fpsd.sh` 热路径原来每拍约 35 个子进程（含命令替换的子 shell），现降到约 19 个——`now_ms` 改用 shell 内建 `read` 读 `/proc/uptime`（不再每拍 3 次 fork awk，结果写全局 `ms_now`）；wall clock 每拍只调一次 `date '+%s %H:%M:%S %Y%m%d'`，心跳 / `next_stamp` / 两份 CSV 文件名都复用它；`next_stamp` 的单调比较、卡顿占比、睡眠秒数改纯 shell 整数算术；`publish` 用内建 `printf` 直接写 tmpfs 再 `chmod/mv`（不再 `cp $TMP`）；温度 `zone_temp` 与前台 `oom_score_adj` 读取也改内建 `read`。真机 PKG110 实测：游戏内 `fpsd` 112 → 86 jiffies/30s（约 3.7% → 2.9% 单核），桌面空闲约 1.6% → 0.5%；CSV 逐秒连续、心跳/读数正常。剩余开销主要是 `dumpsys SurfaceFlinger --timestats -dump` 与 5 个 awk 解析器，**没有**改常驻 awk——当前收益不够抵消大改风险（常驻 awk 合并差分/P95/卡顿如需再做，先量剩余占比）。
+- **读线程空闲退避（#6）**：`OverlayService` 的 `fps-reader` 线程原来固定 500ms 读 4 个文件；现在有读数时保持 500ms，空闲（`--` / 读数过期 / 两份都不可用）退避到 2000ms，与采集脚本闲置分支同拍。`overlay.state` 心跳仍每 2 秒写一次（不受退避影响）；从桌面切回游戏最多多等约 2 秒出数。真机空闲态 App 整进程 CPU 约 0.8% → 0.25%。
+- **设置页刷新不再在主线程读 FUSE（M6）**：`SettingsActivity.refresh()` 以前在 `onResume` 主线程直接读 `pos.txt` / `collect.txt` / `mode.txt` / `overlay.state` / `fpsd.beat` / `fpsd.ver`、逐个 `listFiles/length/lastModified` 统计历史目录；现在整套挪到后台线程 `gather()` 产出不可变快照，回主线程只按快照渲染一次，并用 `refreshSeq` 丢弃迟到的旧结果；`collect` 按钮点击复用快照里的开关状态，不在主线程再读 `collect.txt`。真机验证设置页状态自检（浮层服务运行中 / 脚本 1.8.2 / 日志 3 行 / Shizuku）显示正常。
+
 **新增**
 
 - **采集脚本版本对齐**：`fpsd.sh` 新增 `SCRIPT_VER`（与 App `versionName` 相同），起守护时写 `/data/local/tmp/fpsd.ver`（0644）。设置页「状态自检 → 采集脚本」显示脚本版本，与 App 版本不一致或老脚本没有 `.ver` 文件时提示「采集脚本需重新部署」——应用内更新只换 APK，`/data/local/tmp` 里的脚本要另行部署（Shizuku 启动采集或电脑端 `start-mobile`）。

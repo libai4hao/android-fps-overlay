@@ -22,6 +22,7 @@
 | `/data/local/tmp/fpsd.ver` | 脚本版本（1.8.2 起）：`fpsd.sh` 起守护时写下的 `SCRIPT_VER`（`0644`，App 可读），与 APK 的 `versionName` 对齐；设置页拿它判断「采集脚本需重新部署」 |
 | `/data/local/tmp/fpsd-hist.txt` | 直方图滑动窗口：最近 10 拍各一行 `<图层id> <p2p> <d2p>`，用来算 P95；换层/退后台时清空 |
 | `/data/local/tmp/fpsd.pid` | 当前采集进程 pid，启动时自检"是否已有实例在跑" |
+| `/data/local/tmp/fpsd-wall.tmp` | 1.8.2 性能项：每拍一次 `date '+%s %H:%M:%S %Y%m%d'` 的输出暂存，供 shell 内建 `read` 读入后分别写心跳、CSV 行首时间与文件名（内部临时文件，可随时删除） |
 | `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层（**只隐藏浮层，采集照常**） |
 | `/sdcard/Android/data/<app>/files/collect.txt` | 采集开关（1.7.9 起）：`off` 时采集脚本先写一次 `-- 0`、`SurfaceFlinger --timestats -disable` 再退出，看护脚本也不再拉起；`on` 或文件不存在都按"照常采集"。与 `pos.txt` 独立，互不影响 |
 | `/sdcard/Android/data/<app>/files/target.txt` | 目标包名（1.7.9 起），一行，可用空格分隔多个包；采集脚本启动时读它覆盖脚本里的 `TARGET_PKG=` 默认值。电脑端 `start-mobile.ps1 -Package` 与 App 的 Shizuku 启动写同一份 |
