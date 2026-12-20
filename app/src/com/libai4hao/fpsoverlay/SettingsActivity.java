@@ -1072,6 +1072,10 @@ public class SettingsActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1);
         row.addView(tv(k, 13, C_DIM, false), lp);
         TextView right = tv(v, 13, color, true);
+        // 右值可能是多行长文案（脚本版本不一致的提示、Shizuku 状态）：限宽 66% 让它自己换行。
+        // 不限宽时右值按 wrap_content 一路撑满，左边 weight=1 的标签被挤成 0 宽，整行看不出
+        // 是哪一项（真机 1.8.2 验证时发现）。
+        right.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.66f));
         row.addView(right);
         if (click != null) {
             right.setPadding(dp(6), dp(2), 0, dp(2));
