@@ -40,6 +40,7 @@ public final class Tests {
             overlayLayout();
             historyParse();
             historySessions();
+            historyMatchSplits();
             historyLow();
             historyLowWithDroppedBeats();
             historyExport();
@@ -594,6 +595,58 @@ public final class Tests {
         eq("history/dropped_sum", 2, one.dropped);
         eq("history/max_interval_p95", 33, one.maxIntervalP95);
         eq("history/session_pkg", "com.a.b", one.pkg);
+    }
+
+    private static void addHistorySample(List<String> lines, int secOfDay, int fps, int hz) {
+        lines.add(String.format(java.util.Locale.US, "%02d:%02d:%02d,%d,%d,%d.0,ok,0,0,16,20,p.g",
+                secOfDay / 3600, (secOfDay / 60) % 60, secOfDay % 60, fps, hz, fps));
+    }
+
+    /**
+     * 对局切分（2026-12-21 真机）：一晚上在游戏里连打几局、中间只回大厅/结算，进程一直在前台，
+     * 没有 exit_game / 断档 / 换包名；旧规则 91 分钟并成一局。现在 ≥30 秒的局间场外段切开，
+     * 中间夹的短回升并入边界丢弃（原始 CSV 不删行），对局内 5–18 秒的掉档不切。
+     */
+    private static void historyMatchSplits() {
+        List<String> lines = new java.util.ArrayList<String>();
+        lines.add(HistoryStore.HEADER);
+        // 第一局 10 秒；大厅 20s + 6 秒回升 + 20s（合并成一条长场外段，6 秒回升被并掉）；
+        // 第二局 35 秒（>30s，不会被并掉）；大厅 30 秒；第三局 10 秒
+        int t = 0;
+        for (int s = 0; s < 10; s++) addHistorySample(lines, t++, 118, 120);
+        for (int s = 0; s < 20; s++) addHistorySample(lines, t++, 30, 60);
+        for (int s = 0; s < 6; s++) addHistorySample(lines, t++, 118, 120);   // 6 秒回升：并入边界
+        for (int s = 0; s < 20; s++) addHistorySample(lines, t++, 30, 60);
+        for (int s = 0; s < 35; s++) addHistorySample(lines, t++, 100, 120);
+        for (int s = 0; s < 30; s++) addHistorySample(lines, t++, 30, 60);    // 正好 30 秒：切
+        for (int s = 0; s < 10; s++) addHistorySample(lines, t++, 112, 120);
+        List<HistoryStore.Row> raw = HistoryStore.parse(lines);
+        List<HistoryStore.Session> ss = HistoryStore.sessions("20261221", raw);
+        eq("history/long_off_splits", 3, ss.size());
+        eq("history/long_off_raw_kept", 131, raw.size());
+        eq("history/long_off_first_start", "00:00:00", ss.get(0).startText);
+        eq("history/long_off_first_end", "00:00:09", ss.get(0).endText);
+        eq("history/long_off_second_start", "00:00:56", ss.get(1).startText);
+        eq("history/long_off_second_end", "00:01:30", ss.get(1).endText);
+        eq("history/long_off_third_start", "00:02:01", ss.get(2).startText);
+        eq("history/long_off_frames", 10, ss.get(0).frames);
+        eq("history/long_off_second_frames", 35, ss.get(1).frames);
+        eq("history/long_off_no_off_inside", 0, ss.get(0).offSeconds);
+        eq("history/long_off_avg_1", "118.0", HistoryStore.fmt1(ss.get(0).avgFps));
+        eq("history/long_off_avg_2", "100.0", HistoryStore.fmt1(ss.get(1).avgFps));
+        eq("history/long_off_avg_3", "112.0", HistoryStore.fmt1(ss.get(2).avgFps));
+
+        // 对局内 18 秒的 60Hz/30fps 掉档不够长：不切局，仍按场外秒留在局内
+        lines = new java.util.ArrayList<String>();
+        lines.add(HistoryStore.HEADER);
+        t = 0;
+        for (int s = 0; s < 10; s++) addHistorySample(lines, t++, 118, 120);
+        for (int s = 0; s < 18; s++) addHistorySample(lines, t++, 30, 60);
+        for (int s = 0; s < 10; s++) addHistorySample(lines, t++, 118, 120);
+        HistoryStore.Session one = HistoryStore.sessions("20261221", HistoryStore.parse(lines)).get(0);
+        eq("history/short_off_no_split", 1, HistoryStore.sessions("20261221", HistoryStore.parse(lines)).size());
+        eq("history/short_off_seconds", 18, one.offSeconds);
+        eq("history/short_off_game_frames", 20, one.gameFrames);
     }
 
     /** 低帧：连续 3 秒成段、1–2 秒只进摘要、断档打断、没跑满不切段、低帧线按本局水平自适应 */

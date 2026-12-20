@@ -270,16 +270,18 @@ $segSec = if ($store -match 'SEG_MIN_SEC\s*=\s*(\d+)') { [int]$Matches[1] } else
 $offMin = if ($store -match 'OFF_MIN_SEC\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
 $offFps = if ($store -match 'OFF_FPS_RATIO\s*=\s*([\d.]+)') { $Matches[1] } else { '' }
 $offHz = if ($store -match 'OFF_HZ_RATIO\s*=\s*([\d.]+)') { $Matches[1] } else { '' }
+$offSplit = if ($store -match 'OFF_SPLIT_SEC\s*=\s*(\d+)') { [int]$Matches[1] } else { 0 }
 $docLow = $dataFmt -match 'fps < lowTh'
 $docFormula = $dataFmt -match ('0\.75 × 本局对局段 P90')
 $docGap = $dataFmt -match ('> ' + $gapSec + ' 秒')
 $docSeg = $dataFmt -match ('≥ ' + $segSec + ' 秒')
 $docOff = ($dataFmt -match ('连续 ≥ ' + $offMin + ' 秒')) -and
           ($dataFmt -match ('× 0\.5')) -and ($dataFmt -match ('× 0\.75'))
+$docOffSplit = $dataFmt -match ('≥ ' + $offSplit + ' 秒')
 Check '低帧、场外与切局常量与 data-format 一致' `
     ($lowMin -gt 0 -and $gapSec -gt 0 -and $segSec -gt 0 -and $offMin -gt 0 -and
-     $offFps -and $offHz -and $docLow -and $docFormula -and $docGap -and $docSeg -and $docOff) `
-    "代码 $lowMin/$gapSec/$segSec/off=$offMin,$offFps,$offHz，文档命中 公式=$docFormula 判决=$docLow 断档=$docGap 成段=$docSeg 场外=$docOff"
+     $offFps -and $offHz -and $offSplit -gt 0 -and $docLow -and $docFormula -and $docGap -and $docSeg -and $docOff -and $docOffSplit) `
+    "代码 $lowMin/$gapSec/$segSec/off=$offMin,$offFps,$offHz/split=$offSplit，文档命中 公式=$docFormula 判决=$docLow 断档=$docGap 成段=$docSeg 场外=$docOff 长场外=$docOffSplit"
 
 # ---------- 11 汇总表头 ----------
 # 列名里带 max_ 就是为了不让人把"局内 interval_p95 的最大值"误读成重算的全局分位数；

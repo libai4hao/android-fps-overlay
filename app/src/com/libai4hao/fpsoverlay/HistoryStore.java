@@ -36,6 +36,12 @@ final class HistoryStore {
     static final int OFF_MIN_SEC = 5;
     /** 相邻两条有效样本差超过它就断档切局 */
     static final int GAP_SEC = 30;
+    /**
+     * 长场外段（局间大厅/结算）：相邻场外块之间夹着的非场外空档 ≤ 这个秒数时并入同一段，
+     * 合并后的场外段跨度 ≥ 这个秒数就切成两局（2026-12-21 真机：局间大厅 169–405 秒，
+     * 对局内临时掉档只有 5–18 秒）。边界行不归属任何一局，原始 CSV 不删行。
+     */
+    static final int OFF_SPLIT_SEC = 30;
     /** 连续这么多秒的真低才算一个低帧段 */
     static final int SEG_MIN_SEC = 3;
 
@@ -108,7 +114,7 @@ final class HistoryStore {
         int seconds() { return endSec - startSec + 1; }
     }
 
-    /** 一局（session）：一次连续的游戏前台时段 */
+    /** 一局（对局）：一次连续的游戏前台时段，内部 ≥{@link #OFF_SPLIT_SEC} 秒的局间场外段会被拆开 */
     static final class Session {
         final String date;          // yyyyMMdd
         final String pkg;           // 空串 = 未知（老文件没有 pkg 列）

@@ -14,7 +14,8 @@ final class HistoryAnalyzer {
 
     /**
      * 切局：`exit_game` / `switch` 收尾；相邻有效样本差 &gt; 30 秒断开；
-     * 样本的 pkg 变了也断开（多包名时两款游戏连着玩，中间没有 exit_game）。
+     * 样本的 pkg 变了也断开（多包名时两款游戏连着玩，中间没有 exit_game）；
+     * 一段连续前台会话内部还要按「长场外段」（局间大厅/结算，见 splitLongOff）再拆成多局。
      *
      * 为什么 pkg 变化必须切：`build()` 取段里第一个非空 pkg 当整局的包名，采集侧又只把
      * "当前前台是哪个"写进 pkg 列。A 玩着直接切到 B 时，前台探针一直报"在游戏里"，
@@ -31,7 +32,7 @@ final class HistoryAnalyzer {
         for (HistoryStore.Row r : rows) {
             if (!r.sample()) {
                 if (HistoryParser.isBoundary(r.note) && !cur.isEmpty()) {
-                    out.add(build(date, cur));
+                    appendSessions(out, date, cur);
                     cur = new ArrayList<HistoryStore.Row>();
                     prevSec = -1;
                     curPkg = "";
@@ -42,7 +43,7 @@ final class HistoryAnalyzer {
                     && !r.pkg.equals(curPkg);
             boolean gap = !cur.isEmpty() && prevSec >= 0 && r.sec - prevSec > HistoryStore.GAP_SEC;
             if (pkgChanged || gap) {
-                if (!cur.isEmpty()) out.add(build(date, cur));
+                if (!cur.isEmpty()) appendSessions(out, date, cur);
                 cur = new ArrayList<HistoryStore.Row>();
                 prevSec = -1;
                 curPkg = "";
@@ -51,8 +52,75 @@ final class HistoryAnalyzer {
             if (curPkg.length() == 0 && r.pkg != null && r.pkg.length() > 0) curPkg = r.pkg;
             prevSec = r.sec;
         }
-        if (!cur.isEmpty()) out.add(build(date, cur));
+        if (!cur.isEmpty()) appendSessions(out, date, cur);
         return out;
+    }
+
+    /** 一段连续前台会话先按长场外段拆成若干对局，再各自 build（每局重算自己的场外与低帧线） */
+    private static void appendSessions(List<HistoryStore.Session> out, String date,
+                                       List<HistoryStore.Row> seg) {
+        for (List<HistoryStore.Row> part : splitLongOff(seg)) {
+            out.add(build(date, part));
+        }
+    }
+
+    /**
+     * 把一段连续前台会话按「长场外段」（局间大厅/结算）拆成多局。
+     *
+     * 2026-12-21 真机：在游戏里连打 4 局、中间只回大厅/结算，进程一直是前台，
+     * 没有 exit_game / 断档 / 换包名，旧规则把 91 分钟并成一局。这里先用整段 P90
+     * 按现有场外判据标场外，再把相邻场外块之间不超过 {@link HistoryStore#OFF_SPLIT_SEC} 秒的
+     * 短暂回升（如回到对局 6 秒、1 秒又退出）并入同一段；合并后的跨度达到
+     * {@link HistoryStore#OFF_SPLIT_SEC} 秒即视为局间边界，边界行（含被并进去的短回升）
+     * 不归属任何一局，原始 CSV 不删行。对局内部 5–18 秒的临时掉档不够长，仍留在局内当场外秒。
+     * 每段结果在 build() 里再按本局自己的 P90 重新标场外。
+     */
+    private static List<List<HistoryStore.Row>> splitLongOff(List<HistoryStore.Row> seg) {
+        List<List<HistoryStore.Row>> parts = new ArrayList<List<HistoryStore.Row>>();
+        if (seg.isEmpty()) return parts;
+        markOff(seg);
+        // 场外块 = 连续标 off 的行（缺一拍 ≤2 秒不算断，与 markOff 一致）；合并相隔很近的块
+        List<int[]> zones = new ArrayList<int[]>();
+        int i = 0;
+        while (i < seg.size()) {
+            if (!seg.get(i).off) { i++; continue; }
+            int rs = i, re = i;
+            while (re + 1 < seg.size() && seg.get(re + 1).off
+                    && seg.get(re + 1).sec - seg.get(re).sec <= 2) {
+                re++;
+            }
+            if (!zones.isEmpty()) {
+                int[] prev = zones.get(zones.size() - 1);
+                int gapSec = seg.get(rs).sec - seg.get(prev[1]).sec - 1;
+                if (gapSec <= HistoryStore.OFF_SPLIT_SEC) {
+                    prev[1] = re;
+                    i = re + 1;
+                    continue;
+                }
+            }
+            zones.add(new int[]{rs, re});
+            i = re + 1;
+        }
+        // 合并后跨度达到门槛的才切；不够长的场外块留在局内（不足 30 秒的结算 / 对局内掉档）
+        int from = 0;
+        boolean split = false;
+        for (int[] z : zones) {
+            int span = seg.get(z[1]).sec - seg.get(z[0]).sec + 1;
+            if (span < HistoryStore.OFF_SPLIT_SEC) continue;
+            split = true;
+            if (z[0] > from) {
+                parts.add(new ArrayList<HistoryStore.Row>(seg.subList(from, z[0])));
+            }
+            from = z[1] + 1;
+        }
+        if (split) {
+            if (from < seg.size()) {
+                parts.add(new ArrayList<HistoryStore.Row>(seg.subList(from, seg.size())));
+            }
+        } else {
+            parts.add(seg);
+        }
+        return parts;
     }
 
     private static HistoryStore.Session build(String date, List<HistoryStore.Row> rows) {
@@ -143,6 +211,8 @@ final class HistoryAnalyzer {
      * 宁可多报几条低帧，也不要把真实的 30 帧对局段藏起来。刷新率数据缺失（hz=0）的秒不参与。
      */
     private static void markOff(List<HistoryStore.Row> rows) {
+        // 切局前会在整段会话上先标一次，拆出的子局要按自己的 P90 重标：先清掉旧标记
+        for (HistoryStore.Row r : rows) r.off = false;
         int refFps = p90(rows, false);
         int refHz = baseHz(rows);
         if (refFps <= 0 || refHz <= 0) return;
