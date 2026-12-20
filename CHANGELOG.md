@@ -2,6 +2,16 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.4（2026-12-20）
+
+**修复**
+
+- **对局中不再被看护脚本拉起界面抢焦点**：1.8.3 及以前 `fpsd_guard.sh` 在浮层进程被系统冻结、进程缺失或服务心跳过期时发唤醒广播，2 秒内解不开就退回 `am start MainActivity --ez silent true`。真机日志显示每次进对局约 5–20 秒就触发一次：Activity 把整个 App 任务（历史页/设置页）拉到前台，游戏失焦，`fpsd.sh` 下一拍误判「已退出」、清 TimeStats，过十几秒再「进入」，一局被切段还留下约 20 秒数据空窗。这次从两头一起改：
+  - **不再把隐藏当成窗口 `GONE`**：`OverlayService` 无读数时改为保留一个 1×1 透明、不可聚焦不可触摸的可见窗口占位，有读数再恢复气泡尺寸（`pos=off` 或服务停止时窗口照常移除）。真机实测退到别的应用后 `cgroup.freeze` 持续为 0、心跳每 2 秒前进，不再被 ColorOS 按"后台无可见窗口"冻住。
+  - **看护的无焦点拉起**：`OverlayService` 以 `android:permission="android.permission.DUMP"` 导出（只有 shell/root 能调），`fpsd_guard.sh` 在进程缺失或服务心跳过期时改用 `am start-foreground-service -n com.libai4hao.fpsoverlay/.OverlayService`；真机实测 `am force-stop` 后也能直接拉起服务，不创建 Activity、前台应用不变。若进程已经被冻在 freezer，ColorOS 会拒绝后台起服务（`Not found; no service started`），guard 只按 120 秒间隔无焦点重试并记日志，**对局中绝不 `am start`**；只有游戏不在前台（读数是 `--`）且旧版本服务未导出时，才退回原来的静默 Activity 启动。
+- **空闲时不再每分钟写 `exit_game`**：CSV 的 `exit_game` 只在离开对局那一刻写一条，不再在桌面/后台空窗期每分钟重复追加空行（此前跑一晚堆出几千行无意义记录）。`leave` 与切局语义不变。
+- **部署与自检脚本优先走前台服务**：`tools/start-mobile.ps1`（失败先无焦点重试一次）、`tools/verify-device.ps1` 拉起浮层时先 `am start-foreground-service`，旧版本服务未导出才退回静默 Activity，对局中部署/自检也不会再闪一下界面。
+
 ## 1.8.3（2026-12-20）
 
 **修复**

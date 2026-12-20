@@ -176,7 +176,7 @@ layoutInDisplayCutoutMode = SHORT_EDGES; // API 28+：允许延伸到短边刘�
 两块：
 
 - `fpsd.sh` 每一拍先写一次采集心跳 `/data/local/tmp/fpsd.beat`（不经过发布链路，所以"写不出去"不会让心跳停）
-- `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在就 `am start --ez silent true`（静默模式，不弹界面）；进程在但服务没在跑（`overlay.state` 心跳过期）就先发广播、再退回 `am start`；进程被冻住则先发显式广播 `com.libai4hao.fpsoverlay.WAKE` 唤醒前台服务，广播解不开才退回 `am start`
+- `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在 / 被冻结 / 服务失联（`overlay.state` 心跳过期）时直接 `am start-foreground-service -n <pkg>/.OverlayService`（1.8.4 起服务导出并挂 `DUMP` 权限，不经过 Activity、不抢焦点）；对局中绝不 `am start MainActivity`；旧版本 App 服务未导出且不在对局时，才退回 `am start --ez silent true`
 - 采集进程用 `setsid` 启动，父进程挂到 init 下，`adb disconnect` 后继续运行
 
 **`pidof` 不等于服务健康。** `OverlayService` 在 `addView` 一直失败时会走到"加不上浮层"这条路：**没有悬浮窗权限时不停服务**——原地每 30 秒重看一次权限（用户去设置页点开之后就自己挂上），否则 guard 见心跳消失就唤醒、起来又重试一轮，变成"每两分钟自停自起"，通知反复闪；只有"有权限却仍然加不上"才在重试到上限（约两分钟）后 `stopSelf()`：进程还在、Service 已经停了。guard 只看 `pidof` 就会认为"已恢复"，之后要么靠用户手动重开 App，要么一直没浮层。现在服务在读线程里每 2 秒往 `files/overlay.state` 写一行 `beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`（先写 `.tmp` 再改名，guard 不会读到半截）。guard 的判定顺序是：
@@ -185,10 +185,10 @@ layoutInDisplayCutoutMode = SHORT_EDGES; // API 28+：允许延伸到短边刘�
 | --- | --- | --- |
 | 心跳 ≤ 30 秒 | 服务在跑 | 只处理冻结，其余不动 |
 | 心跳 > 30 秒且 `stopping=1` | 用户点了关闭 | 不拉起 |
-| 心跳 > 30 秒 | 服务失联 | 先广播；2 秒后心跳还没回来才 `am start` |
+| 心跳 > 30 秒 | 服务失联 | 直接拉起前台服务；2 秒后心跳还没回来只记日志并按 120 秒退避，不 `am start` |
 | 文件不存在 | 未知（老版本 App 不写） | 只记一条，不拉起 |
 
-恢复还加了两道闸：悬浮窗权限被拒（`appops get … SYSTEM_ALERT_WINDOW` 读到 `deny`）时不拉起——拉起也只会两分钟后再自停，期间每 20 秒把选择器闪到游戏上；游戏不在前台（读数是 `--` 或过期）时也不拉起，等进游戏那一拍再恢复。两次恢复尝试之间至少间隔 120 秒。
+恢复还加了两道闸：悬浮窗权限被拒（`appops get … SYSTEM_ALERT_WINDOW` 读到 `deny`）时不拉起——拉起也只会两分钟后再自停；游戏不在前台（读数是 `--` 或过期）时也不拉起，等进游戏那一拍再恢复。两次恢复尝试之间至少间隔 120 秒。所有这些分支在对局中都只调用前台服务，不再把 Activity 推到前台。
 
 判活的依据是心跳，不是某一个输出文件。旧版只盯 external files 的 `fps.txt`，而 App 读的是两份里 mtime 更新的那份（更早的版本只读 `/data/local/tmp`）：两份健康状况不一致时，会出现"App 读到过期读数、guard 认为一切正常"，或者反过来"采集好好的，只因为 external 写失败就被每 20 秒杀一次"。心跳同时解决这两种情况；发布失败只在日志里体现，不触发重启（重启也治不了权限或空间问题）。老设备上只更新了 guard、没重推 `fpsd.sh` 时没有心跳文件，会自动退回"看两份输出里较新的那份"。
 
@@ -212,11 +212,10 @@ layoutInDisplayCutoutMode = SHORT_EDGES; // API 28+：允许延伸到短边刘�
 
 找采集进程用锚定匹配 `^sh /data/local/tmp/fpsd\.sh$`，不是 `sh /data/local/tmp/fpsd.sh` 这种宽匹配。宽匹配会命中任何命令行里带这串路径的进程——部署命令的 `setsid sh /data/local/tmp/fpsd.sh ...` 就在其中，guard 于是把正在部署的 shell 当成"多出来的采集进程"杀掉，部署脚本报 `adb 退出码 143`（2026-12-10 真机遇到过）。`tools\keepalive.ps1` 与 `start-mobile.ps1` 的自检同一口径：只认进程名为 `sh`、参数恰好是脚本路径的那个进程。
 
-**浮层 App 的两条恢复路径不一样。** 进程不存在时只能 `am start`：Activity 到前台，Android 12+ 的后台启动限制才豁免。进程还在、只是被 ROM 冻住时走广播——服务本来就在跑，收广播不需要新起前台服务，不撞限制，而且完全不碰焦点（旧版这里 `am start` 会在对局中把选择器闪到前台）。广播是显式带组件的（`-n <pkg>/.WakeReceiver`），避开 Android 8+ 对隐式广播的限制；接收方在 manifest 上挂 `android:permission="android.permission.DUMP"`（signature|privileged，只有 shell/root 持有），普通应用发不进来。真机验证（PKG110 / Android 17）：App 在后台时发广播，`logcat` 出 `FPSOverlay: wake: broadcast received, service started`（当时标签还写作 `FPSOverlay`，1.7.11 复核后统一成 `FpsOverlay`）；被 `am force-stop` 之后再发广播（即使带 `FLAG_INCLUDE_STOPPED_PACKAGES`）进程能拉起，但 `startForegroundService` 被拒（`ForegroundServiceStartNotAllowedException`，日志里是 `wake: startForegroundService refused`）——所以 force-stop 这种情形必须留在 `am start` 分支，且不能只用 `pidof` 判活。
+**浮层 App 的恢复路径（1.8.4 重做）。** 1.8.3 及以前的 guard 在进程缺失/冻结/服务失联时先发 `WakeReceiver` 广播，2 秒解不开就退回 `am start MainActivity --ez silent true`。真机日志显示每次进对局 5–20 秒就会因进程被 ROM 冻住触发一次回退：Activity 把整个 App 任务（历史页/设置页）拉到前台，游戏失焦，`fpsd.sh` 立刻记「已退出」并清 TimeStats，十几秒后再「进入」，一局被切碎并丢约 20 秒样本。现在改成两层：
 
-**进程在 ≠ 进程在跑**。2026-12-10 真机上：游戏切到桌面再切回来，浮层一直是隐藏的。`pidof` 有值、`dumpsys activity services` 里 `isForeground=true`、窗口对象也还在（`mViewVisibility=0x8`、没有 surface），但 `tick` 不再回调——进程被 ROM 的 freezer 冻住了，`/sys/fs/cgroup/apps/uid_<uid>/pid_<pid>/cgroup.freeze` 是 `1`。ROM 之所以敢冻它：浮层隐藏时 App 没有可见窗口，前台服务身份不足以豁免。
-
-guard 现在多读一眼冻结位（Android 14+ 是 `apps/uid_<uid>/pid_<pid>/`，更早是 `uid_<uid>/pid_<pid>/`，两处都看）：冻结且读数新鲜（6 秒内、内容非空且不是 `--`，也就是游戏正在前台）就先发一次显式广播 `com.libai4hao.fpsoverlay.WAKE`（见上一节），收广播本身就会把进程从 freezer 里放出来、`tick` 恢复，浮层按读数自己显示出来；`sleep 2` 后仍在冻结才退回 `am start --ez silent true`。读数是 `--`、文件刚被 `publish` 截断（空文件）或 `pos.txt` 是 `off` 的时候广播也不发：前两种是空转，最后一种是用户已经关掉了浮层，叫醒只会立刻自停。
+- **App 侧防冻结**：`OverlayService` 无读数时不再把 `root` 设 `View.GONE`（真机 `mViewVisibility=0x8`、无 surface，等于"没有可见窗口"，ColorOS 会把前台服务也冻进 freezer）。现在始终保持窗口 `VISIBLE`，无读数时收成 1×1 透明、`FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE` 的可见占位（`setCompactWindow(true)`），有读数时恢复气泡尺寸/背景；`pos=off` 或服务停止时整个窗口移除。真机实测（PKG110 / Android 17）：亮屏状态下退到别的应用后 `cgroup.freeze` 持续为 `0`，心跳每 2 秒前进，历史页/游戏不会再因为等待第一拍读数被冻住。熄屏进入 Dozing 后系统仍会把它冻住（`cgroup.freeze=1`），点亮屏幕回到 Awake 时自动解冻为 `0`，所以不影响亮屏对局。
+- **guard 侧无焦点拉起**：`OverlayService`（1.8.4 起）`exported=true` + `android:permission="android.permission.DUMP"`（signature|privileged，只有 shell/root 持有），guard 改用 `am start-foreground-service -n <pkg>/.OverlayService`。真机实测进程被 `am force-stop` 后也能直接拉起，不创建 Activity、`topResumedActivity` 不变；进程仍在但服务停止时同样幂等恢复。**但进程已经冻在 freezer（`cgroup.freeze=1`）时，ColorOS 会拒绝 startService**（`am` 打印 `Error: Not found; no service started.`），`am broadcast` 与 `am unfreeze` 也解不开——所以冻结分支仍每 120 秒试一次起服务（别的 ROM 可能有效）并记日志，**但无论成败都不在对局中 `am start`**；旧版本 App 服务未导出时的 `am start --ez silent true` 回退只在游戏不在前台（读数 `--`）才允许走。对局数据优先于当场显示浮层。
 
 ## 7.5 免电脑启动（Shizuku，1.6.0）
 
@@ -347,7 +346,7 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 | --- | --- | --- |
 | 31（Android 12） | 后台启动前台服务受限；`exported` 必填 | `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` 在豁免清单里，四个组件早已显式 `exported`，无需改 |
 | 33（Android 13） | `POST_NOTIFICATIONS` 变运行时权限 | 1.5.0 起主界面是历史页，所以由 `HistoryActivity` 首次交互式打开时申请一次（设置页自检那一行也能补申请）；**拒绝也只影响通知栏条目**，服务与浮层照常，绝不因此停服务 |
-| 35（Android 15） | `BOOT_COMPLETED` 不得拉起 dataSync / camera / mediaPlayback 等类型；**后台启动前台服务的豁免收紧了**：持有 `SYSTEM_ALERT_WINDOW` 不再自动等于"可以从后台起 FGS"，还要求此刻已经有可见的悬浮窗 | `specialUse` 不在开机限制列表，开机自启仍可。升级 targetSdk 35 前必须实测 `WakeReceiver` 这条路径（它先 `startForegroundService`、再由 Service 建窗口，而窗口初始是 `GONE`，正好落在"没有可见窗口"那一侧）；不行就退回 `am start MainActivity`，代价是对局中闪一下界面 |
+| 35（Android 15） | `BOOT_COMPLETED` 不得拉起 dataSync / camera / mediaPlayback 等类型；**后台启动前台服务的豁免收紧了**：持有 `SYSTEM_ALERT_WINDOW` 不再自动等于"可以从后台起 FGS"，还要求此刻已经有可见的悬浮窗 | `specialUse` 不在开机限制列表，开机自启仍可。1.8.4 起 `OverlayService` 建窗口后就保持 1×1 透明可见占位（不再初始 `GONE`）；升级 targetSdk 35 前仍应实测 `BootReceiver` / `WakeReceiver` 两条后台起 FGS 路径 |
 | 36/37 | 延续 34 的类型校验；本项目无 native 库，无 16KB page 问题 | 回归为主 |
 
 `BootReceiver` 保持 `exported="true"`（部分 ROM 的开机广播只投递给导出组件），靠 Action 白名单收口，异常也会写 logcat（`FpsOverlay`）。如果目标 ROM 能把 `BOOT_COMPLETED` 投给非导出 Receiver，可以改成 `false` 进一步收窄。

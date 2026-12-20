@@ -18,13 +18,12 @@
     退出码：0 全过，1 有失败（可以直接进 CI 之外的发布前检查清单）。
 
     真机已知的两件事（脚本已据此设计）：
-      - Service 是 exported=false，adb shell 发 am start-foreground-service 会被拒
-        （Error: Requires permission not exported from uid 2000），命令到不了服务。
-        所以命令改走 WakeReceiver 广播（挂 android.permission.DUMP，只有 shell/root 发得进）。
-      - OnePlus/ColorOS 会把后台的浮层进程按 pid 冻进 cgroup freezer（cgroup.freeze=1），
-        冻结期间心跳必然不动、pos.txt 没人读。am start 只解开约 6 秒，因此"心跳"这类断言
-        一律先唤醒再采样，并在输出里带上冻结状态，避免把 ROM 行为误判成 App 的 bug。
-        （2026-12-11 实测：进程冻结时首发 off 的 intent 偶尔整条丢掉，所以要重发一次。）
+      - 1.8.4 起 OverlayService 导出并挂 DUMP 权限，adb shell 可 am start-foreground-service
+        直接拉起；旧版本 App 服务未导出时 Wake-App 才退回静默 Activity。位置/关闭命令仍走
+        WakeReceiver 广播（同样挂 DUMP 权限，只有 shell/root 发得进）。
+      - OnePlus/ColorOS 会把没有可见窗口的浮层进程按 pid 冻进 cgroup freezer（cgroup.freeze=1），
+        冻结期间心跳不动、pos.txt 没人读。1.8.4 起 App 用 1×1 透明可见窗口占位防止进入冻结；
+        若真遇到已冻结进程，本机后台 startService 会被拒，需要先唤醒（脚本输出会带冻结状态）。
 
 .PARAMETER Serial
     指定设备序列号。多台在线时必填。
@@ -103,19 +102,20 @@ function Wait-Until([scriptblock]$Cond, [int]$TimeoutSec, [int]$IntervalMs = 100
     return $false
 }
 
-# 唤醒：只拉服务、不显示界面（--ez silent）。ColorOS 冻结过的进程被 Activity 启动时会被解冻，
-# 解冻窗口实测约 6 秒，所以"看心跳"必须紧跟在唤醒之后。
+# 唤醒：优先直接起 OverlayService（1.8.4 起 exported + DUMP 权限，不经过 Activity、不抢焦点），
+# 旧版本 App 服务未导出时退回静默 Activity。
 function Wake-App {
-    $out = Invoke-Shell "am start -n $appPkg/.MainActivity --ez silent true"
+    $out = Invoke-Shell "am start-foreground-service -n $appPkg/.OverlayService"
+    if ($out -match 'Error|Exception|Permission Denial|not exported') {
+        $out = Invoke-Shell "am start -n $appPkg/.MainActivity --ez silent true"
+    }
     return $out
 }
 
-# 发位置/关闭命令。走 WakeReceiver 广播：Service 是 exported=false，adb shell（uid 2000）
-# 发 am start-foreground-service 会被拒；而 MainActivity 是 exported 的 launcher 入口，
+# 发位置/关闭命令。走 WakeReceiver 广播：MainActivity 是 exported 的 launcher 入口，
 # 1.7.11 起不再接受外部 pos（否则第三方应用也能关浮层）。
 # 广播的接收方在 manifest 上挂了 android.permission.DUMP，shell/root 之外发不进来。
-# 先 am start --ez silent 拉一次：进程被冻结时广播可能整条丢掉，而且后台 startForegroundService
-# 需要 Activity 到前台的那次豁免。命令本身仍然只走广播。
+# 先 Wake-App 把进程拉成前台服务：进程被冻结时广播可能整条丢掉；命令本身仍然只走广播。
 function Invoke-OverlayCommand([string]$Pos) {
     $null = Wake-App
     # 600ms 是实测下限：Activity 刚起、窗口还没到前台时发的广播会被当成"投递给后台进程"延后/丢弃

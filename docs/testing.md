@@ -70,7 +70,7 @@ shell 侧（216 条，全部不需要网络）：
 - 前台解析：`topResumedActivity` 优先于更早出现的 `ResumedActivity`；无 top 时回退；top 为 `null` 时回退；完全没有时不输出
 - 前台解析的焦点兜底：一条 resumed 行都没有、只有 `mCurrentFocus` 或 `mFocusedApp` 时必须取到（精简 / 魔改 ROM）；两者与 `topResumedActivity` 同时存在时，焦点**不得**抢优先级（否则输入法、系统弹窗一出现就判成"游戏退到后台"）
 - 采集主循环：把 `fpsd.sh` 拷进临时目录、路径与毫秒时钟改成临时文件、`sleep` 换成"改时钟"、`dumpsys` 换成假实现，30 秒模拟时间毫秒级跑完。离开游戏后计数冻结（`TimeStats` 保留已离开图层的累计值）→ 不得出现 `stall` 行、`fps.txt` 读到 `--`；同样冻结但一直停在游戏前台 → 真卡顿照常记 `stall`
-- 离开与切回：离开那一刻写且只写一条 `leave`（不带读数，只有 `pkg`）；切回游戏后的第一份读数 `note` 为 `resume`、`jank` 留空、`interval_p95` 写 `-`（帧差跨了整个离开时间，不可信），之后恢复正常 `ok`，全程不出现假 `stall`
+- 离开与切回：离开那一刻写且只写一条 `leave`（不带读数，只有 `pkg`），并写一条 `exit_game` 切局标记；长时间空闲（模拟 3 分钟）不再每分钟重复写 `exit_game`；切回游戏后的第一份读数 `note` 为 `resume`、`jank` 留空、`interval_p95` 写 `-`（帧差跨了整个离开时间，不可信），之后恢复正常 `ok`，全程不出现假 `stall`
 - 探针看不到的短切屏：让采集循环自己被挂住 4 秒（`SLOW_AT` 让假 `sleep` 多走 4 秒，前台一直报游戏）——不得写 `leave`，但那一拍照样记 `resume`、`interval_p95` 写 `-`（4 秒里攒的帧数除出来的低帧率不能进卡顿率），其余拍照常 `ok`
 - CSV 十列：跨午夜新建文件第一行是新表头，所有数据行（含 `exit_game`）宽度都是 10、第十列是目标包名；窗口满 3 拍后 `interval_p95`/`latency_p95` 出数；`dropped` 按同图层累计值差分；`jank` 缺字段时留空；连续 30 拍后 `fpsd-hist.txt` 只有 10 行
 - 文件权限：在 `umask 077` 下新建的 `history/` 与 CSV 仍是 `2775` / `664`——App 与脚本不是同一个 uid，`660` 会让 App 读不到历史（真机 1.7.3 的实际表现是浮层正常、历史页永远空）；**存量** `2770` / `660` 的目录与 CSV 在启动时被 `perm_fix()` 修成 `2775` / `664`（这段逻辑以前只在脚本顶层，除了整跑一遍模拟采集没法单独验证）；权限改不动（目录不存在、只读挂载）时静默返回成功，采集与镜像读数不受影响。Windows 的 Git Bash 把 `chmod` 退化成只读位、`stat` 永远反出 `700` / `600`，这两条在那里打 `SKIP`（仍计入通过数），CI（Linux）与真机照旧真跑
@@ -89,14 +89,15 @@ shell 侧（216 条，全部不需要网络）：
 - 跨午夜（假 `date` 按模拟时钟出日期）：00:00 之后新建的 CSV 第一行必须是表头
 - 守护脚本（假 `pgrep` / `pidof` / `sleep`，`pgrep` 按真实存活情况输出）：心跳新鲜、两份输出都旧 → 不重启；心跳超过 120 秒 → 重启；被 `SIGSTOP` 挂住的重复进程要先 `CONT` 才能杀掉；忽略 `TERM` 的旧进程必须被回读发现、记 `TERM 未生效`、补 `KILL`，最后只剩日志里那个保留实例；找采集进程用锚定匹配，部署命令那种命令行里带同一路径的进程不算采集进程
 - 双读数一致性：两份 `fps.txt` 内容相反、mtime 不同时，guard 必须挑出与 App `makeSample()` 相同的那份（新的那份有效就照样唤醒；旧的 `--` 不能挡住新的帧率）
-- Service 健康：`overlay.state` 心跳过期且 `stopping=0` → 先广播、广播没换回心跳才 `am start`；心跳新鲜 → 不动；`stopping=1`（用户关闭）→ 不拉起；状态文件缺失 → 只记一条"未知"，不拉起
+- Service 健康：`overlay.state` 心跳过期且 `stopping=0` → 直接 `am start-foreground-service` 拉起浮层服务，2 秒后心跳没恢复也只记日志、**不** `am start`；心跳新鲜 → 不动；`stopping=1`（用户关闭）→ 不拉起；状态文件缺失 → 只记一条"未知"，不拉起
 - 实例选择：`/proc/PID/stat` 的 starttime 排序（不是 pid 字符串大小）决定保留哪个；`fpsd.pid` 里命令行对得上、心跳在 10 秒内的实例优先；guard 与 `tools/keepalive.ps1` 的去重都必须是 starttime 排序
 - 表头迁移的边界：同一天第二次迁移不覆盖已有 `-v1.csv`（顺延成 `-v1-2.csv`）；改名失败时原文件原样保留、只记日志
 - 历史保留：`files/history/` 与 `Download/DFM-FPS/` 里 31 天前的 `fps-*.csv` 被清掉，29 天的留着（两侧都清）
 - 单实例自检：`fpsd.pid` 指向无关进程（pid 复用）时既不杀它，也不让位，自己接管继续出读数
 - 换图层后 `fpsd-hist.txt` 只剩新图层的拍（旧窗口被清掉，P95 不用等 10 秒）
-- 冻结解冻：读数新鲜且游戏在前台时先发 `WakeReceiver` 广播，假 `am` 收到广播就把冻结位改成 0（模拟收广播即解冻），断言 `am.log` 里有广播、**没有** `MainActivity`（广播成功就不许 `am start` 抢焦点）；另一种情形是广播没解开（假冻结位一直是 1），此时才允许退回 `am start`
-- 冻结解冻的三个"不该动"：读数是 `--`、读数文件是空的、`pos.txt` 是 `off`，都不发广播也不 `am start`
+- 冻结解冻：读数新鲜且游戏在前台时直接 `am start-foreground-service` 拉起浮层服务；假 `am` 收到服务启动就把冻结位改成 0（模拟系统解冻），断言有服务启动、**没有** `MainActivity`；服务拉起后仍冻结（假冻结位一直是 1）时按 `SERVICE_RETRY_GAP` 只尝试一次、绝不 `am start` 抢焦点，并留下"仍被冻结"日志
+- 进程缺失：对局中 `pidof` 为空（无冻结位可读）时直接 `am start-foreground-service`、不 `am start`；不在对局且旧版本服务未导出（假 `am` 报 not exported）时才退回静默 Activity
+- 冻结/缺失的三个"不该动"：读数是 `--`、读数文件是空的、`pos.txt` 是 `off`，都不唤醒也不 `am start`
 - 子 shell 假象：造一个"父进程 + 它 fork 的子进程"都在匹配列表里（真的父子关系），guard 不得记"发现 2 个"，也不得杀掉父进程
 - `sh -n` 语法检查；八个设备端文件不得含 CRLF
 
@@ -165,9 +166,9 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 
 两条真机前提（脚本已按它们设计，别当成 App 的 bug）：
 
-- **命令不能发给 Service**：`OverlayService` 是 `exported=false`，adb shell 发 `am start-foreground-service` 会被拒（`Error: Requires permission not exported from uid 2000`）。命令改走 `am broadcast -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos <位置>`：接收方在 manifest 上挂 `android.permission.DUMP`（只有 shell/root 持有），普通应用发不进来。1.7.11 起 `MainActivity` 不再接受 `--es pos`——它是 exported 的 launcher 入口，兼作命令通道等于把"关浮层 / 改位置"开放给第三方。
-- **广播前必须先唤醒**：targetSdk 34 会延后投递给后台进程的广播，本机（PKG110 / ColorOS）实测 App 无可见窗口时单独发的广播**整条丢弃**（`am broadcast` 仍打印 `result=0`，接收器没有日志）。所以两条一起发——先 `am start --ez silent true`，再广播；`verify-device.ps1` 的 `Invoke-OverlayCommand` 与 `install-apk.ps1` 的恢复位置都按这个顺序。
-- **心跳不是连续在跳**：ColorOS / HyperOS 一类 ROM 会把后台的浮层进程按 pid 冻进 cgroup freezer（`cgroup.freeze=1`），冻结期间心跳停、`pos.txt` 没人读；`am start` 只解开约 6 秒。所以心跳类断言必须先唤醒再采样，写状态前也要先确认已经解冻（`apps/uid_<uid>/pid_<pid>` 与 `uid_<uid>/pid_<pid>` 两种布局都试）。
+- **唤醒优先直接起服务，位置命令仍走广播**：1.8.4 起 `OverlayService` 导出并挂 `android.permission="android.permission.DUMP"`（只有 shell/root 持有），`verify-device.ps1` / `start-mobile.ps1` 先 `am start-foreground-service -n <pkg>/.OverlayService` 无焦点拉起/解冻，旧版本服务未导出时才退回 `am start --ez silent true`。位置/关闭命令仍走 `am broadcast -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos <位置>`，不往 Service 塞 `pos`；1.7.11 起 `MainActivity` 也不再接受 `--es pos`——它是 exported 的 launcher 入口，兼作命令通道等于把"关浮层 / 改位置"开放给第三方。
+- **广播前必须先唤醒**：targetSdk 34 会延后投递给后台进程的广播，本机（PKG110 / ColorOS）实测 App 无可见窗口时单独发的广播**整条丢弃**（`am broadcast` 仍打印 `result=0`，接收器没有日志）。所以命令要两条一起发——先 `Wake-App` 把进程拉成前台服务（旧版是 `am start --ez silent true`），再广播；`verify-device.ps1` 的 `Invoke-OverlayCommand` 与 `install-apk.ps1` 的恢复位置都按这个顺序。
+- **心跳不是连续在跳**：ColorOS / HyperOS 一类 ROM 会把后台的浮层进程按 pid 冻进 cgroup freezer（`cgroup.freeze=1`），冻结期间心跳停、`pos.txt` 没人读。所以心跳类断言必须先唤醒再采样，写状态前也要先确认已经解冻（`apps/uid_<uid>/pid_<pid>` 与 `uid_<uid>/pid_<pid>` 两种布局都试）。
 
 ```powershell
 pwsh -File tools\verify-device.ps1                  # 全跑（会短暂关掉浮层再拉起）
@@ -178,11 +179,15 @@ pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，�
 
 真机实测记一笔（PKG110 / ColorOS，2026-12-13）：冻结的进程靠**广播解不开**，`fpsd_guard.log` 里是 `浮层进程被冻结，先发唤醒广播` → 3 秒后 `广播没解开冻结，退回 am start`，`am start` 之后立刻恢复心跳。同一台机器上，App 处于后台（无可见窗口）时单独发的 `am broadcast` 连接收器都进不去——所以位置命令一律"先唤醒、再广播"，见下面「命令入口」那一段。
 
+1.8.4 真机复测（同上 PKG110 / Android 17，2026-12-20）：
+- 1×1 透明可见占位生效：亮屏状态下退到别的应用后连续观察 30+ 秒（以及强制停止恢复后再观察 3 分钟），`cgroup.freeze` 始终为 `0`，`overlay.state` 的 `beat` 每 2 秒前进；`dumpsys window` 里窗口 `mViewVisibility=0x0`、`isVisible=true`、`mAttrs=(18,9)(1x1)`；写入一份新鲜 `60 120` 读数后窗口展开成 `wrapxwrap`，读数回 `--` 后收回 `1x1`。熄屏进入 Dozing 后 `cgroup.freeze` 变回 `1`（此时 `am start-foreground-service` 也报 `Not found`），点亮屏幕回到 Awake 后自动回到 `0`，亮屏对局不受影响。
+- 导出的 `OverlayService`：`am force-stop` 后 guard 一轮内执行 `am start-foreground-service` 直接恢复进程与服务，`topResumedActivity` 保持原应用、没有 Activity 被拉起；但进程**已冻结**时本机 `am start-foreground-service` 返回 `Error: Not found; no service started.`，`am broadcast`（含 `--receiver-foreground`）和 `am unfreeze` 都不能把 `cgroup.freeze` 从 1 变成 0——这就是 1.8.4 改为"可见窗口占位防冻结 + guard 对局中绝不 am start"的原因。
+
 Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己画的系统弹窗，脚本点不了，点完才会有 `moe.shizuku.manager.permission.API_V23` 的授权状态。所以这一条走人工验收（三态降级 / 6 秒内有心跳 / 杀进程 20 秒自恢复 / 关 Shizuku 不崩），口径见 [architecture.md](architecture.md#75-免电脑启动shizuku160)。
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 37 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 38 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -221,6 +226,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 35. Android 17 Shizuku 降级提示（1.8.2 外审复核）：`ShizukuPolicy` 的 `AUTH_BLOCKED_SDK = 37`、文案含「当前系统不支持授权」、有 `clickHint`；`SettingsActivity` 走 `ShizukuPolicy.stateText` / `ShizukuPolicy.clickHint` / `shzText(`；README / architecture / 设置页至少一处含该文案；Java 单测覆盖 `shizuku/blocked_no_permission` 与 `shizuku/click_blocked_hint`
 36. 依赖还原与构建前检查（1.8.2 外审复核）：`Common.ps1` 有 `Get-ShizukuDeps` / `Get-ShizukuDepStatus`；`tools/restore-deps.ps1` 校验 AAR 与 jar SHA-256 并抽 `classes.jar`；`build-apk.ps1` 在 `javac 编译 Java 源码` 之前调用 `Get-ShizukuDepStatus` 且报错含 `restore-deps.ps1`；libs/README、build.md、README 都提到 `restore-deps.ps1`
 37. 设计边界（1.8.2 外审复核）：`architecture.md` 与 README 写明不采集触摸 / 陀螺仪 / 网络，不能单凭 FPS 日志判断角色漂移根因
+38. 不抢焦点防冻结（1.8.4）：`AndroidManifest.xml` 的 `OverlayService` 必须 `exported="true"` 且挂 `android.permission.DUMP`；`OverlayService.java` 必须有 `setCompactWindow` / `lp.width = 1` 且不再出现 `root.setVisibility(View.GONE)`；`fpsd_guard.sh` 必须走 `am start-foreground-service` / `start_overlay_service`，直接拉 `MainActivity` 的命令只允许保留在「进程缺失且不在对局」那一处兜底，对局中（`reading_active`）绝不出现
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

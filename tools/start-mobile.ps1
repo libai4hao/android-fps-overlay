@@ -5,7 +5,8 @@
 
 .DESCRIPTION
     自动探测 adb 与已连接设备 -> 推送两个 shell 脚本和五个 awk 解析器（共 7 个文件）
-    -> 重启采集与看护进程 -> 以静默模式拉起浮层 App -> 自检进程/守护/窗口/读数。
+    -> 重启采集与看护进程 -> 优先以无焦点方式拉起浮层前台服务（旧版本退回静默模式）->
+    自检进程/守护/窗口/读数。
 
     自检不只看"东西在不在"：读数还要格式合法、且 6 秒内更新过。文件存在、窗口注册
     但采集卡住时，旧版自检照样打印"完成"，实际屏幕上没有新数字。
@@ -117,7 +118,26 @@ try {
     Invoke-AdbChecked -Arguments @('shell', 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & sleep 1; setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo started') -Action '启动采集与看护'
 
     Write-Host '4) 拉起浮层...'
-    Invoke-AdbChecked -Arguments @('shell', "am start -n $appPkg/.MainActivity --ez silent true") -Action '拉起浮层 App'
+    # 1.8.4 起 OverlayService 导出且挂 DUMP 权限，优先直接起前台服务：不拉 Activity、不抢焦点，
+    # 对局中部署脚本也不会打断游戏。旧版本 App 服务未导出时退回静默 Activity。
+    # 起服务刚重装/刚重启时偶发一次失败，先无焦点重试一次再考虑回退。
+    $svcOk = $false
+    $svcOut = ''
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $svcOut = (& $adb -s $script:dev shell "am start-foreground-service -n $appPkg/.OverlayService" 2>&1 | Out-String)
+        if ($LASTEXITCODE -eq 0 -and $svcOut -notmatch 'Error|Exception|Permission Denial|not exported') {
+            $svcOk = $true
+            break
+        }
+        Start-Sleep -Milliseconds 1200
+    }
+    if ($svcOk) {
+        Write-Host '   已通过前台服务拉起浮层（不经过界面）'
+    } else {
+        $trimmed = ($svcOut -replace '\s+', ' ').Trim()
+        Write-Host "   前台服务拉起失败（$trimmed），退回静默模式"
+        Invoke-AdbChecked -Arguments @('shell', "am start -n $appPkg/.MainActivity --ez silent true") -Action '拉起浮层 App'
+    }
     Start-Sleep -Seconds 3
 } finally {
     Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue

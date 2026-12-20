@@ -486,6 +486,15 @@ got=$(grep -c ',16,20,com.tencent.tmgp.dfm$' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '帧间隔/上屏延迟 P95 从滑动窗口算出' '>=3' "$got"
 
+# 退出后长时间空闲（模拟 3 分钟）：exit_game 是切局标记，离开时一条就够，
+# 旧版每分钟写一条，几小时堆出几千行空记录。
+sim_setup longidle
+sim_run longidle 1008000 1008000 1000.000 100
+got=$(grep -c ',exit_game,' "$sim_csv")
+eq '离开对局只写一条 exit_game（空闲不重复）' '1' "$got"
+got=$(grep -c ',leave,' "$sim_csv")
+eq '离开对局 leave 仍只有一条' '1' "$got"
+
 # ---------- 停止采集（collect.txt=off）与「游戏没起」不再空转 ----------
 # 这两组各自重跑一次模拟并换掉 $sim_csv，所以必须排在 leave 那轮的断言之后。
 
@@ -1190,7 +1199,7 @@ eq '判活/去重都走 list_daemons 而不是裸 pgrep' '0' "$raw"
 
 # 真机 2026-12-10：游戏切后台再切回来，浮层一直是隐藏的。pidof 正常、服务 isForeground=true，
 # 但进程被系统 freezer 冻住（cgroup.freeze=1），handler 不再回调。guard 只按 pidof 判活就漏了。
-# 这里用真实进程冒充浮层 App，冻结位指向临时目录，看 guard 会不会补一次前台触发解冻。
+# 这里用真实进程冒充浮层 App，冻结位指向临时目录，看 guard 会不会补一次无焦点前台服务启动。
 guard_setup thaw
 sleep 60 & ap=$!
 freeze_at() {
@@ -1214,14 +1223,15 @@ touch "$g/dlt/fpsd.beat"
 got=$(grep -c '被冻结' "$g/dlt/fpsd.log")
 [ "$got" -ge 1 ] && got='>=1'
 eq '进程被冻结且游戏在前台时，补一次前台解冻' '>=1' "$got"
-got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null)
+got=$(grep -c 'start-foreground-service' "$g/am.log" 2>/dev/null)
 [ "$got" -ge 1 ] && got='>=1'
-eq '解冻用的是静默启动同一条命令' '>=1' "$got"
+eq '解冻改为直接拉起前台服务（1.8.4）' '>=1' "$got"
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null)
+eq '冻结恢复不再 am start 抢焦点' '0' "${got:-0}"
 kill -9 "$ap" 2>/dev/null
 guard_cleanup
 
-# 广播能解开冻结时不许再 am start：am start 会把 Activity 推到前台，对局中会闪一下选择器。
-# 假 am 收到 broadcast 就把冻结位改成 0，模拟"收广播即解冻"，守卫不该再走兜底。
+# 直接起服务就能解开冻结时：允许发 start-foreground-service，但绝不许 MainActivity。
 guard_setup thawok
 sleep 60 & ap=$!
 cat > "$g/bin/pidof" <<FAKE
@@ -1232,7 +1242,7 @@ cat > "$g/bin/am" <<'FAKE'
 #!/bin/sh
 echo "$@" >> "$GUARDROOT/am.log"
 case "$*" in
-    *broadcast*) printf '0' > "$GUARDROOT/cg/apps/uid_$THAW_UID/pid_$THAW_PID/cgroup.freeze" ;;
+    *start-foreground-service*) printf '0' > "$GUARDROOT/cg/apps/uid_$THAW_UID/pid_$THAW_PID/cgroup.freeze" ;;
 esac
 FAKE
 chmod +x "$g/bin/pidof" "$g/bin/am"
@@ -1243,12 +1253,77 @@ printf '35 120\n' > "$g/dlt/fps.txt"
 touch "$g/dlt/fpsd.beat"
 ( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" THAW_UID="$uid" THAW_PID="$ap" \
     PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
-got=$(grep -c 'WakeReceiver' "$g/am.log" 2>/dev/null | tr -d ' ')
+got=$(grep -c 'start-foreground-service' "$g/am.log" 2>/dev/null | tr -d ' ')
 [ "${got:-0}" -ge 1 ] && got='>=1'
-eq '冻结时先发唤醒广播' '>=1' "$got"
+eq '冻结时直接拉起前台服务解冻' '>=1' "$got"
 got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
-eq '广播已经解开时不许 am start' '0' "$got"
+eq '服务已解开冻结时不 am start' '0' "${got:-0}"
 kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 服务拉起后仍解不开冻结：对局中绝不许退回 am start（真机旧版就是这一步每 20 秒抢一次焦点），
+# 并按 SERVICE_RETRY_GAP 退避——guard_run 跑两轮，只应尝试一次。
+guard_setup thawstuck
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$ap/status")
+mkdir -p "$g/cg/apps/uid_$uid/pid_$ap"
+echo 1 > "$g/cg/apps/uid_$uid/pid_$ap/cgroup.freeze"
+printf '35 120\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+( cd "$g" && GUARDROOT="$g" CGROUP_ROOT="$g/cg" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+got=$(grep -c 'start-foreground-service' "$g/am.log" 2>/dev/null | tr -d ' ')
+eq '解不开冻时只尝试一次（按间隔退避）' '1' "${got:-0}"
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
+eq '解不开冻时也绝不 am start 抢焦点' '0' "${got:-0}"
+got=$(grep -c '仍被冻结' "$g/dlt/fpsd.log")
+[ "$got" -ge 1 ] && got='>=1'
+eq '解不开冻时留下仍被冻结的日志' '>=1' "$got"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 进程缺失且游戏在前台：直接起服务（不经过 Activity），服务起不来也不能 am start。
+guard_setup missingactive
+printf '#!/bin/sh\nexit 1\n' > "$g/bin/pidof"
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+printf '35 120\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+( cd "$g" && GUARDROOT="$g" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+got=$(grep -c 'start-foreground-service' "$g/am.log" 2>/dev/null | tr -d ' ')
+eq '进程缺失时直接拉起浮层服务' '1' "${got:-0}"
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
+eq '进程缺失且对局中不拉起界面' '0' "${got:-0}"
+guard_cleanup
+
+# 不在对局时兼容未导出服务的旧版本：服务拉起失败才退回静默 Activity。
+guard_setup missingidle
+printf '#!/bin/sh\nexit 1\n' > "$g/bin/pidof"
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+case "$*" in
+    *start-foreground-service*) echo 'Error: Requires permission not exported'; exit 1 ;;
+esac
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am"
+printf -- '-- 0\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+( cd "$g" && GUARDROOT="$g" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
+[ "${got:-0}" -ge 1 ] && got='>=1'
+eq '不在对局时旧版本可退回静默 Activity' '>=1' "$got"
 guard_cleanup
 
 # 游戏不在前台（读数是 --）时别去解冻：否则游戏没开也每 20 秒叫醒进程一次
@@ -1464,7 +1539,7 @@ eq '状态未知时不拉起服务（不闪选择器）' '0' "${got:-0}"
 kill -9 "$ap" 2>/dev/null
 guard_cleanup
 
-# 状态文件在但心跳过期：服务确实没在跑（进程还活着）。先广播，广播没换来心跳才 am start。
+# 状态文件在但心跳过期：服务确实没在跑（进程还活着）。直接拉起前台服务，绝不在对局中 am start。
 guard_setup statestale
 sleep 60 & ap=$!
 cat > "$g/bin/pidof" <<FAKE
@@ -1483,12 +1558,11 @@ guard_run
 got=$(grep -c '服务未运行' "$g_log")
 [ "$got" -ge 1 ] && got='>=1'
 eq 'Service 心跳过期时判为服务未运行' '>=1' "$got"
-got=$(grep -c 'WakeReceiver' "$g/am.log" 2>/dev/null | tr -d ' ')
+got=$(grep -c 'start-foreground-service' "$g/am.log" 2>/dev/null | tr -d ' ')
 [ "${got:-0}" -ge 1 ] && got='>=1'
-eq '服务未运行时先发唤醒广播' '>=1' "$got"
+eq '服务未运行时直接拉起前台服务' '>=1' "$got"
 got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
-[ "${got:-0}" -ge 1 ] && got='>=1'
-eq '广播没换回心跳时退回 am start' '>=1' "$got"
+eq '服务没拉起来也不 am start 抢焦点' '0' "${got:-0}"
 kill -9 "$ap" 2>/dev/null
 guard_cleanup
 

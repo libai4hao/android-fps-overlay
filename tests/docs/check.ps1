@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（37 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（38 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -56,6 +56,8 @@
      35. Android 17 Shizuku 降级提示：ShizukuPolicy SDK 37 门槛、状态行「当前系统不支持授权」、点击提示电脑端
      36. 依赖还原：tools/restore-deps.ps1 按固定 SHA-256 还原四个 jar，build-apk 在 javac 前自检并提示恢复
      37. 设计边界：文档写明不采集触摸 / 传感器 / 网络，不能单凭 FPS 日志判断角色漂移根因
+     38. 不抢焦点防冻结（1.8.4）：OverlayService 导出 + DUMP 权限、无读数保持 1×1 可见占位不再 GONE，
+         guard 只有空闲兜底那一处静默拉 MainActivity，对局分支只走 start-foreground-service
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -661,6 +663,26 @@ $boundaryOk = ($arch -match '不采集触摸') -and ($arch -match '陀螺仪') -
               ($arch -match '不能单凭') -and ($readme -match '不采集触摸')
 Check '设计边界：文档写明不采集触摸/传感器/网络，不能定位漂移根因' $boundaryOk `
     "architecture=$($arch -match '不采集触摸') README=$($readme -match '不采集触摸')"
+
+# ---------- 34 不抢焦点防冻结（1.8.4） ----------
+# 对局中 proc 缺失/冻结/服务失联只能无焦点拉起 OverlayService；旧版 am start MainActivity 会把
+# App 任务拉到前台、切走游戏并清 TimeStats。无读数时窗口必须保持可见占位（1×1），不能再 GONE。
+$manifestSrc = Read-Text 'app/AndroidManifest.xml'
+$svcNode = [regex]::Match($manifestSrc, '(?s)<service\s+android:name="\.OverlayService".*?</service>').Value
+$anchorOk = ($svcNode -match 'android:exported="true"') -and
+            ($svcNode -match 'android:permission="android\.permission\.DUMP"') -and
+            ($svc -match 'setCompactWindow') -and ($svc -match 'lp\.width = 1') -and
+            ($svc -notmatch 'root\.setVisibility\(View\.GONE\)')
+$guardSrc = Read-Text 'scripts/fpsd_guard.sh'
+$gSvcOk = ($guardSrc -match 'am start-foreground-service') -and
+          ($guardSrc -match 'start_overlay_service')
+# 唯一允许直接拉 MainActivity 的位置：进程缺失且不在对局（reading_active 为假）的 else 兜底
+$amStartCount = ([regex]::Matches($guardSrc, 'am start -n \$APP_PKG/\.MainActivity')).Count
+$gNoStealOk = ($amStartCount -eq 1) -and
+              ($guardSrc -match '(?s)elif reading_active; then.*?else.*?am start -n \$APP_PKG/\.MainActivity')
+Check '不抢焦点防冻结（1.8.4）：OverlayService 导出+DUMP、无读数可见占位，guard 对局中不拉界面' `
+    ($anchorOk -and $gSvcOk -and $gNoStealOk) `
+    "导出+DUMP=$($svcNode -match 'android:exported="true"') 占位=$($svc -match 'setCompactWindow') guard服务=$gSvcOk amStart次数=$amStartCount"
 
 Write-Host ''
 if ($failed -gt 0) {

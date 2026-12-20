@@ -53,23 +53,22 @@ pwsh -File tools\update.ps1
 adb shell 'pid=$(pidof com.libai4hao.fpsoverlay); uid=$(awk "/^Uid:/{print \$2; exit}" /proc/$pid/status); cat /sys/fs/cgroup/apps/uid_$uid/pid_$pid/cgroup.freeze'
 ```
 
-`1` 就是冻住了，手动解冻（1.4.5 起守卫用的就是前一条，不抢焦点；老版本 App 没有 `WakeReceiver` 时才用后一条）：
+`1` 就是冻住了。1.8.4 起无读数时浮层窗口会收成 1×1 透明可见占位，正常不再被 ROM 冻结；若仍看到 `1`，在游戏外手动解冻一次（会切到 App 任务并立即 finish；**对局中不要用**，对局中 guard 也只会无焦点重试服务，绝不 `am start`）：
 
 ```powershell
-adb shell "am broadcast -n com.libai4hao.fpsoverlay/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE"
 adb shell "am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true"
 ```
 
-1.4.2 起 `fpsd_guard.sh` 会自己发现（每 20 秒一次，且只在读数新鲜、游戏确实在前台时动手）。日志里先记 `浮层进程被冻结，先发唤醒广播`，2 秒后还冻着才会多一行 `广播没解开冻结，退回 am start`——两行都有说明这台 ROM 只能靠 `am start` 解冻，可以据此判断要不要升级 APK。老版本只能手动解冻，或者重跑 `start-mobile.cmd` 把 guard 刷新。
+说明：在 Android 17 / ColorOS 上，进程已冻住时 `am start-foreground-service -n com.libai4hao.fpsoverlay/.OverlayService` 会报 `Error: Not found; no service started.`，`am broadcast` 与 `am unfreeze` 也解不开——只有 Activity 到前台能唤醒它。所以 1.8.4 的重点是**不让进程进入冻结**（可见窗口占位），guard 在冻结分支只每 120 秒无焦点重试起服务并记日志，不会为了浮层显示把对局切走。老版本 App 没有可见窗口占位，日志里会看到 `浮层进程被冻结` 后退回 `am start`，可据此判断要升级 APK。老版本 guard 只能手动解冻，或者重跑 `start-mobile.cmd` 刷新脚本。
 
 ## 发了位置命令但 `pos.txt` 没变（浮层没动）
 
 `am broadcast` 打印了 `Broadcast completed: result=0` 却什么都没发生，`logcat | grep FpsOverlay` 里也没有 `wake: broadcast received`——广播根本没送到接收器。targetSdk 34 起，投递给**后台（cached）进程**的广播会被延后；本机（PKG110 / ColorOS）实测更狠：App 没有可见窗口时单独发的那条广播直接丢弃。
 
-先唤醒、再发命令，两条一起：
+先唤醒、再发命令，两条一起（1.8.4 起优先用前台服务唤醒，不拉界面；旧版本服务未导出时改用 `am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true`）：
 
 ```powershell
-adb shell "am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true"
+adb shell "am start-foreground-service -n com.libai4hao.fpsoverlay/.OverlayService"
 adb shell "am broadcast -f 0x20 -n com.libai4hao.fpsoverlay/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos top_left"
 ```
 
@@ -281,9 +280,8 @@ logcat 里看到 `MissingForegroundServiceTypeException` / `IllegalArgumentExcep
 现在守卫每轮查一次大小，超过 1MB 就把旧文件挪成 `fpsd.log.1`（只留一份），新文件从空开始。
 看到 `fpsd.log.1` 说明旧记录被轮转走了，不是"日志丢了"。
 
-同一状态也不再重复记：`pos=off`、`start overlay app`、`广播没解开冻结` 这几条只在状态
-翻转时落一行；启动、重启、去重、心跳过期这些事件照旧每次都记。冻结那条例外——它带着
-`pid`，pid 变了（进程重启过）就会再记一行，这正是想知道的信息。
+同一状态也不再重复记：`pos=off`、`start overlay app`、`服务拉起失败`、`仍被冻结` 这些只在状态
+翻转或每 120 秒重试时落一行；启动、重启、去重、心跳过期、直接拉起服务这些事件照旧每次都记。
 
 ## 想在桌面上确认 dump 有多大 / 记录集该不该清
 

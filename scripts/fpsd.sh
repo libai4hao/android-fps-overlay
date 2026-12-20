@@ -25,7 +25,7 @@
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.3
+SCRIPT_VER=1.8.4
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
@@ -654,7 +654,6 @@ fg_checked_at=0
 # 上次看 collect.txt 的时刻（0 = 首拍就看）
 collect_checked_at=0
 fg=-1
-lastidle=0
 zeros=0
 previd=""
 # 直方图窗口里记的是哪个图层（用来判断换层，见下面 P95 那段）
@@ -789,7 +788,7 @@ while true; do
     fi
   fi
 
-  # 不在前台：写 "-- 0"，清掉基线，一分钟记一条退出标记
+  # 不在前台：写 "-- 0"，清掉基线；离开对局那一刻记一次 leave + exit_game（不再每分钟重复写空行）
   if [ "$fg" = "0" ]; then
     if [ "$idle_published" = "0" ]; then
       idle_published=1
@@ -800,6 +799,10 @@ while true; do
         next_stamp "$wall_hms"
         csv_append "$stamp_now,,,,leave,,,,,${last_pkg:-$PKG_DEFAULT}"
       fi
+      # 切局标记：旧版 idle 期间每分钟写一条 exit_game，实测几小时就堆出几千行无意义记录；
+      # HistoryStore 用 exit_game / switch 收尾，离开时一条就够，后续空行不会再产生任何新局。
+      next_stamp "$wall_hms"
+      csv_append "$stamp_now,,,,exit_game,,,,,"
     fi
     reset_baseline
     # 退出游戏时把 TimeStats 的累计记录清一次。真机 dump 是 1MB / 223 条记录（单次 90ms、
@@ -811,11 +814,6 @@ while true; do
       timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
       timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
       echo "$(date +%T) 已退出 ${fg_pkg:-$PKG_DEFAULT}，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
-    fi
-    if [ $((now - lastidle)) -ge 60000 ]; then
-      next_stamp "$wall_hms"
-      csv_append "$stamp_now,,,,exit_game,,,,,"
-      lastidle=$now
     fi
     sleep 2
     now_ms; tick=$ms_now

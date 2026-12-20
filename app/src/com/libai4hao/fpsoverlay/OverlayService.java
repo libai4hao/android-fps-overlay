@@ -63,6 +63,9 @@ public class OverlayService extends Service {
     private WindowManager wm;
     private View root;
     private WindowManager.LayoutParams lp;
+    private GradientDrawable boxBg;
+    /** 无读数时收起成 1×1 透明可见窗口（防 ColorOS 等 ROM 把无可见窗口的 App 冻进 freezer） */
+    private boolean compact = true;
     private TextView tvFps;
     /** 第二行：帧间隔 P95 / 卡顿占比 / 电池温度，只在标准与图表档显示 */
     private TextView tvMeta;
@@ -365,6 +368,7 @@ public class OverlayService extends Service {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0x4D000000);          // 约 30% 黑，压在亮背景上也看得清
         bg.setCornerRadius(dp(4));
+        boxBg = bg;
         box.setBackground(bg);
         box.setPadding(dp(5), dp(1), dp(5), dp(2));
 
@@ -416,10 +420,48 @@ public class OverlayService extends Service {
         }
 
         root = box;
-        root.setVisibility(View.GONE);   // 有读数才显示
+        // 1.8.4：无读数时不再 setVisibility(GONE)。View.GONE 的窗口对系统等于"没有可见窗口"，
+        // ColorOS / HyperOS 会把 App 进程冻进 freezer；进入对局后 fpsd 刚写出第一份读数时
+        // 进程已经冻住，tick 无法回调，浮层永远出不来，只能靠抢焦点把游戏切走才能解冻。
+        // 现在始终保留一个 1×1 透明、不可聚焦不可触摸的可见窗口占位（pos=off 时整个服务退出）。
+        compact = true;
+        root.setVisibility(View.VISIBLE);
+        root.setBackground(null);
+        root.setPadding(0, 0, 0, 0);
+        lp.width = 1;
+        lp.height = 1;
         curPos = read("pos.txt", "top_left");
         applyPos(curPos, false);
         tryAddView();
+    }
+
+    /**
+     * 无读数时把悬浮窗收成 1×1 透明可见窗口，有读数时恢复气泡与点击穿透。
+     * 关键不是尺寸而是 {@code View.VISIBLE}：窗口只要可见，前台服务进程就有可见窗口，
+     * ROM 不再按"后台无窗口缓存进程"冻结它；1×1 且无背景，肉眼不可见、也不拦截触摸。
+     */
+    private void setCompactWindow(boolean wantCompact) {
+        if (root == null || lp == null || compact == wantCompact) return;
+        compact = wantCompact;
+        if (wantCompact) {
+            lp.width = 1;
+            lp.height = 1;
+            root.setBackground(null);
+            root.setPadding(0, 0, 0, 0);
+        } else {
+            lp.width = WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            root.setBackground(boxBg);
+            root.setPadding(dp(5), dp(1), dp(5), dp(2));
+        }
+        root.setVisibility(View.VISIBLE);
+        if (attached && wm != null) {
+            try {
+                wm.updateViewLayout(root, lp);
+            } catch (Throwable t) {
+                Log.w(TAG, "updateViewLayout 失败", t);
+            }
+        }
     }
 
     /** 加不上就重试：没授权时 addView 一定失败，用户去打开开关后不该还得手动重启服务 */
@@ -660,7 +702,7 @@ public class OverlayService extends Service {
         }
         if (shown == null || !shown) Log.i(TAG, "开始显示读数 " + s.fps + " from " + s.path);
         shown = true;
-        root.setVisibility(View.VISIBLE);
+        setCompactWindow(false);
         tvFps.setText(String.valueOf(s.fps));
         // 颜色按 fps/hz 比例分档（与折线 FrameSparklineView 同一套 0.90 / 0.70 阈值）：
         // 绝对阈值 110/80 会让 60Hz 或锁 60 帧的游戏在满帧时也显示黄/红。
@@ -701,7 +743,7 @@ public class OverlayService extends Service {
     private void showIdle(String why) {
         if (shown == null || shown) Log.i(TAG, "隐藏浮层：" + why);
         shown = false;
-        root.setVisibility(View.GONE);
+        setCompactWindow(true);
     }
 
     @Override

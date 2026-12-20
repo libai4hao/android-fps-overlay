@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.libai4hao.fpsoverlay"
-    android:versionCode="39"
-    android:versionName="1.8.3">
+    android:versionCode="40"
+    android:versionName="1.8.4">
 
     <!-- target 34：Android 14 起前台服务必须声明类型，否则启动即崩
          （MissingForegroundServiceTypeException）。这个服务是常驻悬浮窗读数，
@@ -102,9 +102,14 @@
             android:exported="false"
             android:label="设置" />
 
+        <!-- 1.8.4：导出给 shell/root 直接拉起（android:permission="...DUMP" 只授予 shell/root）。
+             看护脚本用 am start-foreground-service 启动服务时不再经过 MainActivity，
+             避免对局中 Activity 抢焦点造成 fpsd 误判退出、清 TimeStats、一局被切碎。
+             普通应用没有 DUMP 权限，无法直接启动本服务。 -->
         <service
             android:name=".OverlayService"
-            android:exported="false"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -122,9 +127,10 @@
             </intent-filter>
         </receiver>
 
-        <!-- 只给 adb shell 用的唤醒入口：android:permission="...DUMP" 是 signature|privileged 权限，
-             只有 shell/root 持有，普通应用发不进来。守护脚本用显式广播（-n）拉起前台服务，
-             不再 am start MainActivity —— 那会抢走游戏焦点、屏幕上闪一下。 -->
+        <!-- 只给 adb shell 用的命令入口（位置/关闭等命令）：android:permission="...DUMP" 是
+             signature|privileged 权限，只有 shell/root 持有，普通应用发不进来。
+             1.8.4 起看护脚本拉起服务直接走导出的 OverlayService（同样挂 DUMP），
+             不再依赖后台广播，也不再 am start MainActivity 抢焦点。 -->
         <receiver
             android:name=".WakeReceiver"
             android:exported="true"

@@ -3,14 +3,13 @@
 #
 #   - 采集进程不在 -> 拉起
 #   - 进程在但采集心跳超过 120 秒没更新（卡死）-> 杀掉重启
-#   - 浮层 App 进程不在 -> 以静默模式启动（不弹界面）
+#   - 浮层 App 进程不在 -> 直接拉起 OverlayService（不经过 Activity，不抢焦点）
+#   - 进程被系统冻进 freezer 时真机不接受后台起服务（见 start_overlay_service 注释）：
+#     App 侧用 1×1 透明可见窗口防冻结；guard 只做无焦点重试与退避，对局中绝不 am start MainActivity
+#     （那会把整个 App 任务拉到前台，让 fpsd 误判退出、清 TimeStats、一局被切碎还丢样本）。
 
 # ======== 配置（与 fpsd.sh 保持一致）========
 APP_PKG=com.libai4hao.fpsoverlay
-# 唤醒用的显式广播：App 侧 WakeReceiver 挂着 android:permission="android.permission.DUMP"，
-# 只有 shell/root 发得进来。用它替代 am start MainActivity —— 后者会把选择器界面推到前台、
-# 抢走游戏焦点（对局中每 20 秒一次，肉眼可见）。
-WAKE_ACTION=com.libai4hao.fpsoverlay.WAKE
 DAEMON=/data/local/tmp/fpsd.sh
 # 采集进程的命令行精确匹配。
 # 宽匹配（只写 "sh $DAEMON"）会命中任何命令行里带这个路径的进程：部署脚本的
@@ -36,8 +35,8 @@ COLLECTFILE=/sdcard/Android/data/$APP_PKG/files/collect.txt
 STATE=/sdcard/Android/data/$APP_PKG/files/overlay.state
 # 心跳超过这个秒数没更新，判 Service 失联（App 每 2 秒写一次，留足 15 拍余量）
 SERVICE_STALE=30
-# 服务失联后的重试间隔：不设间隔的话，悬浮窗权限一直没给时每 20 秒 am start 一次，
-# 每次都会把选择器界面闪到前台，对局中肉眼可见
+# 服务失联后的重试间隔：不设间隔的话，悬浮窗权限一直没给时每 20 秒拉起一次服务
+# （虽不抢焦点，但会空转）；对局中冻结/进程丢失也按这个间隔重试，避免每轮都打日志/拉进程
 SERVICE_RETRY_GAP=120
 
 # 测试里指到临时目录；真机上就是 /sys/fs/cgroup
@@ -142,6 +141,27 @@ beat_age() {
 start_daemon() {
   logline 'guard: start fpsd'
   setsid sh "$DAEMON" >/data/local/tmp/fpsd.out 2>&1 < /dev/null &
+}
+
+# 直接启动浮层的前台服务：1.8.4 起 OverlayService 导出，并挂 android:permission=DUMP
+# （signature|privileged，只有 shell/root 持用），所以 adb shell 可以无焦点拉起它。
+# 相比 am start MainActivity：不创建 Activity、不改变前台焦点；服务已存在时 onStartCommand
+# 返回 START_STICKY 幂等，不会重建浮层。
+# 真机实测（PKG110 / Android 17）：
+#   - 进程缺失（含 am force-stop）或进程在但服务停止：直接起服务成功，top 不变；
+#   - 进程已经冻在 freezer（cgroup.freeze=1）：ColorOS 拒绝 startService，am 打印
+#     "Not found; no service started." / 非零，也不会因此解冻 —— 所以防冻结靠 App 侧
+#     无读数时保留 1×1 透明可见窗口（OverlayService.setCompactWindow），冻结分支仍尝试
+#     起服务（别的 ROM 可能有效）但绝不退回 am start 抢焦点。
+# am 遇到权限拒绝/服务不存在时可能仍返回 0，所以既看退出码也看输出。
+start_overlay_service() {
+  out=$(am start-foreground-service -n $APP_PKG/.OverlayService 2>&1)
+  rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  case "$out" in
+    *Error*|*Exception*|*"Permission Denial"*) return 1 ;;
+  esac
+  return 0
 }
 
 # 真正的采集进程 pid（每行一个），按真实启动先后排序：早的在前，最新的一行在最后。
@@ -363,27 +383,48 @@ while true; do
     if [ "$pos" = "off" ]; then
       # 这里原来每 20 秒一行：用户关掉浮层、把采集也停了之后，一天能写 4300 行
       note "guard: pos=off, 不拉起浮层"
+    elif reading_active; then
+      # 对局中进程不在：只拉起 Service，不能 am start Activity。
+      # 真机实测 force-stop 后 am start-foreground-service 能直接起进程与服务、top 不变；
+      # 旧版在 Android 17 上广播起 FGS 被拒后回退 am start，整个 App 任务被拉到前台，
+      # fpsd 立刻记"已退出"、清 TimeStats，下一拍再"进入"，对局被切成两段并留 20 秒空窗。
+      if [ $(( $(date +%s) - svc_retry_at )) -ge "$SERVICE_RETRY_GAP" ]; then
+        svc_retry_at=$(date +%s)
+        if start_overlay_service; then
+          logline "guard: 进程不在，直接拉起浮层服务（不拉起界面）"
+        else
+          note "guard: 进程不在且浮层服务拉起失败，对局中不拉起界面（等退出对局后恢复）"
+        fi
+      fi
     else
-      # 进程不存在只能 am start：真机实测（Android 17）从广播里 startForegroundService 会被
-      # 后台启动限制直接拒（ForegroundServiceStartNotAllowedException），进程起来了服务却不跑，
-      # 而 pidof 又非空，判活会当成"已恢复"。am start 把 Activity 拉到前台，豁免随之生效。
-      note "guard: start overlay app"
-      am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+      # 不在对局：先试无焦点拉起服务；老版本 App 服务未导出时再退回静默 Activity
+      if start_overlay_service; then
+        note "guard: start overlay service"
+      else
+        note "guard: start overlay app"
+        am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+      fi
     fi
   elif is_frozen; then
-    # 进程在但被冻住：先发显式广播。服务本来就在跑，收广播不需要新起前台服务，不会撞后台启动
-    # 限制；而且它不抢焦点——旧版这里 am start 会在对局中把选择器界面闪到前台。
-    # 广播没解开（还在冻）才退回 am start，保证恢复能力不比旧版差。
+    # 进程在但被系统 freezer 冻住：1.8.4 起主要靠 App 侧 1×1 透明可见窗口防止进入冻结态。
+    # 万一仍被冻住，ColorOS 会拒绝后台起服务（am 报 Not found）、广播也进不去，且没有任何
+    # 不抢焦点的 shell 手段能解冻——只能每 120 秒无焦点重试一次起服务（其他 ROM 可能有效），
+    # 绝不对局中 am start 抢焦点；解不开就等退出对局后系统解冻/下次进对局前恢复。
     # pos=off（用户点过"关闭浮层"）时不解冻：拉起来只会读 off 立刻自停，每 20 秒空转一轮。
     if [ "$pos" = "off" ]; then
       note "guard: pos=off, 不拉起浮层"
     elif reading_active; then
-      note "guard: 浮层进程被冻结，先发唤醒广播"
-      am broadcast -n $APP_PKG/.WakeReceiver -a $WAKE_ACTION >/dev/null 2>&1
-      sleep 2
-      if is_frozen; then
-        note "guard: 广播没解开冻结，退回 am start"
-        am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+      if [ $(( $(date +%s) - svc_retry_at )) -ge "$SERVICE_RETRY_GAP" ]; then
+        svc_retry_at=$(date +%s)
+        if start_overlay_service; then
+          logline "guard: 浮层进程被冻结，已直接拉起前台服务"
+        else
+          note "guard: 浮层进程被冻结，服务拉起失败，对局中不抢焦点"
+        fi
+        sleep 2
+        if is_frozen; then
+          note "guard: 浮层进程仍被冻结，对局中不拉起界面（等退出对局后恢复）"
+        fi
       fi
     fi
   elif [ "$pos" = "off" ]; then
@@ -400,23 +441,24 @@ while true; do
       if [ "$(state_field stopping)" = "1" ]; then
         note "guard: 浮层服务已按命令停止"
       elif [ "$(overlay_perm)" = "deny" ]; then
-        # 没给悬浮窗权限时拉起只会让服务再重试两分钟后自停，还会把选择器闪到游戏上
+        # 没给悬浮窗权限时拉起只会让服务再重试两分钟后自停
         note "guard: 服务未运行，悬浮窗权限未授予，跳过拉起"
       elif ! reading_active; then
-        # 游戏不在前台时没有浮层可看，等进游戏那一拍再恢复，避免无意义地抢焦点
+        # 游戏不在前台时没有浮层可看，等进游戏那一拍再恢复
         note "guard: 服务未运行，游戏不在前台，等进游戏再拉起"
       elif [ $(( $(date +%s) - svc_retry_at )) -lt "$SERVICE_RETRY_GAP" ]; then
-        # 刚试过还没恢复：退避，别每 20 秒闪一次选择器
+        # 刚试过还没恢复：退避，别每 20 秒重复拉服务/打日志
         :
       else
         svc_retry_at=$(date +%s)
-        logline "guard: 服务未运行（心跳 ${sa}s，attached=$(state_field attached)，retry=$(state_field retry)），先发唤醒广播"
-        am broadcast -n $APP_PKG/.WakeReceiver -a $WAKE_ACTION >/dev/null 2>&1
+        logline "guard: 服务未运行（心跳 ${sa}s，attached=$(state_field attached)，retry=$(state_field retry)），直接拉起前台服务"
+        if ! start_overlay_service; then
+          note "guard: 服务拉起失败，对局中不拉起界面"
+        fi
         sleep 2
         sa2=$(state_age)
         if [ -z "$sa2" ] || [ "$sa2" -gt "$SERVICE_STALE" ]; then
-          logline "guard: 广播没拉起服务，退回 am start"
-          am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+          note "guard: 服务仍未恢复，对局中不拉起界面（等退出对局后恢复）"
         fi
       fi
     fi
