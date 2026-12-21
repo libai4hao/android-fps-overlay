@@ -45,6 +45,7 @@ public final class Tests {
             historyLow();
             historyLowWithDroppedBeats();
             historyExport();
+            historyV4();
             updatePolicy();
             shizukuPolicy();
             lifecyclePolicy();
@@ -852,6 +853,8 @@ public final class Tests {
         eq("history/detail_header", HistoryStore.HEADER, allLines[0]);
         eq("history/detail_rows", 5, allLines.length);        // 表头 + 4 秒样本
         ok("history/detail_no_exit", !all.contains("exit_game"));
+        eq("history/detail_pad_v4", 12, allLines[1].split(",", -1).length);
+        eq("history/detail_pad_v4_2", 12, allLines[4].split(",", -1).length);
 
         String low = HistoryStore.detailCsv(ss, true);
         String[] lowLines = low.split("\n");
@@ -879,6 +882,85 @@ public final class Tests {
                 HistoryStore.summaryName("20261211", "20261211", "dfm", true));
         eq("history/session_name", "fps-dfm-20261211-1500.csv",
                 HistoryStore.sessionName("20261211", "com.tencent.tmgp.dfm", "15:00:00"));
+    }
+
+    /** CSV v4（mono_ms/session）解析 + 采集完整率 / 异常统计 + 历史页文案 */
+    private static void historyV4() {
+        List<String> v4 = Arrays.asList(
+                HistoryStore.HEADER,
+                "21:03:44,118,120,122.8,ok,0,0,17,23,com.a.game,3000000000,s1",
+                "21:03:45,119,120,122.5,ok,0,0,17,23,com.a.game,3000001000,s1");
+        List<HistoryStore.Row> rows = HistoryStore.parse(v4);
+        eq("history/v4_rows", 2, rows.size());
+        eq("history/v4_mono_long", 3000000000L, rows.get(0).monoMs);
+        eq("history/v4_session", "s1", rows.get(0).session);
+        eq("history/v4_mono_default", -1L,
+                HistoryStore.parse(Arrays.asList("time,fps,hz,sf_avg,note",
+                        "21:00:00,60,60,60.0,ok")).get(0).monoMs);
+        eq("history/v4_session_default", "",
+                HistoryStore.parse(Arrays.asList("time,fps,hz,sf_avg,note",
+                        "21:00:00,60,60,60.0,ok")).get(0).session);
+
+        // 完整率：10:00:00..04 共 5 秒，有效 4 行（02 缺失 1 秒）→ 80%；01 零帧、03 切屏恢复
+        List<String> full = Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:00,120,120,120.0,ok,0,0,16,20,p.g,1000000,s1",
+                "10:00:01,0,0,-,stall,0,0,0,0,p.g,1001000,s1",
+                "10:00:03,50,120,50.0,resume,0,0,-,20,p.g,1003000,s1",
+                "10:00:04,120,120,120.0,ok,0,0,16,20,p.g,1004000,s1");
+        HistoryStore.Session one = HistoryStore.sessions("20261221", HistoryStore.parse(full)).get(0);
+        eq("history/completeness_frames", 4, one.frames);
+        eq("history/completeness_missing", 1, one.missingSec);
+        eq("history/completeness_pct", 80, one.completenessPct());
+        eq("history/completeness_stall", 1, one.stallSec);
+        eq("history/completeness_resume", 1, one.resumeCount);
+        eq("history/completeness_issue", Boolean.TRUE, Boolean.valueOf(one.hasCollectionIssue()));
+        eq("history/completeness_anomaly_text", "零帧 1s · 切屏恢复 1 次", HistoryStore.anomalyText(one));
+        eq("history/completeness_low_ranges", "10:00:01–10:00:03", HistoryStore.lowRangesText(one, 2));
+
+        // 进程重启：session 变化、mono_ms 继续增长
+        one = HistoryStore.sessions("20261221", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:00,120,120,120.0,ok,0,0,16,20,p.g,1000000,s1",
+                "10:00:01,120,120,120.0,ok,0,0,16,20,p.g,1001000,s2"))).get(0);
+        eq("history/session_restart", 1, one.sessionRestarts);
+        eq("history/session_restart_no_reboot", 0, one.deviceReboots);
+        eq("history/session_restart_text", "采集重启 1 次", HistoryStore.anomalyText(one));
+
+        // 设备重启：mono_ms 倒退（uptime 归零）且 session 换新，只记设备重启不重复记采集重启
+        one = HistoryStore.sessions("20261221", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:00,120,120,120.0,ok,0,0,16,20,p.g,5000000,s1",
+                "10:00:01,120,120,120.0,ok,0,0,16,20,p.g,100000,s2"))).get(0);
+        eq("history/device_reboot", 1, one.deviceReboots);
+        eq("history/device_reboot_no_restart", 0, one.sessionRestarts);
+
+        // 系统改时：同一 session 内墙上时间差 10s、mono_ms 只走 1s
+        one = HistoryStore.sessions("20261221", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:00,120,120,120.0,ok,0,0,16,20,p.g,1000000,s1",
+                "10:00:10,120,120,120.0,ok,0,0,16,20,p.g,1001000,s1"))).get(0);
+        eq("history/clock_adjust", 1, one.clockAdjusts);
+        eq("history/clock_adjust_missing", 9, one.missingSec);
+        eq("history/clock_adjust_text", "改时 1 次", HistoryStore.anomalyText(one));
+
+        // 系统往回改时：10:00:10 下一行墙上时间变成 09:30:00，解析层会把有效秒顺延成 +1，
+        // 改时检测必须看原始 tod 与 mono_ms 的偏差，不能被归一化后的 sec 藏掉
+        one = HistoryStore.sessions("20261221", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:10,120,120,120.0,ok,0,0,16,20,p.g,1000000,s1",
+                "09:30:00,120,120,120.0,ok,0,0,16,20,p.g,1001000,s1"))).get(0);
+        eq("history/clock_adjust_backward", 1, one.clockAdjusts);
+        eq("history/clock_adjust_backward_missing", 0, one.missingSec);
+
+        // 没有异常时显示「无」
+        one = HistoryStore.sessions("20261221", HistoryStore.parse(Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:00,120,120,120.0,ok,0,0,16,20,p.g,1000000,s1",
+                "10:00:01,120,120,120.0,ok,0,0,16,20,p.g,1001000,s1"))).get(0);
+        eq("history/clean_completeness", 100, one.completenessPct());
+        eq("history/clean_anomaly_text", "无", HistoryStore.anomalyText(one));
+        eq("history/clean_no_issue", Boolean.FALSE, Boolean.valueOf(one.hasCollectionIssue()));
     }
 
     /** 应用内更新：标签 → 版本、版本比较边界、sha256 校验和解析、大小格式 */

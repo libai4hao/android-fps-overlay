@@ -68,7 +68,7 @@ stdout 是选中的图层一行（十列）：
 
 本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 26 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
 
-shell 侧（256 条，全部不需要网络）：
+shell 侧（275 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -90,16 +90,16 @@ shell 侧（256 条，全部不需要网络）：
 - 采集主循环：把 `fpsd.sh` 拷进临时目录、路径与毫秒时钟改成临时文件、`sleep` 换成"改时钟"、`dumpsys` 换成假实现，30 秒模拟时间毫秒级跑完。离开游戏后计数冻结（`TimeStats` 保留已离开图层的累计值）→ 不得出现 `stall` 行、`fps.txt` 读到 `--`；同样冻结但一直停在游戏前台 → 真卡顿照常记 `stall`
 - 离开与切回：离开那一刻写且只写一条 `leave`（不带读数，只有 `pkg`），并写一条 `exit_game` 切局标记；长时间空闲（模拟 3 分钟）不再每分钟重复写 `exit_game`；切回游戏后的第一份读数 `note` 为 `resume`、`jank` 留空、`interval_p95` 写 `-`（帧差跨了整个离开时间，不可信），之后恢复正常 `ok`，全程不出现假 `stall`
 - 探针看不到的短切屏：让采集循环自己被挂住 4 秒（`SLOW_AT` 让假 `sleep` 多走 4 秒，前台一直报游戏）——不得写 `leave`，但那一拍照样记 `resume`、`interval_p95` 写 `-`（4 秒里攒的帧数除出来的低帧率不能进卡顿率），其余拍照常 `ok`
-- CSV 十列：跨午夜新建文件第一行是新表头，所有数据行（含 `exit_game`）宽度都是 10、第十列是目标包名；窗口满 3 拍后 `interval_p95`/`latency_p95` 出数；`dropped` 按同图层累计值差分；`jank` 缺字段时留空；连续 30 拍后 `fpsd-hist.txt` 只有 10 行
+- CSV 十二列（v4）：跨午夜新建文件第一行是新表头，所有数据行（含 `exit_game`）宽度都是 12、第十列是目标包名、第十一列是单调毫秒数字、第十二列是同一进程一致的 `session`；模拟时钟下 `mono_ms` 随样本单调不减；窗口满 3 拍后 `interval_p95`/`latency_p95` 出数；`dropped` 按同图层累计值差分；`jank` 缺字段时留空；连续 30 拍后 `fpsd-hist.txt` 只有 10 行
 - 文件权限：在 `umask 077` 下新建的 `history/` 与 CSV 仍是 `2775` / `664`——App 与脚本不是同一个 uid，`660` 会让 App 读不到历史（真机 1.7.3 的实际表现是浮层正常、历史页永远空）；**存量** `2770` / `660` 的目录与 CSV 在启动时被 `perm_fix()` 修成 `2775` / `664`（这段逻辑以前只在脚本顶层，除了整跑一遍模拟采集没法单独验证）；权限改不动（目录不存在、只读挂载）时静默返回成功，采集与镜像读数不受影响。Windows 的 Git Bash 把 `chmod` 退化成只读位、`stat` 永远反出 `700` / `600`，这两条在那里打 `SKIP`（仍计入通过数），CI（Linux）与真机照旧真跑
-- 历史双写（`files/history/`）：与 Download 同表头、行宽十列、第十列是当前 `TARGET_PKG`；`history` 目录建不出来时 Download 照常出数、采集不停（两路各自判失败）
-- 单文件 2MB 换号：超限文件（保留当前表头）被改名成 `-2.csv`，新文件从十列表头重新开始
+- 历史双写（`files/history/`）：与 Download 同表头、行宽十二列、第十列是当前 `TARGET_PKG`；`history` 目录建不出来时 Download 照常出数、采集不停（两路各自判失败）
+- 单文件 2MB 换号：超限文件（保留当前表头）被改名成 `-2.csv`，新文件从十二列表头重新开始
 - 相似包名：`com.example.game.beta` / `com.example.game2` 不得命中 `com.example.game`（图层解析与前台判断各一条）；前台被相似包名占住时不采样、浮层读到 `--`
 - 换游戏：部署时把 `TARGET_PKG=` 换成 `com.example.other`（`start-mobile.ps1 -Package` 做的就是这一行替换），采集照常出读数、CSV 第十列跟着换；换图层时前台探针会被提前到下一拍（`fg_checked_at=0`），不用等 10 秒的周期
 - 多包名（1.6.2）：`TARGET_PKG` 写成两个包时，第二个包名在解析层也能命中、相似包名（`...dfm.beta`）仍不算；前台是列表里的第二个包时照常出读数且 CSV 的 `pkg` 列写它；前台换成列表外的应用（桌面）时不采样
 - 换游戏的第二种形态（1.7.7）：A 玩着直接切到 B（假 `dumpsys` 在 `SWITCH_PKG_AT` 之后改报第二个包、图层 id 也换）——`switch` 标记恰好一条、标记里的 `pkg` 是离开的那个包、标记之前的 `ok` 行标旧包而之后标新包、切换时 `-clear` 一次（加上进入那一次共 2 次）、切换后基线重建并照常出数、日志里有"切换目标"一行
 - 温度列（第 5 列）与来源（第 6 列）：白名单命中 `battery`（27900 → 27，来源 `BAT`）、低温不放大（8500 → 8，旧版会算成 85）、白名单全没命中时退到 `batt_therm`（31500 → 31，仍是 `BAT`）、**有电池节点时 `socd` 不抢**（同机有 `battery` 与 `socd` 时取电池的 27）、**电池节点缺席但 `dumpsys battery` 读得到时用电池温度而不是 CPU 节点**（`31 BAT`）、**电池节点在但读数无效（`-273000` / `0` / 空文件）时继续回退**——`dumpsys battery` 有值就用它（`31 BAT`），它也没有才退 SoC / CPU（`45 CPU`；1.7.11 修）、电池什么都读不到才退 SoC / CPU 并如实标来源（`socd` → `46 SOC`、`cpuss-0` → `45 CPU`）、只有皮肤温度 `skin-msm-therm` 时写 `- -`（不当成任何来源）、精确名没命中时按名字兜底（`cpu-0-0-0` → `45 CPU`、`SoC_therm1` → `47 SOC`）、`0` 与 `-273000` 且没有其他来源时写 `-`；一个 thermal 节点都没有时退 `dumpsys battery`（279 → 27）、它给 0 时写 `-` 且读数仍是六列。假 sysfs 通过 `TEMP_ROOT` 注入，假 `dumpsys battery` 通过 `batt_temp` 文件设值，假 `/proc` 通过 `PROC_ROOT` 注入，都不依赖跑测试那台机器
-- TimeStats 清理时机：假 `dumpsys` 记录每次调用，离开游戏的一次运行里 `-clear` 恰好两次（进入一次、退出一次）；全程停在游戏前台的运行里只有一次（开头那次），对局中途为 0
+- TimeStats 生命周期（1.8.7-C）：假 `dumpsys` 默认 TimeStats 关闭，只有 `-enable` 后才吐图层、`-disable` 后立即停（没开统计就采样的回归会直接 dump 为空）。离开游戏的一次运行：进入时 `-enable`/`-clear` 各一次，退出 `-disable` 恰好一次、之后保持关闭；全程停在游戏前台、结束发 TERM 时 `cleanup` 再关一次；切屏离开再切回：`-disable` 一次，切回重新 `-enable`/`-clear`（共 `-enable`/`-clear` 各 2 次）；`collect=off` 首拍就收摊、`-enable` 0 次、`-disable` 恰好一次；首轮 `dumpsys activity` 被限流/超时（`NO_ACTIVITY`）回退 `fg=-1→1` 时显式 `-enable`/`-clear` 各一次且照常出读数；`/proc` 快路径可用（假 `pidof` + 可读 `oom_score_adj`）时游戏从后台切回，2s 空闲探测在 8 秒模拟时间内首次 dump（10s 节拍会晚到 11s 之后）；启动时游戏未起、第 5 秒才出现且 `PROC_ROOT/self/oom_score_adj` 可读（符号链接到真实 `/proc/self`）时同样在 8 秒内首次 dump；抽出 `cleanup()` 验证自身 PID+持有时 `-disable` 一次并删 pid、PID 被新进程接管时不误关也不动 pid、未持有时只删自己 pid 不关统计
 - 1.8.7-B 等价性验证：改前用旧五个 awk 对新脚本做过逐字段 golden 对比（82 组 timestats/选层夹具、1200 组 `fps_delta` 数值与分桶组合、21 组窗口 P95/卡顿/裁剪，覆盖 CRLF、空输入、多包名、重置与混合图层），全部一致后才删除旧实现
 - 停止采集（1.7.9）：`collect.txt` 写 `off` 后，采集侧第一拍就把 `fps.txt` 清成 `-- 0`、`SurfaceFlinger --timestats -disable` 恰好一次、一拍 `-dump` 都没有、日志留一条 `collect=off`，并且**首拍就退出**（不是跑满 30 拍）；文件不存在或写成别的值时照常采集
 - 游戏没起不再空转（1.7.9）：`pidof` 能用但一个 pid 都不给时，全程不出现 `dumpsys activity activities`，浮层仍是 `--`（以前每 10 秒 dump 一次）；`pidof` 查到进程但读不到 `oom_score_adj` 时照旧回退 dumpsys（模拟里走的就是这条）
@@ -122,11 +122,11 @@ shell 侧（256 条，全部不需要网络）：
 - 采集健康统计（1.8.7-A）：抽出 `proc_cpu_ticks()` 用假 `/proc/<pid>/stat` 验证 utime+stime+cutime+cstime 累加（comm 里带 `) ` 也能从最后一个 `) ` 之后切分）、读不到文件或字段非数字时判失败（日志 `cpu=-`）；62 拍模拟只落一个 60 秒窗口且 `stat` 行字段/计数完整（`n=60 exp=59 valid=59`，模拟时钟只在 sleep 前进所以各段耗时 0ms）；假 timeout 返回 124 计入 `dump_to` 而不算 `dump_err`（该拍空快照同时计 `nolayer=1`）；`timestats_select.awk` 非 0 退出计入 `parse_err`；CSV 两路不可写各计一次 `csv_err`；脚本被挂住 4 秒后锚点跳槽计入 `missed`；离开游戏时不足 60 秒的残窗也结算一条 `stat`（`stat 8000ms: n=9 exp=8 valid=7`）
 - `sh -n` 语法检查；五个设备端文件不得含 CRLF
 
-Pester 侧（107 条）：
+Pester 侧（108 条）：
 
 - `adb devices` 输出解析：表头、守护进程日志、`offline` / `unauthorized` 都要正确处理
 - 设备选择：唯一在线、指定序列号、指定了离线设备、无设备、多台在线（后三种必须报错）
-- CSV 解析：跳过表头、`exit_game` 行、`--` 行、截断行；v1 五列与 v2 九列都能按表头取列，v2 的空字段保留为 `$null`（不是 0）
+- CSV 解析：跳过表头、`exit_game` 行、`--` 行、截断行；v1 五列、v2 九列与 v4 十二列都能按表头取列，v2 的空字段保留为 `$null`（不是 0）；v4 的 `MonoMs`/`Session` 原样带出（含超过 int 的毫秒值），老文件这两列为空
 - 统计：均值/极值/占比正确，0 值样本被排除（`stall` 行反过来必须计入），空输入不除零，`Top` 生效，低帧列表按帧率升序；v2 的丢帧/卡顿合计与 P95 中位正确，v1 文件这些汇总为 `$null`
 - 路径探测：build-tools 取最高版本、android.jar 优先 34 且能回退、非 SDK 目录与缺 javac 的 JDK 必须报错
 - JDK 版本：`javac 1.8.0_221` / `17.0.21` / `21` 三种写法都要解析成主版本，解析失败返回 0（由探测逻辑判为不达标）
@@ -139,7 +139,7 @@ Pester 侧（107 条）：
 - `Resolve-OverlayServiceStart`（1.8.5）：正常启动 → `none`；`not exported` / `Permission Denial` / `SecurityException` / `Requires permission` → `silent_activity` 且标记 `OldService`；`Not found; no service started`、空输出、非零退出、普通 Error/Exception → `fail`（不拉界面）；多行输出压成单行 `Trimmed`
 - 应用内更新 / 一键安装的纯函数（1.8.0）：GitHub 发布直链（`latest` 与指定标签两种形态；仓库名带 `..`、不是 `owner/repo`、标签或资产名想拼路径都抛错）；sha256 侧车文本取首 token、大写转小写，太短 / 非十六进制 / 空 / `$null` 一律空串（调用方据此拒装）；`appops get … SYSTEM_ALERT_WINDOW` 输出只认 `allow`（`deny` / `ignore` / `No operations.` / 空 都不算授权）
 
-Java 侧（468 条，不需要设备与 `android.jar`）：
+Java 侧（496 条，不需要设备与 `android.jar`）：
 
 - 读数首 token 与选择契约（1.8.5）：`Reading.readingTokenState` 区分有效（整数/小数/前后空白与 Tab）、空闲（精确 `--`）与非法（空/文本/`--foo`/负数/`.5`/`5.`/`1.2.3`/`NaN`）；`OverlayReader` 读取 `tests/contracts/reading_selection.tsv` 全部 12 个用例并与 guard 结果一致
 - `OverlayLifecycle`（1.8.5）：无权限时持续等待、可重试时返回 RETRY、达到上限返回 STOP_SELF；`pos=off` 关闭而正常位置不关闭；guard 恢复矩阵覆盖服务健康/状态未知/用户停止/权限拒绝/不在对局/退避窗口/无焦点拉起/进程缺失/进程冻结与 `pos=off`
@@ -160,7 +160,8 @@ Java 侧（468 条，不需要设备与 `android.jar`）：
 - `Reading.tempSource`（1.7.7）：`BAT` / `SOC` / `CPU` 原样（大小写都能认、首尾空白 trim）、只有五列（老脚本）→ `null`（调用方按电池显示）、`-` 与 `null` → `null`、认不出来的标签（如 `SKIN`）→ `null`
 - `Reading.dirOr`：`getExternalFilesDir()` 有值就用它，返回 `null` 时退回 `/sdcard/Android/data/<包名>/files`（App 与服务必须落到同一个目录）
 - `PosFile.save`：目录不存在时自动创建、内容原样写入（不带换行）、不残留 `.tmp`；覆盖已存在的 `pos.txt`；父路径被普通文件占住 → `DIR_UNUSABLE`；目标被非空目录占住 → `RENAME_FAILED`，且 `tmp` 被清掉、原目录不动；`pos.txt.tmp` 这个位置被目录占住 → `WRITE_FAILED` 且不生成 `pos.txt`；带文件名重载（`mode.txt`）走同一套流程、不碰 `pos.txt`；**可恢复替换（1.8.2 外审复核）**：注入的 `Ops` 模拟"rename 不能覆盖已存在目标 + 换入 tmp 失败一次"时，`pos.txt` / `mode.txt` / `collect.txt` 的旧内容原样保留且不留 `.tmp` / `.bak`；FUSE 两步都成功时新内容到位、`.bak` 清掉；换入与恢复都失败时旧内容仍在 `.bak`，下一次正常写入接回并清掉 `.bak`；正常覆盖后清掉上次崩溃残留的 `.bak`
-- `HistoryStore.parse` / `parseDay`（1.8.2 M5）：十列表头按列名定位（不是硬编码下标）、九列老文件把 `pkg` 当空串、`exit_game` 行留名不留帧、坏行（列不够 / 时间非法 / 既无 fps 又不是 exit_game）跳过；单个文件按写入行序，`time` 倒退（回拨）时有效秒顺延为上一有效秒 +1、显示时间同步改成顺延后的 `HH:MM:SS`（原始 `tod` 保留），相邻重复行只留一条；同日多文件 `parseDay` 每个文件各自顺延，再按有效秒稳定合并（同秒保持输入文件顺序），不再按原始 `tod` 全局排序
+- `HistoryStore.parse` / `parseDay`（1.8.2 M5；1.8.7-C 升 v4 十二列）：v4 表头按列名定位（不是硬编码下标），`mono_ms` 解析为 long（超 int 的 3000000000 也能读）、缺列默认 -1，`session` 原样保留、缺列默认空串；九列老文件把 `pkg` 当空串、`exit_game` 行留名不留帧、坏行（列不够 / 时间非法 / 既无 fps 又不是 exit_game）跳过；单个文件按写入行序，`time` 倒退（回拨）时有效秒顺延为上一有效秒 +1、显示时间同步改成顺延后的 `HH:MM:SS`（原始 `tod` 保留），相邻重复行只留一条；同日多文件 `parseDay` 每个文件各自顺延，再按有效秒稳定合并（同秒保持输入文件顺序），不再按原始 `tod` 全局排序
+- 采集完整率与异常（1.8.7-C）：5 秒局缺 1 秒 → `missingSec=1`、完整率 80%，`stall` 秒数 1、`resume` 次数 1，文案「零帧 1s · 切屏恢复 1 次」；低帧区间摘要「10:00:01–10:00:03」；同 session 且 `mono_ms` 前进只换 `session` → 采集重启 1 次；`mono_ms` 倒退 >1s → 设备重启 1 次且不重复记采集重启；同 session 内墙上时间差 10s 而 mono 只走 1s → 改时 1 次、缺失 9 秒；无异常时完整率 100%、异常文案「无」；明细导出旧行补空列到 12 列
 - `HistoryStore.sessions`：`exit_game` 收尾、相邻样本差 &gt; 30 秒断局、正好 30 秒不断、只有 exit_game 的空片段不生成局、`-2.csv` 与 `-v1.csv` 合并后同一局不被切开；**`pkg` 变化切局**（A→B 两局、A→B→A 三局）、`switch` 标记切局、老文件 `pkg` 为空串时不参与判断（一整天只有一局）；**局间大厅切局**（2026-12-21）：连续前台会话内局间大厅 / 结算（候选段合并后跨度 ≥ 30 秒）切成多局，候选块之间 ≤ 30 秒的短回升并入边界丢弃、原始 CSV 行不丢，对局内 18 秒的 60Hz/30fps 掉档不切、不算大厅，照常算 1 段 18 秒低帧并计入对局口径（`avgFps == fgAvgFps`）；局首大厅 / 局尾结算（6 秒 + 7 秒，紧贴会话首尾）仍计 13 秒大厅并从对局口径排除，拆出的各局分别重算自己的均值/大厅/低帧线
 - `HistoryStore.build` / 低帧口径与双口径统计（1.8.2 外审复核改，1.8.6 大厅判据收紧）：大厅与结算统一算「大厅」，只把**紧贴局首 / 局尾**的候选段（连续 ≥5 秒（缺一拍不算断）、`fps ≤ 基准帧率一半` 且 `hz ≤ 基准刷新率 75%`）标为大厅（`off`），再取 `lowTh = max(20, round(0.75 × 对局段 P90))`，**没有上限**（锁 30 帧的局线落在 23；120 局落在 89–90，掉到 50 才叫低帧）；大厅秒不算低帧、不标没跑满、不进低帧线基准。**对局口径**（`avgFps` / `minFps`）排除局首/局尾大厅样本，**前台口径**（`fgAvgFps` / `fgMinFps`）包含整段前台；**大厅时长**（`offSeconds`）按时间跨度累计（每段末秒 − 首秒 + 1，缺拍的空秒也算；局首与局尾分开累加），不再是样本条数；`durationSec = end − start + 1`，`frames` / `gameFrames` 分别是前台 / 对局有效样本条数；对局中间两块 5 秒掉档与 4 秒 60Hz 段都不算大厅、照常算低帧并计入对局口径；`isLow` 是 `fps &lt; lowTh`（`stall` 的 0–4 帧天然在内）、`isSubTarget` 要求 `hz &gt; 0` 且 `fps ≥ lowTh`；连续 3 秒才算低帧段、2 秒算短时抖动、段内 `min_fps` / `jank` 累加、`max_interval_p95` 取局内最大值（没有数据是 -1 而不是 0）、`shortPkg` 取包名末段
 - 导出：明细只出有效帧行（不含 `exit_game`）、`lowOnly` 收窄到段内、汇总每局一行且表头 16 列（`frames,game_frames,avg_fps,min_fps,fg_avg_fps,fg_min_fps,off_seconds` 双口径字段）、文件名带日期 / 包名短名 / `-low` 后缀；汇总文件名（1.8.2）同样带游戏标签与 `-low`（同日 `fps-summary-all-20261211.csv`、跨日带短包名、低帧带 `-low`），不同筛选导出不再同名互盖
@@ -215,7 +216,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 38 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 39 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -228,7 +229,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 9. README 与 `docs/` 里引用的 `docs/images/*.png` 必须都存在，且该目录不许有没人引用的图（截图改名、文档忘改，或者塞了一张没用上的图，都在这里红）
 10. 守护脚本的阈值必须与 `docs/architecture.md` 的数字一致（服务失联 30s、恢复退避 120s、状态心跳 2s、读数过期 6s）
 11. `docs/testing.md` 必须写明 shell、Pester 与 Java 三组的条数；Java 那一条会与 `Tests.java` 里的用例数静态比对（脚本里是逐条字面量，数得准）
-12. `fpsd.sh` 的 `CSV_HEADER` 必须是十列、以 `,pkg` 结尾，且 `docs/data-format.md` 里逐字出现过这一行
+12. `fpsd.sh` 的 `CSV_HEADER` 必须是十二列、以 `,pkg,mono_ms,session` 结尾，且 `docs/data-format.md` 里逐字出现过这一行
 13. App 侧 `HistoryStore.HEADER` 必须与脚本的 `CSV_HEADER` 逐字相同——两边各存一份字符串是刻意的（App 不读 shell 变量），但也最容易一边加列、另一边忘掉，列名差一个字符 App 就按错的列取 `fps`
 14. `HistoryStore` 的 `LOW_MIN_FPS` / `OFF_MIN_SEC` / `OFF_FPS_RATIO` / `OFF_HZ_RATIO` / `OFF_SPLIT_SEC` / `GAP_SEC` / `SEG_MIN_SEC` 必须与 `data-format.md` 写的 20（下限线，"0.75 × 本局对局段 P90"）/ 5 秒（局首/局尾大厅）/ 0.5 与 0.75（大厅阈值）/ 30 秒（局间大厅切局）/ 30 秒（断档）/ 3 秒对得上，且文档里要有 `fps < lowTh` 与 `≥ 30 秒` 这一句（UI、汇总表、`-low` 导出共用这套口径，改一处忘一处就会各算各的）
 15. 汇总表头必须是 16 列（依次为 `date,start,end,pkg,frames,game_frames,avg_fps,min_fps,fg_avg_fps,fg_min_fps,off_seconds,jank,dropped,low_segments,low_seconds,max_interval_p95`）、以 `max_interval_p95` 结尾，且文档逐字出现该表头（`max_` 前缀就是为了不让人误读成重算的全局分位数；后加的 `game_frames` / `fg_*` / `off_seconds` 是 1.8.2 对局与前台双口径）
@@ -255,6 +256,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 36. 依赖还原与构建前检查（1.8.2 外审复核）：`tools/lib/ShizukuDependencies.ps1`（由 `Common.ps1` 加载）有 `Get-ShizukuDeps` / `Get-ShizukuDepStatus`；`tools/restore-deps.ps1` 校验 AAR 与 jar SHA-256 并抽 `classes.jar`；`build-apk.ps1` 在 `javac 编译 Java 源码` 之前调用 `Get-ShizukuDepStatus` 且报错含 `restore-deps.ps1`；libs/README、build.md、README 都提到 `restore-deps.ps1`
 37. 设计边界（1.8.2 外审复核）：`architecture.md` 与 README 写明不采集触摸 / 陀螺仪 / 网络，不能单凭 FPS 日志判断角色漂移根因
 38. 不抢焦点防冻结（1.8.4 / 1.8.5）：`AndroidManifest.xml` 的 `OverlayService` 必须 `exported="true"` 且挂 `android.permission.DUMP`；`OverlayService.java` 必须有 `setCompactWindow` / `syncWindowLayout` / `ensureWindowSynced`，`OverlayService.java` + `OverlayWindowController.java` 必须有 `layout.wantPos` / `layout.wantCompact` / `lp.width = 1`，不再出现 `applyPos` 与 `root.setVisibility(View.GONE)`；窗口几何统一在纯状态类 `OverlayLayout`（`geometry()` + `markFailed()` 退避重试），`Tests.java` 覆盖位置/紧凑更新失败后的重试恢复；`fpsd_guard.sh` 必须走 `am start-foreground-service` / `start_overlay_service`，直接拉 `MainActivity` 的命令只允许保留在「进程缺失且不在对局」那一处兜底，对局中（`reading_active`）绝不出现；`start-mobile.ps1` 调用 `Resolve-OverlayServiceStart`（`tools/lib/AndroidDevice.ps1`），只有服务启动失败信息含 `not exported` / `Permission Denial` 等旧版本特征时才退回静默 Activity，其它失败保留「不退回静默 Activity」提示；`verify-device.ps1` 的 `Wake-App` 在 `am start-foreground-service` 输出为空或报错（冻结态 `am` 非 0 退出，重试后为空串）时都回退静默 Activity 解冻
+39. 1.8.7-C：TimeStats 生命周期（启动不无条件 `-enable`、进入/切换/首轮探测失败回退才走 `stats_enable`、离开与 `collect=off` 只 `-disable` 一次、`cleanup()` 校验 `fpsd.pid` 属自己且持有统计、空闲 `/proc` 快路径 2s 探测与回退 10s）；CSV v4（`mono_ms`/`session` 写入、解析、长整型、导出补列、`HistoryCsv.ps1` 带出）；历史完整率（缺失秒 / 零帧 / 恢复 / 采集重启 / 设备重启 / 改时，列表与详情展示完整率、采集异常、低帧区间）；`HistorySource` 单线程执行器 + `cancel(true)` + 请求代号丢弃过期结果
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

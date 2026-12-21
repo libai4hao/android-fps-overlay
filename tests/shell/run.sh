@@ -420,6 +420,16 @@ if [ -n "$SLOW_AT" ] && [ "$SLOW_AT" != "-" ] && [ ! -f "$SIMROOT/slowed" ]; the
 fi
 printf '%.3f' "$(awk -v c="$(cat "$SIMROOT/clock_s")" -v d="$d" 'BEGIN { print c + d }')" \
     > "$SIMROOT/clock_s"
+# ADJ_SWITCH_AT：模拟 /proc 快路径下游戏进程从后台(455)切回前台(0)，验证空闲探测提速
+if [ -n "${ADJ_SWITCH_AT:-}" ] && [ "$ADJ_SWITCH_AT" != "-" ] && [ -d "$SIMROOT/proc/4101" ]; then
+    cms=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
+    [ "$cms" -ge "$ADJ_SWITCH_AT" ] && echo "${ADJ_NEW:-0}" > "$SIMROOT/proc/4101/oom_score_adj"
+fi
+# PID_SWITCH_AT：模拟启动时游戏进程还未起，第 N 毫秒才出现（验证启动即走 /proc 快路径的空闲 2s 探测）
+if [ -n "${PID_SWITCH_AT:-}" ] && [ "$PID_SWITCH_AT" != "-" ] && [ ! -f "$SIMROOT/pid_on" ]; then
+    cms=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
+    [ "$cms" -ge "$PID_SWITCH_AT" ] && : > "$SIMROOT/pid_on"
+fi
 # 真实的 sleep 被换掉了，靠这个让脚本在第 ${LIMIT:-30} 拍收摊
 [ "$n" -ge "${LIMIT:-30}" ] && kill -TERM "$PPID" 2>/dev/null
 exit 0
@@ -440,8 +450,17 @@ if [ -n "${NOLAYER_AT:-}" ] && [ "$NOLAYER_AT" != "-" ] && [ "$now" -ge "$NOLAYE
     exit 0
 fi
 if [ "$1" = "SurfaceFlinger" ]; then
+    # 1.8.7-C：假 TimeStats 默认关闭（与真机启动时常关一致），只有 -enable 后才吐图层、
+    # -disable 后立即停；这样任何"没开统计就采样"的回归都会直接表现为 dump 为空。
+    case "$*" in
+        *-enable*) : > "$SIMROOT/ts_on"; exit 0 ;;
+        *-disable*) rm -f "$SIMROOT/ts_on"; exit 0 ;;
+        *-clear*) exit 0 ;;
+        *-dump*) [ -f "$SIMROOT/ts_on" ] || exit 0 ;;
+    esac
     case "$*" in
         *-dump*)
+            echo "$now" >> "$SIMROOT/dump_times"
             f=$(cat "$SIMROOT/frames")
             # 帧是否还在涨：FREEZE_AT 之前涨，之后冻结；RETURN_AT 之后（切回游戏）恢复
             alive=0
@@ -484,6 +503,8 @@ if [ "$1" = "battery" ]; then
     exit 0
 fi
 if [ "$1" = "activity" ]; then
+    # NO_ACTIVITY：模拟 dumpsys activity 被限流/超时（首轮探测失败回退路径）
+    [ -n "${NO_ACTIVITY:-}" ] && exit 0
     # 相似包名场景：同机装 com.tencent.tmgp.dfm.beta 并把它切到前台
     if [ -f "$SIMROOT/decoy" ]; then
         echo "      topResumedActivity=ActivityRecord{7f19aa u0 com.tencent.tmgp.dfm.beta/com.tencent.tmgp.dfm.beta.MainActivity t9}"
@@ -535,19 +556,31 @@ eq '退出游戏后浮层读到 --' '-- 0' "$got"
 got=$(grep -c ',leave,' "$sim_csv")
 eq '离开游戏那一刻补一条 leave' '1' "$got"
 
-# 退出游戏时清理 TimeStats 累计记录（真机 dump 1MB/223 条，主要是历次启动留下的旧图层；
-# 每拍 dump+解析 0.32s）。一局只清两次：进入时一次、退出时一次 —— 都是基线本来就要重建的时刻
+# 1.8.7-C TimeStats 生命周期：进入时 -enable -clear 一次；离开只 -disable（AOSP disable
+# 不清计数），空闲期保持关闭；清零留到下次进入再做（不确认是否有别的工具共用时不在离开时清）。
 got=$(grep -c 'timestats -clear' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
-eq '进入与退出各清理一次 TimeStats 累计记录' '2' "$got"
+eq '离开游戏：进入时清一次 TimeStats，离开不再 -clear' '1' "$got"
+got=$(grep -c 'timestats -enable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '离开游戏：只在进入时 -enable 一次' '1' "$got"
+got=$(grep -c 'timestats -disable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '离开游戏：退出时 -disable 恰好一次' '1' "$got"
+got=$([ -f "$s/ts_on" ] && echo on || echo off)
+eq '离开游戏后 TimeStats 保持关闭' 'off' "$got"
 
-# v3 表头是十列（末尾追加 pkg），数据行宽度必须与表头一致（exit_game 行也要补空列）
+# v4 表头是十二列（v3 十列末尾追加 mono_ms/session），数据行宽度必须与表头一致（exit_game 行也要补齐）
+V4_HEADER='time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg,mono_ms,session'
 got=$(head -1 "$sim_csv")
-eq 'CSV 表头带丢帧/P95/pkg 五列' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
+eq 'CSV 表头带丢帧/P95/pkg/mono_ms/session' "$V4_HEADER" "$got"
 got=$(awk -F, 'NR>1{print NF}' "$sim_csv" | sort -u | tr '\n' ' ')
-eq '数据行宽度与表头一致（十列）' '10 ' "$got"
+eq '数据行宽度与表头一致（十二列）' '12 ' "$got"
+got=$(awk -F, 'NR>1{ if ($11 !~ /^[0-9]+$/) bad=1; if ($12 !~ /^[0-9]+-[0-9]+$/) bad=1; s[$12]=1 }
+              END{ n=0; for (k in s) n++; print (bad ? "bad" : (n == 1 ? "ok" : "multi-session")) }' "$sim_csv")
+eq 'v4：mono_ms 是数字毫秒、session 同一进程内一致' 'ok' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" {print $11}' "$sim_csv" | awk 'NR==1{p=$1} {if ($1 < p) bad=1; p=$1} END{print (bad ? "回退" : "递增")}')
+eq 'v4：mono_ms 随样本单调不减' '递增' "$got"
 
 # 窗口满 3 拍后 P95 出数：假 dump 里所有帧都落在 16ms/20ms 桶
-got=$(grep -c ',16,20,com.tencent.tmgp.dfm$' "$sim_csv")
+got=$(grep -c ',16,20,com.tencent.tmgp.dfm,[0-9]' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '帧间隔/上屏延迟 P95 从滑动窗口算出' '>=3' "$got"
 
@@ -577,7 +610,9 @@ sim_run collectoff - 999999999
 got=$(head -1 "$s/dlt/fps.txt")
 eq 'collect=off：先把浮层显示清成 --' '-- 0' "$got"
 got=$(grep -c 'timestats -disable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
-eq 'collect=off：关掉 TimeStats' '1' "$got"
+eq 'collect=off：关掉 TimeStats（只关一次，cleanup 不重复）' '1' "$got"
+got=$(grep -c 'timestats -enable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq 'collect=off：启动时不再无条件 -enable' '0' "$got"
 got=$(grep -c 'timestats -dump' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
 eq 'collect=off：一拍 SurfaceFlinger 都不 dump' '0' "$got"
 got=$(grep -c 'collect=off' "$s/dlt/fpsd.log" 2>/dev/null | tr -d ' ')
@@ -585,6 +620,87 @@ eq 'collect=off：日志里留一条停止记录' '1' "$got"
 got=$(cat "$s/n" 2>/dev/null || echo 0)
 [ "$got" -le 2 ] && got='<=2'
 eq 'collect=off：首拍就收摊（不是跑满 LIMIT 拍）' '<=2' "$got"
+
+# 1.8.7-C：首轮探测失败回退（fg=-1→1）必须显式 -enable + -clear，否则启动不再无条件开启后
+# 会一拍图层都采不到、空转到 30 拍 nolayer 才重开。dumpsys activity 始终无输出模拟探测失败。
+sim_setup probefail
+NO_ACTIVITY=1 sim_run probefail - 99999999999999 1000.000 12
+got=$(grep -c ',ok,' "$sim_csv")
+[ "$got" -ge 3 ] && got='>=3'
+eq '首轮探测失败回退：仍能照常出读数' '>=3' "$got"
+got=$(grep -c 'timestats -enable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '首轮探测失败回退：显式 -enable 恰好一次' '1' "$got"
+got=$(grep -c 'timestats -clear' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '首轮探测失败回退：显式 -clear 恰好一次' '1' "$got"
+
+# 1.8.7-C：/proc 快路径确认可用（PIDOF_OK=1 且 oom_score_adj 可读）时，空闲探测从 10s 提速到 2s。
+# 进程初始在后台（adj=455），第 5 秒切成前台（adj=0）：按 10s 节拍最快要 1011 才首次 dump，
+# 2s 节拍应在 1008 之前就探到并开始采样。
+sim_setup fastidle
+cat > "$s/bin/pidof" <<'FAKE'
+#!/bin/sh
+[ -n "$1" ] && echo 4101
+FAKE
+chmod +x "$s/bin/pidof"
+mkdir -p "$s/proc/4101"
+echo 455 > "$s/proc/4101/oom_score_adj"
+ADJ_SWITCH_AT=1005000 ADJ_NEW=0 sim_run fastidle - 99999999999999 1000.000 20
+first_dump=$(head -1 "$s/dump_times" 2>/dev/null)
+if [ -n "$first_dump" ] && [ "$first_dump" -lt 1008000 ]; then got='提前探到'; else got="延迟(${first_dump:-无})"; fi
+eq '空闲探测提速：/proc 可用时 2s 内重新进入游戏' '提前探到' "$got"
+got=$(grep -c ',ok,' "$sim_csv")
+[ "$got" -ge 3 ] && got='>=3'
+eq '空闲探测提速：切回游戏后照常出读数' '>=3' "$got"
+
+# 启动时游戏还没起、之后第 5 秒才出现：/proc 快路径可用（self/oom_score_adj 可读）时，
+# 从启动起空闲探测就是 2s，不必等第一次进游戏后才提速。
+sim_setup fastidle0
+ln -s /proc/self "$s/proc/self"
+mkdir -p "$s/proc/4101"
+echo 0 > "$s/proc/4101/oom_score_adj"
+cat > "$s/bin/pidof" <<'FAKE'
+#!/bin/sh
+[ -n "$1" ] && [ -f "$SIMROOT/pid_on" ] && echo 4101
+FAKE
+chmod +x "$s/bin/pidof"
+PID_SWITCH_AT=1005000 sim_run fastidle0 - 99999999999999 1000.000 20
+first_dump=$(head -1 "$s/dump_times" 2>/dev/null)
+if [ -n "$first_dump" ] && [ "$first_dump" -lt 1008000 ]; then got='提前探到'; else got="延迟(${first_dump:-无})"; fi
+eq '空闲探测提速：启动空闲期 /proc 可读时 2s 内发现游戏启动' '提前探到' "$got"
+got=$(grep -c ',ok,' "$sim_csv")
+[ "$got" -ge 3 ] && got='>=3'
+eq '空闲探测提速：启动后首次进入游戏照常出读数' '>=3' "$got"
+
+# 1.8.7-C：cleanup 只在 PIDF 仍指向自己且本进程持有 TimeStats 时才 -disable。
+# 接管场景下新进程已把 PIDF 改写成自己并开启统计，旧进程收到 TERM 时绝不能代为关闭。
+cleanup_fn=$(sed -n '/^cleanup()/,/^}/p' "$root/scripts/fpsd.sh")
+cleanup_case() {
+    d=$(mktemp -d)
+    mkdir -p "$d/bin" "$d/dlt"
+    cat > "$d/bin/timeout" <<'FAKE'
+#!/bin/sh
+shift
+exec "$@"
+FAKE
+    cat > "$d/bin/dumpsys" <<'FAKE'
+#!/bin/sh
+echo "$*" >> "$CLROOT/calls"
+FAKE
+    chmod +x "$d/bin/timeout" "$d/bin/dumpsys"
+    ( cd "$d" && CLROOT="$d" PATH="$d/bin:$PATH" OWNED="$2" MODE="$1" sh -c '
+'"$cleanup_fn"'
+PIDF="$CLROOT/dlt/fpsd.pid"
+if [ "$MODE" = "self" ]; then echo $$ > "$PIDF"; else echo 999999 > "$PIDF"; fi
+ts_owned="$OWNED"
+cleanup
+[ -f "$PIDF" ] && echo pid=keep || echo pid=gone
+if [ -f "$CLROOT/calls" ]; then echo "disable=$(grep -c "timestats -disable" "$CLROOT/calls")"; else echo disable=0; fi
+' ) 2>/dev/null | tr '\n' ' '
+    rm -rf "$d"
+}
+eq 'cleanup：PID 属自己且持有统计时 -disable 一次并删 pid' 'pid=gone disable=1 ' "$(cleanup_case self 1)"
+eq 'cleanup：pid 已被新进程接管时不误关 TimeStats、不动 pid' 'pid=keep disable=0 ' "$(cleanup_case other 1)"
+eq 'cleanup：未持有统计时只删自己的 pid、不 -disable' 'pid=gone disable=0 ' "$(cleanup_case self 0)"
 
 # 游戏没起时 pidof 一条都不给：直接判"不在游戏"，不能再回退 dumpsys activity，
 # 否则手机醒着的整段时间每 10 秒 dump 一次（1.7.9 修，与文档"不在桌面空转"对齐）。
@@ -595,8 +711,8 @@ exit 0
 FAKE
 chmod +x "$s/bin/pidof"
 sim_run nogame - 999999999
-got=$(grep -c 'activity activities' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
-eq '游戏没起：不再 dump activity' '0' "$got"
+got=$(grep -c 'activity activities' "$s/dumpsys_calls" 2>/dev/null || true)
+eq '游戏没起：不再 dump activity（也不碰 SurfaceFlinger）' '0' "${got:-0}"
 got=$(head -1 "$s/dlt/fps.txt")
 eq '游戏没起：浮层仍是 --（不是空白）' '-- 0' "$got"
 
@@ -710,6 +826,14 @@ got=$(grep -c ',ok,' "$sim_csv")
 eq '切屏：回到游戏后读数恢复正常' '>=3' "$got"
 got=$(grep -c ',stall,' "$sim_csv")
 eq '切屏：全程不记假 stall' '0' "$got"
+# 1.8.7-C：离开 -disable 一次，切回来重新进入必须 -enable + -clear 一次
+got=$(grep -c 'timestats -disable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+# 离开时一次 + 模拟跑完发 TERM 时 cleanup 发现仍持有统计再关一次
+eq '切屏：离开时 -disable 一次，结束 cleanup 再关一次' '2' "$got"
+got=$(grep -c 'timestats -enable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '切屏：首次进入与切回各 -enable 一次' '2' "$got"
+got=$(grep -c 'timestats -clear' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq '切屏：首次进入与切回各 -clear 一次' '2' "$got"
 
 # 设备整体卡了 4 秒（脚本自己被挂住，前台一直是游戏）：探针看不到"离开"，但这一拍的帧差
 # 确实跨了 3 秒以上的空档，帧间隔与卡顿都不可信，同样要按 resume 处理——否则 4 秒里攒的
@@ -1000,19 +1124,19 @@ got=$(awk -F, '$5=="ok" && $7!=""{n++; v[n]=$7}
                    printf "%s %s", (bad ? "有非法" : "全数字"), (mx > 0 ? "有卡顿" : "全零") }' "$sim_csv")
 eq '卡顿帧按直方图差算（整数、确实非 0）' '全数字 有卡顿' "$got"
 
-# 升级到十列的第一天：当天文件还是五列表头。不能直接往后追加十列行（同名文件两种宽度，
-# Excel/pandas 会错位），旧文件改名留档，新文件从十列表头重新开始。
+# 升级到十二列（v4）的第一天：当天文件还是五列表头。不能直接往后追加十二列行（同名文件两种宽度，
+# Excel/pandas 会错位），旧文件改名留档，新文件从十二列表头重新开始。
 sim_setup migrate
 mkdir -p "$s/sdcard/Download/DFM-FPS"
 today=$(date +%Y%m%d)
 printf 'time,fps,hz,sf_avg,note\n00:00:01,120,120,120.0,ok\n' > "$s/sdcard/Download/DFM-FPS/fps-$today.csv"
 sim_run migrate - 99999999999999
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-$today.csv")
-eq '老表头文件被换成十列表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
+eq '老表头文件被换成十二列表头' "$V4_HEADER" "$got"
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-$today-v1.csv")
 eq '旧文件改名留档，内容不动' 'time,fps,hz,sf_avg,note' "$got"
 got=$(awk -F, 'NR>1{print NF}' "$s/sdcard/Download/DFM-FPS/fps-$today.csv" | sort -u | tr '\n' ' ')
-eq '迁移后数据行也是十列' '10 ' "$got"
+eq '迁移后数据行也是十二列' '12 ' "$got"
 
 # 同一天迁移第二次（中途跑过老脚本、或文件被恢复）：留档名已经被占，不能把它覆盖掉
 sim_setup migrate2
@@ -1050,9 +1174,9 @@ hfile=$(ls "$s"/sdcard/Android/data/com.libai4hao.fpsoverlay/files/history/*.csv
 got=$([ -n "$hfile" ] && echo yes || echo no)
 eq '历史目录里生成了当天的 CSV' 'yes' "$got"
 got=$(head -1 "$hfile" 2>/dev/null)
-eq '历史文件与 Download 同表头（十列）' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
+eq '历史文件与 Download 同表头（十二列）' "$V4_HEADER" "$got"
 got=$(awk -F, 'NR>1{print NF}' "$hfile" | sort -u | tr '\n' ' ')
-eq '历史文件行宽十列（exit_game 行也补齐）' '10 ' "$got"
+eq '历史文件行宽十二列（exit_game 行也补齐）' '12 ' "$got"
 got=$(awk -F, 'NR>1 && $5=="ok"{print $10}' "$hfile" | sort -u | tr '\n' ' ')
 eq '第十列是当前目标包名' 'com.tencent.tmgp.dfm ' "$got"
 
@@ -1069,13 +1193,13 @@ eq 'history 写入失败时 Download 照常出数' '>=5' "$got"
 sim_setup rotate
 mkdir -p "$s/sdcard/Download/DFM-FPS"
 rf="$s/sdcard/Download/DFM-FPS/fps-$today.csv"
-printf 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg\n' > "$rf"
+printf '%s\n' "$V4_HEADER" > "$rf"
 head -c 2100000 /dev/zero | tr '\0' 'x' >> "$rf"
 sim_run rotate - 99999999999999 1000.000 4
 got=$(ls "$s/sdcard/Download/DFM-FPS/fps-$today-2.csv" 2>/dev/null | wc -l | tr -d ' ')
 eq '超过 2MB 的历史文件被换号成 -2.csv' '1' "$got"
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-$today.csv" 2>/dev/null)
-eq '换号后新文件从十列表头重新开始' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
+eq '换号后新文件从十二列表头重新开始' "$V4_HEADER" "$got"
 
 # 单实例自检只认命令行对得上的 pid：/data/local/tmp 里的 pid 文件能跨重启活下来，
 # 重启后同一个 pid 很可能是别的进程（guard 自己、部署用的 adb shell）。旧实现直接
@@ -1149,9 +1273,9 @@ chmod +x "$s/bin/date"
 # 2024-01-01 23:59:56 UTC 起跑，第 5 拍跨天
 sim_run midnight - 99999999999999 1704153596.000
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-20240102.csv" 2>/dev/null)
-eq '跨午夜后新 CSV 带表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
+eq '跨午夜后新 CSV 带表头' "$V4_HEADER" "$got"
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-20240101.csv" 2>/dev/null)
-eq '午夜前的 CSV 也有表头' 'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg' "$got"
+eq '午夜前的 CSV 也有表头' "$V4_HEADER" "$got"
 
 # ---------- 前台判断：相似包名不能算目标游戏 ----------
 

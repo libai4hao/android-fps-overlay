@@ -104,7 +104,7 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
 | 电脑 `tools/export-logs.cmd` | 拉到本地 `logs/` 并输出平均值、低帧时段清单、丢帧合计与 P95 |
 | 电脑 `tools/migrate-history.ps1` | 把 `Download/DFM-FPS`（以及旧包的 `files/history`）并进 App 的历史目录：App 那份起点晚（换包名 / 换签名重装）时，历史页能补齐到更早的对局。按"同一拍"去重，重复跑不会写重（1.7.7 起） |
 
-CSV 共十列：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg`。前五列与 1.3 及更早版本一致；`dropped`/`jank`/`interval_p95`/`latency_p95` 是这一秒的丢帧/卡顿增量与 10 秒窗口的 P95（1.4.0 起）；`pkg` 是目标包名（1.5.0 起）。字段、切局与低帧口径见 [docs/data-format.md](docs/data-format.md)。
+CSV 共十二列（1.8.7-C 起）：`time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg,mono_ms,session`。前五列与 1.3 及更早版本一致；`dropped`/`jank`/`interval_p95`/`latency_p95` 是这一秒的丢帧/卡顿增量与 10 秒窗口的 P95（1.4.0 起）；`pkg` 是目标包名（1.5.0 起）；`mono_ms` 是采样时的单调毫秒（`/proc/uptime`，不受改时影响）、`session` 是采集进程会话标识（1.8.7-C 起，用于区分进程重启/设备重启/改时/真实中断）。历史页每局展示采集完整率、缺失秒数、采集异常与低帧区间。字段、切局与低帧口径见 [docs/data-format.md](docs/data-format.md)。
 
 ## 数据口径（为什么常和游戏助手对不上）
 

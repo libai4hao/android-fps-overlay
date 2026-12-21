@@ -293,12 +293,7 @@ adb shell "dumpsys SurfaceFlinger --timestats -dump | grep -c '^layerName'"   # 
 真机参考值（PKG110 / Android 17，开机 18 小时、只跑日常应用）：**约 1MB / 220 条**，单次 dump
 90ms，连解析整拍 0.32s。屏幕亮着、每秒一次的话就是常驻 20% 一个核，并且全程持有 TimeStats 锁。
 
-采集脚本现在**进入和退出游戏时各自动 `-clear` 一次**（`fpsd.log` 里分别记一行"进入 … 清理
-TimeStats 累计记录"和"已退出 … 清理 TimeStats 累计记录"），对局中途不清。所以正常打一局之后，
-上面的数字应该回落到几十 KB、记录数几十条以内。如果它长期停在 1MB 附近，先确认 `fpsd.log`
-里有没有那两行清理记录——没有的话，可能是脚本一直没能判出进出（比如 `pidof` 读不到、`adj`
-也不是 0），可以先 `adb shell "dumpsys activity activities | grep -m1 topResumedActivity"`
-对照一下。手动清一次：
+采集脚本在**进入游戏时自动 `-enable` + `-clear` 一次**（`fpsd.log` 里记"进入 … 开启并清理 TimeStats 累计记录"），**离开游戏时只 `-disable` 一次**（记"已退出 … 关闭 TimeStats"；AOSP 的 disable 不清累计计数，清零留到下次进入再做；1.8.7-C 起不再在退出时重新开启统计），对局中途不清。所以正常打一局并退出后，上面的数字未必立刻回落，但下次进入并清一次后会回落到几十 KB、记录数几十条以内。如果它长期停在 1MB 附近，先确认 `fpsd.log` 里有没有进入时的清理记录——没有的话，可能是脚本一直没能判出进出（比如 `pidof` 读不到、`adj` 也不是 0），可以先 `adb shell "dumpsys activity activities | grep -m1 topResumedActivity"` 对照一下。手动清一次：
 
 ```sh
 adb shell "dumpsys SurfaceFlinger --timestats -clear"
@@ -332,9 +327,9 @@ pwsh -File tools\migrate-history.ps1           # 导入
 
 `dumpsys SurfaceFlinger --timestats` 处于关闭状态时，dump 里一个图层都没有：快照恒空、
 "连续零帧"永远不成立，旧版唯一那条 `-enable`（在 `need_clear` 分支里）就永远走不到，
-表现就是整条链路静默。现在 `fpsd.sh` 启动时无条件 `-enable` 一次（AOSP 的 `enable()`
-在已开启时直接返回，不清计数），并在"前台是游戏却连续 30 拍没有候选图层"时记一行
-日志再重开一次。
+表现就是整条链路静默。1.8.7 起改为：启动不无条件开启（空闲期保持关闭、不再空耗），
+确认进入游戏 / 切换目标 / 首轮探测失败回退时才 `-enable` + `-clear`；如果前台是游戏却连续
+30 拍没有候选图层，会记一行 `nolayer` 日志再 `-enable` 一次。
 
 排查顺序：先看 `fpsd.log` 里有没有"没有它的 SurfaceView"这条；再跑
 `dumpsys SurfaceFlinger --timestats -dump | head` 确认是否有该游戏的图层记录；

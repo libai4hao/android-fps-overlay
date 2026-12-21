@@ -183,6 +183,11 @@ public class SessionActivity extends Activity {
                 + (s.offSeconds > 0 ? "（含大厅 " + s.offSeconds + " 秒）" : ""), 12, C_DIM, false);
         dur.setPadding(0, dp(4), 0, dp(8));
         head.addView(dur);
+        // 1.8.7-C 采集完整率与采集异常：有效样本 / 时长、缺失秒数，以及零帧/恢复/重启/改时
+        kv(head, "完整率", s.completenessPct() + "% · 有效 " + s.frames + "/" + s.durationSec
+                + " 秒 · 缺失 " + s.missingSec + " 秒", s.missingSec > 0 ? C_WARN : C_TEXT);
+        kv(head, "采集异常", HistoryStore.anomalyText(s),
+                s.hasCollectionIssue() ? C_WARN : C_DIM);
         // 主口径是「对局」（排除局首 / 局尾大厅，大厅与结算统一算大厅）：低帧段与告警色都按它算，
         // 结算锁 30 帧不再把整局指标和颜色带偏。局中短掉档不是大厅，照常计入对局口径与低帧段。
         // 有大厅样本时另列「前台」口径（含整段前台），两套数字的差就是大厅那几秒。

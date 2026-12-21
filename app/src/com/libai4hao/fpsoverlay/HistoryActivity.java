@@ -492,6 +492,13 @@ public class HistoryActivity extends Activity {
             mid.setPadding(0, dp(5), 0, 0);
             box.addView(mid);
 
+            // 1.8.7-C 采集完整率：有效样本 / 时长、缺失秒数、采集异常（零帧/恢复/重启/改时）
+            String comp = "完整率 " + s.completenessPct() + "% · 有效 " + s.frames + "/" + s.durationSec
+                    + " 秒 · 缺失 " + s.missingSec + " 秒 · 异常：" + HistoryStore.anomalyText(s);
+            TextView ct = tv(comp, 12, s.hasCollectionIssue() ? C_WARN : C_DIM, false);
+            ct.setPadding(0, dp(3), 0, 0);
+            box.addView(ct);
+
             LinearLayout foot = new LinearLayout(HistoryActivity.this);
             foot.setOrientation(LinearLayout.HORIZONTAL);
             foot.setPadding(0, dp(5), 0, 0);
@@ -508,6 +515,12 @@ public class HistoryActivity extends Activity {
                 foot.addView(tv("✓ 无低帧", 12, C_ACCENT, false));
             }
             box.addView(foot);
+            if (s.hasLow()) {
+                // 历史页直接给低帧区间（最多列两段），完整时间段与最低帧在局详情里
+                TextView lr = tv("低帧区间 " + HistoryStore.lowRangesText(s, 2), 12, C_WARN, false);
+                lr.setPadding(0, dp(3), 0, 0);
+                box.addView(lr);
+            }
             return box;
         }
     }

@@ -123,13 +123,15 @@ App 读线程活跃时每 1 秒读一次（1.8.7 起，与采集脚本 1 秒一�
 
 回退路径里不用 `grep -m1` 的原因：有的 ROM 会同时输出多个相关字段、还按 Display 分段各来一份，取"第一个匹配"可能正好是别的 Display 的 resumed 行，前台判断就翻了。优先级写死之后，多种排列顺序都有 fixture 覆盖。
 
-频率是压出来的：`dumpsys activity` 要拿 ActivityManager / WindowManager 的锁，3 秒一次（还带一次补偿调用）在 120fps 游戏里会变成肉眼可见的周期性卡顿。回退路径保持 10 秒一次、只 dump 一次；主路径（读 adj）随 10 秒复检节拍走，但代价只是一次 `pidof` + 一次 `read`。
+频率是压出来的：`dumpsys activity` 要拿 ActivityManager / WindowManager 的锁，3 秒一次（还带一次补偿调用）在 120fps 游戏里会变成肉眼可见的周期性卡顿。回退路径保持 10 秒一次、只 dump 一次；主路径（读 adj）对局中随 10 秒复检节拍走，代价只是一次 `pidof` + 一次 `read`。1.8.7-C 起空闲期（`fg=0`）若确认 `/proc` 快路径可用（`PIDOF_OK=1` 且读到过数字型 `oom_score_adj`；游戏还没启动时读自身 `/proc/self/oom_score_adj` 来确认，所以从启动空闲期起就生效），探测周期降到 2 秒，把再次进入游戏的首个读数从最坏约 12 秒压到约 3–4 秒；走 `dumpsys activity` 回退时保持 10 秒，不增加 AM/WM 锁开销。
 
 唯一的例外是"读到零帧"这一拍：计数器冻结和真的卡住，数值上完全一样，只问前台分得开。退出游戏后 `TimeStats` 仍保留该图层的累计计数，帧差一直是 0，如果不问，退到桌面后的几秒会被记成 `0` + `stall`（浮层先红一下 0，CSV 多出几行假记录，还会进导出汇总）。所以 `note` 为 `stall` 时补探一次前台，确认不在目标包里就切到"不在游戏"状态、这一拍不记，下一拍走正常的 `--` 分支。
 
 唯一要留意的是阈值：实测同一个 App 的 adj 会随可见性变化（浮层自己 `50` → `200`），所以判据取 `<= 0` 而不是"等于 0 或 50"。如果对局中读数偶尔闪成 `--`，先在设备上确认游戏进程的 adj 是否真的离开了 0（`dumpsys activity` 若仍认定它是 top，那说明这台 ROM 的 TOP 也有非 0 的 adj，需要把这个阈值放宽并回退到 dumpsys 交叉判断）。
 
 补探是限流的：每段 `stall` 的第一拍一定探，之后 2 秒一次。真卡顿时整秒一次 `dumpsys activity` 会把锁占得更死、反而加重卡顿，而退到桌面这种情形第一拍就能问出来。探针本身失败（限流 / 超时 / 空输出）时维持上一次判断、照原样记录这一拍 —— 宁可留一条可能是真的 `stall`，也不因为拿不到输出就把状态翻成"不在游戏"。
+
+**TimeStats 生命周期（1.8.7-C）**：启动不再无条件 `-enable`，没进过游戏时 TimeStats 保持关闭；只在确认进入游戏、A→B 切换、或首轮前台探测失败回退（`fg=-1→1`）时调用 `stats_enable`（`-enable` + `-clear`，置 `ts_owned=1`）。离开游戏只 `-disable` 一次（AOSP 的 `disable` 不清累计计数）；不在这里 `-clear`：无法确认机器上没有别的工具共用 TimeStats，清零留到下次进入再做。`collect=off` 显式 `-disable` 一次后把 `ts_owned` 清 0，`cleanup()` 不会重复关；`cleanup()` 只在仍持有统计**且** `fpsd.pid` 仍指向本进程时才 `-disable`，防止接管场景里旧进程收到 TERM 误关新进程刚开启的统计。`need_clear` 只做 `-clear`（此刻统计由本进程持有且已开启）。
 
 同样的问题也出现在**切屏**上（对局中切出去回个消息再切回来）：切开那段时间脚本不采样，切回来的第一份读数帧差跨了整个离开时间，算出来必然是假的低帧率与大卡顿。所以切走那一刻补一条 `leave`（只标记时刻与包名），切回后的第一份读数 `note` 记 `resume`、`interval_p95` 写 `-`、`jank` 留空，统计卡顿率时按 note 把这一拍排除（1.7.3 起）。前台探针每 10 秒才 dump 一次，**短切屏可能整段落在两次探针之间**（探不到 `leave`），所以任何间隔超过 3 秒的读数也按 `resume` 处理（1.7.5 起，`stall` 除外——那是"在前台却不出帧"的真凭据）。两处合起来，`stall` 只剩"确实在游戏前台却不出帧"这一种来源。
 
@@ -421,7 +423,7 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 
 `采集脚本` 那一行点一下只解释「去电脑端重跑 `start-mobile`」，不假装能在这里起脚本（1.5.2 之前它去 `startForegroundService`，名不副实）；版本不一致时改为提示用「用 Shizuku 启动采集」或电脑端重新部署。
 
-数据链路是纯读：`HistorySource` 在后台线程按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），`HistoryStore` 保留数据模型与向后兼容入口，解析 / 切局低帧双口径统计 / CSV 导出分别由 `HistoryParser` / `HistoryAnalyzer` / `HistoryExporter` 完成（1.8.5 拆分，均为纯 Java，不 import `android.*`，468 条单测在 `tests/java`）。切局（含连续前台会话内按 ≥30 秒局间大厅拆成多局）、低帧口径与统计口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。大厅与结算统一算「大厅」：只认紧贴局首 / 局尾的 ≥5 秒降档段，局中短掉档照常算对局内低帧。单局详情始终显示「对局平均 / 最低帧率」，有大厅样本时追加「前台平均 / 最低帧率」与「大厅时长」；列表的「对局均 / 最低」与最低帧率告警色也都按对局口径，结算界面锁 30 帧不会再让「低帧段 0 段」的一局亮警告色。
+数据链路是纯读：`HistorySource` 用**单线程后台执行器**按日期前缀读 `files/history/fps-YYYYMMDD*.csv`（同一天的 `-2.csv` / `-v1.csv` 一起合），新请求取消上一个未完成任务并丢弃过期结果（1.8.7-C；不再每次 load 新建线程），`HistoryStore` 保留数据模型与向后兼容入口，解析 / 切局低帧双口径统计 / CSV 导出分别由 `HistoryParser` / `HistoryAnalyzer` / `HistoryExporter` 完成（1.8.5 拆分，均为纯 Java，不 import `android.*`，496 条单测在 `tests/java`）。CSV v4 末尾追加 `mono_ms`/`session`（1.8.7-C）：`HistoryAnalyzer` 据此统计每局缺失秒、完整率与采集异常（零帧 / 切屏恢复 / 采集重启 / 设备重启 / 改时），历史列表与局详情展示完整率、采集异常与低帧区间（列表最多列两段，详情列全部），`HistoryExporter.detailCsv` 把旧格式行补空列到 12 列。切局（含连续前台会话内按 ≥30 秒局间大厅拆成多局）、低帧口径与统计口径写在 `docs/data-format.md`，UI、汇总表、`-low` 导出共用同一套判定。大厅与结算统一算「大厅」：只认紧贴局首 / 局尾的 ≥5 秒降档段，局中短掉档照常算对局内低帧。单局详情始终显示「对局平均 / 最低帧率」，有大厅样本时追加「前台平均 / 最低帧率」与「大厅时长」；列表的「对局均 / 最低」与最低帧率告警色也都按对局口径，结算界面锁 30 帧不会再让「低帧段 0 段」的一局亮警告色。
 
 导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。
 

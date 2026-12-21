@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（38 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（39 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -16,7 +16,7 @@
       9. README 与 docs 里引用的 docs/images/*.png 必须存在，该目录也不许有没人引用的图
      10. 守护脚本的几个阈值必须与文档里的数字一致（30 / 120 / 2 / 6）
      11. testing.md 必须写明 shell / Pester / Java 三组的条数，Java 与用例数比对
-     12. fpsd.sh 的 CSV_HEADER 必须是十列，且与 data-format.md 里的示例逐字一致
+     12. fpsd.sh 的 CSV_HEADER 必须是十二列（v4 追加 mono_ms/session），且与 data-format.md 里的示例逐字一致
      13. App 解析用的 HistoryStore.HEADER 必须与脚本写出的 CSV_HEADER 逐字相同
      14. 低帧与切局常量（45 / 30 / 3）必须与 data-format.md 写的一致
      15. 汇总表头必须是 16 列（含对局/前台双口径与大厅时长）、以 max_interval_p95 结尾，且 data-format.md 逐字出现
@@ -60,6 +60,9 @@
      38. 不抢焦点防冻结（1.8.4）：OverlayService 导出 + DUMP 权限、无读数保持 1×1 可见占位不再 GONE，
          窗口几何（位置+紧凑）统一走 OverlayLayout/syncWindowLayout、失败退避重试；guard 只有空闲兜底那一处
          静默拉 MainActivity，对局分支只走 start-foreground-service
+    39. 1.8.7-C：TimeStats 生命周期（启动不无条件 -enable、进入/回退才 stats_enable、离开/collect=off/cleanup
+        只在持有时 -disable 且 cleanup 校验 PID 租约、空闲 /proc 快路径 2s 探测）；CSV v4（mono_ms/session）
+        解析/导出/工具链同步；历史页完整率/缺失秒/采集异常/低帧区间；HistorySource 单线程执行器+取消旧任务
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -242,17 +245,17 @@ Check 'architecture.md 的单测条数与 tests/java 一致' ($archJava -eq $jav
     "architecture=[$archJava] 用例=[$javaCount]"
 
 # ---------- 8 CSV 表头 ----------
-# 表头即版本：脚本里的 CSV_HEADER 与 data-format.md 的示例必须逐字一致（十列、末尾 pkg），
+# 表头即版本：脚本里的 CSV_HEADER 与 data-format.md 的示例必须逐字一致（十二列、末尾 mono_ms,session），
 # 否则"文档说的列"和"实际写出来的列"会悄悄漂开，App 与导出按表头取列就会读错。
 $fpsd = Read-Text 'scripts/fpsd.sh'
 $csvHeader = if ($fpsd -match '(?m)^CSV_HEADER="([^"]+)"') { $Matches[1] } else { '' }
 $csvCols = if ($csvHeader) { ($csvHeader -split ',').Count } else { 0 }
-Check 'CSV 表头十列且与文档示例一致' `
-    ($csvCols -eq 10 -and $csvHeader -match ',pkg$' -and $dataFmt.Contains($csvHeader)) `
+Check 'CSV 表头十二列且与文档示例一致' `
+    ($csvCols -eq 12 -and $csvHeader -match ',pkg,mono_ms,session$' -and $dataFmt.Contains($csvHeader)) `
     "CSV_HEADER=[$csvHeader] 列数=$csvCols 文档含该行=$($dataFmt.Contains($csvHeader))"
 
 # ---------- 9 App 解析表头 == 脚本写出表头 ----------
-# 两边各写一份"十列的字符串"是刻意的（App 不能读 shell 脚本的变量），但也正是最容易
+# 两边各写一份"十二列的字符串"是刻意的（App 不能读 shell 脚本的变量），但也正是最容易
 # 一边加列、另一边忘掉的地方。列名漂一个字符，App 就按错的列取 fps，页面上全是 0。
 $store = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryStore.java'
 $appHeader = if ($store -match '(?s)String HEADER\s*=\s*"([^"]+)"') { $Matches[1] } else { '' }
@@ -724,6 +727,53 @@ $vdOk = ($vdSrc -match 'if \(-not \$out -or \$out -match') -and
 Check '不抢焦点防冻结（1.8.4）：OverlayService 导出+DUMP、无读数可见占位，guard 对局中不拉界面' `
     ($anchorOk -and $gSvcOk -and $gNoStealOk -and $smOk -and $vdOk) `
     "导出+DUMP=$($svcNode -match 'android:exported="true"') 占位=$($svc -match 'setCompactWindow') 几何同步重试=$layoutOk guard服务=$gSvcOk amStart次数=$amStartCount start-mobile回退=$smOk verify-device解冻回退=$vdOk"
+
+# ---------- 39 1.8.7-C：TimeStats 生命周期 / CSV v4 / 历史完整率 / 单线程加载 ----------
+# 生命周期：启动不无条件 -enable；进入/切换/首轮探测失败回退才 stats_enable（-enable+-clear）；
+# 离开只 -disable 一次；collect=off 只关一次；cleanup 只在仍持有且 PIDF 指向自己时才关。
+$lifeOk = ($fpsd -match '(?m)^stats_enable\(\)') -and
+          ($fpsd -notmatch '(?m)^timeout 5 dumpsys SurfaceFlinger --timestats -enable') -and
+          ($fpsd -match 'ts_owned=1') -and
+          ($fpsd -match '(?s)cleanup\(\) \{.*?cat "\$PIDF".*?ts_owned.*?-disable') -and
+          ($fpsd -match 'proc_probe_ok=1') -and
+          ($fpsd -match 'probe_every=2000') -and
+          $shellTest.Contains('离开游戏：退出时 -disable 恰好一次') -and
+          $shellTest.Contains('首轮探测失败回退：显式 -enable 恰好一次') -and
+          $shellTest.Contains('空闲探测提速：/proc 可用时 2s 内重新进入游戏') -and
+          $shellTest.Contains('cleanup：pid 已被新进程接管时不误关 TimeStats、不动 pid')
+# CSV v4：脚本写 mono_ms/session，解析器按表头读成长整型/会话串，导出补齐 12 列，PowerShell 工具原样带出。
+$histParserSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryParser.java'
+$histCsvSrc = Read-Text 'tools/lib/HistoryCsv.ps1'
+$v4Ok = ($histParserSrc -match '"mono_ms"') -and ($histParserSrc -match '"session"') -and
+        ($histParserSrc -match 'longOf\(') -and
+        ($store -match 'long monoMs') -and ($store -match 'String session') -and
+        ($histCsvSrc -match 'mono_ms\s*=\s*-1') -and
+        ($histCsvSrc -match 'MonoMs\s*=') -and ($histCsvSrc -match 'Session\s*=') -and
+        $javaTestSrc.Contains('history/v4_mono_long') -and
+        $javaTestSrc.Contains('history/v4_session') -and
+        $shellTest.Contains('v4：mono_ms 是数字毫秒、session 同一进程内一致') -and
+        $dataFmt.Contains('mono_ms') -and $dataFmt.Contains('session')
+# 完整率：缺失秒 / 零帧 / 恢复 / 采集重启 / 设备重启 / 改时 + 界面展示完整率、采集异常、低帧区间。
+$histAnalyzerSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryAnalyzer.java'
+$compOk = ($histAnalyzerSrc -match 'missingSec = durationSec - uniqueSecs') -and
+          ($histAnalyzerSrc -match 'sessionRestarts') -and ($histAnalyzerSrc -match 'deviceReboots') -and
+          ($histAnalyzerSrc -match 'clockAdjusts') -and
+          $histUiSrc.Contains('完整率') -and $histUiSrc.Contains('低帧区间') -and
+          $sessSrc.Contains('完整率') -and $sessSrc.Contains('采集异常') -and
+          $dataFmt.Contains('完整率') -and $dataFmt.Contains('缺失') -and
+          $javaTestSrc.Contains('history/completeness_missing') -and
+          $javaTestSrc.Contains('history/device_reboot') -and
+          $javaTestSrc.Contains('history/clock_adjust')
+# HistorySource：单线程执行器串行读，新请求取消旧任务并让过期结果作废（不再每次 load 新建线程）。
+$histSourceSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistorySource.java'
+$loaderOk = ($histSourceSrc -match 'newSingleThreadExecutor') -and
+            ($histSourceSrc -notmatch 'new Thread\(new Runnable') -and
+            ($histSourceSrc -match 'cancel\(true\)') -and
+            ($histSourceSrc -match 'loadGeneration') -and
+            ($histSourceSrc -match 'isInterrupted\(\)')
+Check '1.8.7-C：TimeStats 生命周期 / CSV v4 / 历史完整率 / HistorySource 单线程' `
+    ($lifeOk -and $v4Ok -and $compOk -and $loaderOk) `
+    "生命周期=$lifeOk CSVv4=$v4Ok 完整率=$compOk 单线程=$loaderOk"
 
 Write-Host ''
 if ($failed -gt 0) {

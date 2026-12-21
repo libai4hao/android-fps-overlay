@@ -21,10 +21,54 @@ final class HistoryExporter {
             for (HistoryStore.Row r : s.rows) {
                 if (!r.sample()) continue;
                 if (lowOnly && !s.inSegment(r.sec)) continue;
-                sb.append(r.raw).append('\n');
+                // 老文件（v1/v2/v3）的行比 v4 表头短：导出时补空列到 12 列，避免同名文件里混宽度
+                sb.append(padV4(r.raw)).append('\n');
             }
         }
         return sb.toString();
+    }
+
+    /** 把任意旧格式行补齐到 v4 的 12 列（只在末尾补逗号，不动已有列） */
+    static String padV4(String raw) {
+        int fields = raw.split(",", -1).length;
+        StringBuilder b = new StringBuilder(raw);
+        while (fields < 12) { b.append(','); fields++; }
+        return b.toString();
+    }
+
+    /**
+     * 首页/详情用的采集异常摘要：没异常返回 "无"；有则只列命中的项。
+     * 零帧 = note=stall 秒数；切屏恢复 = note=resume 次数；采集重启 = session 变化；
+     * 设备重启 = mono_ms 倒退；改时 = 同 session 内墙上时间与 mono_ms 偏差过大。
+     */
+    static String anomalyText(HistoryStore.Session s) {
+        StringBuilder b = new StringBuilder();
+        appendPart(b, s.stallSec > 0, "零帧 " + s.stallSec + "s");
+        appendPart(b, s.resumeCount > 0, "切屏恢复 " + s.resumeCount + " 次");
+        appendPart(b, s.sessionRestarts > 0, "采集重启 " + s.sessionRestarts + " 次");
+        appendPart(b, s.deviceReboots > 0, "设备重启 " + s.deviceReboots + " 次");
+        appendPart(b, s.clockAdjusts > 0, "改时 " + s.clockAdjusts + " 次");
+        return b.length() == 0 ? "无" : b.toString();
+    }
+
+    private static void appendPart(StringBuilder b, boolean on, String part) {
+        if (!on) return;
+        if (b.length() > 0) b.append(" · ");
+        b.append(part);
+    }
+
+    /** 低帧区间摘要：最多列 max 段（起点–终点），多出的写「等 N 段」 */
+    static String lowRangesText(HistoryStore.Session s, int max) {
+        if (s.segments.isEmpty()) return "无";
+        StringBuilder b = new StringBuilder();
+        int n = Math.min(max, s.segments.size());
+        for (int i = 0; i < n; i++) {
+            if (i > 0) b.append('、');
+            HistoryStore.Segment seg = s.segments.get(i);
+            b.append(seg.startText).append('–').append(seg.endText);
+        }
+        if (s.segments.size() > n) b.append(" 等 ").append(s.segments.size()).append(" 段");
+        return b.toString();
     }
 
     /**

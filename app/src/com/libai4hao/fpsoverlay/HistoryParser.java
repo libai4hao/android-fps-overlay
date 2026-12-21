@@ -18,6 +18,7 @@ final class HistoryParser {
     /** 表头 → 列下标；没有表头的老文件按 v1 五列 */
     private static final class Cols {
         int time = 0, fps = 1, hz = 2, note = 4, dropped = -1, jank = -1, ip95 = -1, pkg = -1;
+        int monoMs = -1, session = -1;
 
         static Cols of(String header) {
             Cols c = new Cols();
@@ -32,6 +33,8 @@ final class HistoryParser {
                 else if ("jank".equals(k)) c.jank = i;
                 else if ("interval_p95".equals(k)) c.ip95 = i;
                 else if ("pkg".equals(k)) c.pkg = i;
+                else if ("mono_ms".equals(k)) c.monoMs = i;
+                else if ("session".equals(k)) c.session = i;
             }
             return c;
         }
@@ -117,7 +120,8 @@ final class HistoryParser {
         if (fps < 0 && !isBoundary(note)) return null;
         return new HistoryStore.Row(s, time, tod, fps, hz, note,
                 intOf(field(p, c.dropped), -1), intOf(field(p, c.jank), -1),
-                intOf(field(p, c.ip95), -1), field(p, c.pkg));
+                intOf(field(p, c.ip95), -1), field(p, c.pkg),
+                longOf(field(p, c.monoMs), -1L), field(p, c.session));
     }
 
     private static void dedupe(List<HistoryStore.Row> rows) {
@@ -159,6 +163,21 @@ final class HistoryParser {
         int h = intOf(p[0], -1), m = intOf(p[1], -1), s = intOf(p[2], -1);
         if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) return -1;
         return h * 3600 + m * 60 + s;
+    }
+
+    /**
+     * 读取 v4 的 mono_ms（单调毫秒，uptime，可能超过 int 范围）。
+     * 空、"-"、非数字都返回 def（-1 = 老文件没有这一列）。
+     */
+    static long longOf(String s, long def) {
+        if (s == null) return def;
+        String t = s.trim();
+        if (t.length() == 0 || "-".equals(t)) return def;
+        try {
+            return Long.parseLong(t);
+        } catch (Throwable e) {
+            return def;
+        }
     }
 
     static int intOf(String s, int def) {

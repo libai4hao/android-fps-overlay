@@ -111,6 +111,22 @@ Describe 'ConvertFrom-FpsCsvLines' {
         $r[2].Dropped | Should -BeNullOrEmpty
         $r[2].LatencyP95 | Should -BeNullOrEmpty
     }
+
+    It 'v4 表头追加 mono_ms / session，老文件这两列为空' {
+        $r = ConvertFrom-FpsCsvLines -Lines @(
+            'time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg,mono_ms,session',
+            '21:00:01,120,120,121.0,ok,0,0,17,23,com.a.game,3000000000,1700000000-42',
+            '21:00:02,110,120,120.0,ok,1,0,33,41,com.a.game,3000001000,1700000000-42'
+        )
+        $r.Count | Should -Be 2
+        $r[0].IntervalP95 | Should -Be 17
+        $r[0].MonoMs | Should -Be '3000000000'
+        $r[0].Session | Should -Be '1700000000-42'
+        $r[1].MonoMs | Should -Be '3000001000'
+        $old = ConvertFrom-FpsCsvLines -Lines @('21:00:01,120,120,121.0,ok')
+        $old[0].MonoMs | Should -BeNullOrEmpty
+        $old[0].Session | Should -BeNullOrEmpty
+    }
 }
 
 Describe 'Get-FpsSummary' {

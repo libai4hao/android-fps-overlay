@@ -39,7 +39,8 @@ function ConvertFrom-FpsCsvLines {
     .SYNOPSIS 解析 fpsd.sh 写出的 CSV 行，跳过表头与非法样本。
     .DESCRIPTION
         表头即版本：v1 是 time,fps,hz,sf_avg,note；v2 在尾部追加
-        dropped,jank,interval_p95,latency_p95；v3 再加 pkg（本函数不读，忽略即可）。
+        dropped,jank,interval_p95,latency_p95；v3 再加 pkg；v4 再加 mono_ms,session
+        （单调毫秒与会话标识，本函数原样带出，不参与汇总计算）。
         列按表头取，老文件（五列、甚至没有表头）仍按五列解析，新增列给 $null。
     #>
     [CmdletBinding()]
@@ -47,7 +48,8 @@ function ConvertFrom-FpsCsvLines {
 
     $rows = @()
     $idx = @{ time = 0; fps = 1; hz = 2; sf_avg = 3; note = 4
-              dropped = -1; jank = -1; interval_p95 = -1; latency_p95 = -1 }
+              dropped = -1; jank = -1; interval_p95 = -1; latency_p95 = -1
+              mono_ms = -1; session = -1 }
     # 没有表头时按 v1 五列走
     $need = 4
 
@@ -76,6 +78,8 @@ function ConvertFrom-FpsCsvLines {
             Jank        = ConvertTo-CsvInt (Get-CsvField $p $idx.jank)
             IntervalP95 = ConvertTo-CsvInt (Get-CsvField $p $idx.interval_p95)
             LatencyP95  = ConvertTo-CsvInt (Get-CsvField $p $idx.latency_p95)
+            MonoMs      = Get-CsvField $p $idx.mono_ms
+            Session     = Get-CsvField $p $idx.session
         }
     }
     return $rows
@@ -222,7 +226,7 @@ function Get-HistoryLineKey {
     <#
     .SYNOPSIS 一行 CSV 的"同一拍"标识：前五列（time,fps,hz,sf_avg,note）拼起来。
     .DESCRIPTION
-        前五列在九列老文件与十列新文件里位置完全一样，所以两种格式的同一拍会得到同一个
+        前五列在九列老文件、十列 v3 与十二列 v4 文件里位置完全一样，所以同一拍会得到同一个
         key —— 迁移时用它去重，格式不同也能对上。表头行、空行、列数不够的行返回 $null。
     #>
     [CmdletBinding()]

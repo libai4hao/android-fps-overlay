@@ -127,6 +127,13 @@ final class HistoryAnalyzer {
     private static HistoryStore.Session build(String date, List<HistoryStore.Row> rows) {
         int sum = 0, min = Integer.MAX_VALUE, jank = 0, dropped = 0, maxIp = -1;
         String pkg = "";
+        // 1.8.7-C 采集完整率 / 异常：按 v4 的 mono_ms/session 与 note 统计；
+        // 老文件缺这两列（-1 / 空串）时只统计 note 和缺失秒，不误报重启/改时。
+        int uniqueSecs = 0, stallSec = 0, resumeCount = 0;
+        int sessionRestarts = 0, deviceReboots = 0, clockAdjusts = 0;
+        int lastSampleSec = -1, prevTod = -1;
+        long prevMono = -1;
+        String prevSession = "";
         for (HistoryStore.Row r : rows) {
             sum += r.fps;
             if (r.fps < min) min = r.fps;
@@ -134,6 +141,35 @@ final class HistoryAnalyzer {
             if (r.dropped >= 0) dropped += r.dropped;
             if (r.intervalP95 > maxIp) maxIp = r.intervalP95;
             if (pkg.length() == 0 && r.pkg != null && r.pkg.length() > 0) pkg = r.pkg;
+            if (r.sec != lastSampleSec) { uniqueSecs++; lastSampleSec = r.sec; }
+            if ("stall".equals(r.note)) stallSec++;
+            if ("resume".equals(r.note)) resumeCount++;
+            if (prevTod >= 0) {
+                boolean rebooted = false;
+                if (r.monoMs >= 0 && prevMono >= 0) {
+                    long dm = r.monoMs - prevMono;
+                    if (dm < -1000) {
+                        // 单调时钟倒退：设备重启（uptime 归零）或时钟源异常
+                        deviceReboots++;
+                        rebooted = true;
+                    } else if (r.session.length() > 0 && r.session.equals(prevSession)) {
+                        // 同一次采集进程内：原始墙上时钟差应与单调时间差一致；偏差过大说明系统改时。
+                        // 这里必须用原始 tod（Row.tod），不能用归一化后的 sec——回拨会被顺延成 +1 秒藏掉。
+                        long dw = (r.tod - prevTod) * 1000L;
+                        long diff = dm - dw;
+                        if (diff < 0) diff = -diff;
+                        if (diff > 5000) clockAdjusts++;
+                    }
+                }
+                // 设备重启会同时换 session，只记设备重启，不再重复记成采集进程重启
+                if (!rebooted && prevSession.length() > 0 && r.session.length() > 0
+                        && !r.session.equals(prevSession)) {
+                    sessionRestarts++;
+                }
+            }
+            prevTod = r.tod;
+            prevMono = r.monoMs >= 0 ? r.monoMs : -1;
+            prevSession = r.session;
         }
         List<HistoryStore.Segment> segs = new ArrayList<HistoryStore.Segment>();
         int shortCount = 0, shortSecs = 0;
@@ -192,11 +228,14 @@ final class HistoryAnalyzer {
         HistoryStore.Row first = rows.get(0);
         HistoryStore.Row last = rows.get(rows.size() - 1);
         int durationSec = last.sec - first.sec + 1;
+        int missingSec = durationSec - uniqueSecs;
+        if (missingSec < 0) missingSec = 0;
         return new HistoryStore.Session(date, pkg, first.sec, last.sec, first.time, last.time,
                 durationSec, rows.size(), gameN,
                 avgFps, gameMinFps, fgAvg, min,
                 lowTh, jank, dropped, maxIp, segs, shortCount,
-                shortSecs, offSecs, rows);
+                shortSecs, offSecs, missingSec, stallSec, resumeCount,
+                sessionRestarts, deviceReboots, clockAdjusts, rows);
     }
 
     /**

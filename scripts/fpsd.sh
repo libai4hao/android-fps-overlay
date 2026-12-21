@@ -19,7 +19,8 @@
 #   /data/local/tmp/fpsd.pid                       当前采集进程 pid（单实例自检）
 #   /sdcard/Android/data/<APP_PKG>/files/history/fps-YYYYMMDD.csv   同一行双写一份，App 历史页读它
 #   /sdcard/Download/DFM-FPS/fps-YYYYMMDD.csv                       人看/电脑端取
-#       time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg（十列，口径见 docs/data-format.md）
+#       time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg,mono_ms,session
+#       （十二列 v4；口径见 docs/data-format.md）
 
 # ======== 状态转换速查（1.8.5 P3 注释整理，不改变行为）========
 # 采集循环围绕"游戏是否在前台 / 是否同包 / 是否在停止采集"三个判断推进：
@@ -577,6 +578,17 @@ next_stamp() {
   last_stamp=$stamp_now
 }
 
+# 进入/切换目标游戏时开启并清零 TimeStats。1.8.7-C：启动不再无条件 -enable，
+# 只有这里（进入、A→B 切换、首轮探测失败回退）才开，空闲期保持关闭。
+# ts_owned=1 表示统计由本进程持有：离开或 cleanup 只在本进程仍持有且租约（PIDF）属自己时才 -disable。
+stats_enable() {
+  exit_cleared=0
+  idle_published=0
+  timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+  timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
+  ts_owned=1
+}
+
 # 换到另一款目标游戏（A → B，中间没经过桌面）：这不是"切屏回来"，而是新的一局。
 # 三件事缺一不可，否则历史会串、切换后第一拍读数也会串：
 #   1) 写一行 switch 标记（只有时刻和包名，不带读数），历史侧据此切局；
@@ -588,18 +600,15 @@ switch_target() {
   next_stamp "$wall_hms"
   csv_append "$stamp_now,,,,switch,,,,,$1"
   reset_baseline
-  exit_cleared=0
-  idle_published=0
-  timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
-  timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
+  stats_enable
 }
 
 # 追加一行：表头跟着文件走。
-# 新表头就是版本标记（v2 在原来五列后追加 dropped/jank/interval_p95/latency_p95，v3 追加 pkg），
-# 老读者按位置读前五列不会错，新读者按表头取列。
+# 新表头就是版本标记（v2 在原来五列后追加 dropped/jank/interval_p95/latency_p95，v3 追加 pkg，
+# v4 追加 mono_ms/session），老读者按位置读前五列不会错，新读者按表头取列。
 # 旧版只在启动和前台复检时 csv_init（最多 10 秒一次），跨午夜后的第一条数据早就
 # 用 >> 写进新文件了，之后 csv_init 见文件已存在就不再补表头，那一整天都没有表头。
-CSV_HEADER="time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg"
+CSV_HEADER="time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg,mono_ms,session"
 # 单文件上限：一天重度 4 小时约 560KB，2MB 只是保险丝。撞上了就换号接着写，
 # 别让单文件无限长大（App 解析和 Excel 打开都受不了）。
 CSV_MAX=2097152
@@ -694,14 +703,19 @@ csv_write_fail() {
 # 一边写不了（只读挂载、空间满、目录还没就绪）只影响那一边，采集本身永远不受影响。
 # 1.8.7：失败次数累加进当前统计窗口的 st_csv_err（可能在窗口之外被 leave/exit_game 调用，按 0 起算）。
 csv_append() {
+  # v4：末尾两列统一由这里追加，调用方只传前 10 列（含 leave/exit_game/switch 边界行），
+  # 保证所有数据行都是 12 列：
+  #   mono_ms = 本拍单调毫秒（now，来自 /proc/uptime，不受系统改时影响）
+  #   session = 采集进程会话标识（启动时生成，进程存活期间不变；重启/换脚本就换新值）
+  _line="$1,${now:-0},${SESSION_ID:-}"
   # 日期复用本拍 wall_now 的 wall_day（原来 csv_path/hist_path 各调一次 date + 命令替换）
   if csv_ensure "$LOGDIR/fps-$wall_day.csv"; then
-    printf '%s\n' "$1" >> "$csv_target" 2>/dev/null || { csv_write_fail "Download"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
+    printf '%s\n' "$_line" >> "$csv_target" 2>/dev/null || { csv_write_fail "Download"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
   else
     st_csv_err=$(( ${st_csv_err:-0} + 1 ))
   fi
   if csv_ensure "$HISTDIR/fps-$wall_day.csv"; then
-    printf '%s\n' "$1" >> "$csv_target" 2>/dev/null || { csv_write_fail "history"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
+    printf '%s\n' "$_line" >> "$csv_target" 2>/dev/null || { csv_write_fail "history"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
   else
     st_csv_err=$(( ${st_csv_err:-0} + 1 ))
   fi
@@ -751,17 +765,28 @@ probe_fg() {
     [ -n "$top" ] && break
   done
   if [ -z "$any" ] && [ -z "$found" ] && [ "$PIDOF_OK" = "1" ]; then
+    # 还没看到目标进程时顺手确认 /proc 下 oom_score_adj 是否可读（读自己的）：
+    # 可读说明这台机器能用 /proc 快路径，空闲探测即可从启动起就保持 2s，而不必等第一次进游戏后才提速。
+    if [ "$proc_probe_ok" = "0" ]; then
+      _sadj=""
+      IFS= read -r _sadj < "$PROC_ROOT/self/oom_score_adj" 2>/dev/null || _sadj=""
+      case "$_sadj" in ''|*[!0-9-]*) ;; *) proc_probe_ok=1 ;; esac
+    fi
     [ -n "$fg_pkg" ] && last_pkg=$fg_pkg; fg=0; fg_pkg=""
     fg_checked_at=$now
     return 0
   fi
   if [ -n "$any" ]; then
+    # 至少读到一个数字型 oom_score_adj：/proc 快路径确认可用，空闲探测可以提速到 2s。
+    proc_probe_ok=1
     if [ -n "$top" ]; then fg=1; fg_pkg=$top
     else [ -n "$fg_pkg" ] && last_pkg=$fg_pkg; fg=0; fg_pkg=""
     fi
     fg_checked_at=$now
     return 0
   fi
+  # 回退 dumpsys activity：/proc 不可用（读不到 adj），空闲探测必须保持 10s，避免频繁拿 AM/WM 锁。
+  proc_probe_ok=0
   act=$(timeout 5 dumpsys activity activities 2>/dev/null | awk -f "$AWK_ACT")
   [ -n "$act" ] || return 1
   if is_target_fg "$act"; then fg=1
@@ -779,8 +804,14 @@ tick=0
 # 拍数计数：温度按 TEMP_EVERY 抽一次（见 read_temp）
 tickn=0
 need_clear=0
-# 本次退出游戏是否已经清理过 TimeStats（每次进出游戏只清一次）
+# 本次退出游戏是否已经关过 TimeStats（每次进出游戏只关一次）
 exit_cleared=0
+# 本进程是否持有已开启的 TimeStats（1.8.7-C）：启动不无条件开启，进入/回退时置 1，
+# 离开/停止/cleanup 关闭后置 0；cleanup 还要求 PIDF 仍指向本进程，避免接管场景误关新进程的统计。
+ts_owned=0
+# /proc/<pid>/oom_score_adj 快路径是否确认可读（probe_fg 读到数字型 adj 时置 1）。
+# 仅它为 1 且 PIDOF_OK=1 时，空闲探测才从 10s 提速到 2s；回退 dumpsys activity 时保持 10s。
+proc_probe_ok=0
 # 退出游戏后那行 "-- 0" 是否已经写出去过。退出后这一支每 2 秒跑一次，重复写同一份内容
 # 只是白刷 mtime：App 只看份新鲜度和内容，读到 "--" 就隐藏，慢半拍不会有肉眼差别。
 idle_published=0
@@ -848,19 +879,28 @@ echo $$ > "$PIDF" 2>/dev/null
 # 注意 TERM 必须显式 exit：设了 trap 之后信号只会触发处理函数，脚本会接着往下跑，
 # guard 的 kill 就杀不掉了。
 cleanup() {
-  [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] && rm -f "$PIDF" 2>/dev/null
+  # 只有 pid 文件仍指向本进程（租约还属于自己）才关 TimeStats。
+  # 接管/重启场景下新进程可能已改写 PIDF 并开启统计，旧进程收到 TERM 时不能代为 -disable。
+  if [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ]; then
+    if [ "$ts_owned" = "1" ]; then
+      timeout 5 dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
+      ts_owned=0
+    fi
+    rm -f "$PIDF" 2>/dev/null
+  fi
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM HUP
 
 echo "$(date +%T) daemon start pid=$$" >> "$SLOG"
+# 1.8.7-C CSV v4 会话标识：启动 Unix 秒-pid；同一采集进程所有行一致，重启用新值。
+# 配合 mono_ms（/proc/uptime 毫秒）可区分正常连续、进程重启、设备重启、系统改时与真实中断。
+SESSION_ID="$(date +%s 2>/dev/null || echo 0)-$$"
 # 脚本版本落盘：在确认自己是唯一采集进程之后才写（前面单实例自检退出的老进程不动它）
 echo "$SCRIPT_VER" > "$VER" 2>/dev/null
 chmod 644 "$VER" 2>/dev/null
-# TimeStats 关着时 dump 里一个图层都没有：snap 恒为空 -> 帧差恒不成立 -> zeros 不涨 ->
-# need_clear 永远不触发，下面那唯一一处 -enable 也就永远走不到。启动时无条件开一次：
-# 已开启时 enable() 是空操作，不会清计数。
-timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+# 1.8.7-C：启动不再无条件 -enable。空闲期（没进过游戏）TimeStats 保持关闭，
+# 只有确认进入目标游戏（或首轮探测失败回退试采样）时才在 stats_enable 里开启并清零。
 nolayer=0
 now_ms; tick=$ms_now
 # 上一轮留下的快照不能当基线：进程刚重启，计数与时间都对不上
@@ -888,6 +928,8 @@ while true; do
       publish "-- 0"
       echo "$(date +%T) collect=off，停止采集并关闭 TimeStats" >> "$SLOG"
       timeout 5 dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
+      # 已显式关闭，cleanup 不再重复 -disable（保证 collect=off 只关一次）
+      ts_owned=0
       exit 0
     fi
   fi
@@ -896,11 +938,17 @@ while true; do
   tickn=$((tickn + 1))
   if [ $((tickn % TEMP_EVERY)) -eq 1 ]; then read_temp; fi
 
-  # 前台判断：最多 10 秒一次，且只 dump 一次（每次 dumpsys activity 都要拿 AM/WM 的锁，
-  # 3 秒一轮、还带一次补偿调用，在 120fps 游戏里会变成周期性卡顿）
+  # 前台判断：正常最多 10 秒一次，且只 dump 一次（每次 dumpsys activity 都要拿 AM/WM 的锁，
+  # 3 秒一轮、还带一次补偿调用，在 120fps 游戏里会变成周期性卡顿）。
+  # 1.8.7-C：空闲且 /proc 快路径确认可用（PIDOF_OK=1 且读到过数字型 oom_score_adj）时
+  # 降到 2s，把再次进入游戏的首个读数从最坏 ~12s 压到 ~3–4s；走 dumpsys 回退时保持 10s。
   # 各 ROM/版本输出标签不同：topResumedActivity= / mResumedActivity: / ResumedActivity:，
   # 优先 topResumedActivity，其余写法只在没有 top 时回退（见 scripts/top_activity.awk）
-  if [ "$fg" = "-1" ] || [ $((now - fg_checked_at)) -ge 10000 ]; then
+  probe_every=10000
+  if [ "$fg" = "0" ] && [ "$PIDOF_OK" = "1" ] && [ "$proc_probe_ok" = "1" ]; then
+    probe_every=2000
+  fi
+  if [ "$fg" = "-1" ] || [ $((now - fg_checked_at)) -ge "$probe_every" ]; then
     was=$fg
     if probe_fg; then
       if [ "$fg" = "1" ] && [ "$was" != "1" ]; then
@@ -908,12 +956,9 @@ while true; do
         [ "$was" = "0" ] && just_resumed=1
         # 进入游戏（或进程刚起来就已在游戏里）：先清一次累计记录，把对局期间要解析的记录集
         # 压到"这一局自己碰过的图层"。进入时基线本来就要重建（prevt=0），清不丢读数。
-        exit_cleared=0
-        idle_published=0
         cur_pkg=${fg_pkg:-$PKG_DEFAULT}
-        timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
-        timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
-        echo "$(date +%T) 进入 ${fg_pkg:-$PKG_DEFAULT}，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
+        stats_enable
+        echo "$(date +%T) 进入 ${fg_pkg:-$PKG_DEFAULT}，开启并清理 TimeStats 累计记录（-enable/-clear）" >> "$SLOG"
       elif [ "$fg" = "1" ] && [ "$cur_pkg" != "${fg_pkg:-$PKG_DEFAULT}" ]; then
         # A → B 直接切换（两个都是目标包名）：前台一直是"在游戏里"，走不到上面的进入分支。
         # 不处理的话，历史侧只按 exit_game / 断档切局，两款游戏会被合成一局、包名记成先玩的那个。
@@ -929,7 +974,13 @@ while true; do
     else
       # 探不到（dumpsys 被限流 / 超时，或 pid/adj 读不到）：不能当成"退到后台"——那会让浮层
       # 白藏 10 秒。保持上一次判断，3 秒后再试；首轮就拿不到输出时先按前台试采样。
-      [ "$fg" = "-1" ] && fg=1
+      if [ "$fg" = "-1" ]; then
+        fg=1
+        # 启动已不再无条件 -enable，这里必须显式开启+清零，否则首轮空转、要等 30 拍 nolayer 才重开。
+        # cur_pkg 保持为空：之后探测恢复时直接认下真实包名，不误记成一次 A→B 切换。
+        stats_enable
+        echo "$(date +%T) 首轮前台探测失败，按前台试采样并开启 TimeStats（-enable/-clear）" >> "$SLOG"
+      fi
       fg_checked_at=$((now - 7000))
     fi
   fi
@@ -951,15 +1002,16 @@ while true; do
       csv_append "$stamp_now,,,,exit_game,,,,,"
     fi
     reset_baseline
-    # 退出游戏时把 TimeStats 的累计记录清一次。真机 dump 是 1MB / 223 条记录（单次 90ms、
-    # 连解析 0.32s ≈ 20% 一个核），而其中游戏自己只有 33 条切片、散在 11 个旧 Activity 实例 id
-    # 上，涨上去主要是历次启动留下的旧图层。放在这里而不是定时清：基线本来就要重置，
-    # 退出游戏时清不丢任何可用样本。
+    # 1.8.7-C：离开游戏只 -disable（AOSP 的 disable 不清累计计数），而且只关一次。
+    # 不再像旧版那样在退出时 -enable + -clear：那会让 TimeStats 在空闲期又开着。
+    # 也不在这里 -clear：无法确认机器上没有别的工具共用 TimeStats，清零留到下次进入时做。
     if [ "$exit_cleared" = "0" ]; then
       exit_cleared=1
-      timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
-      timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
-      echo "$(date +%T) 已退出 ${fg_pkg:-$PKG_DEFAULT}，清理 TimeStats 累计记录（-clear）" >> "$SLOG"
+      if [ "$ts_owned" = "1" ]; then
+        timeout 5 dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
+        ts_owned=0
+        echo "$(date +%T) 已退出 ${last_pkg:-${fg_pkg:-$PKG_DEFAULT}}，关闭 TimeStats（-disable；累计记录留到下次进入再清）" >> "$SLOG"
+      fi
     fi
     sleep 2
     now_ms; tick=$ms_now
@@ -971,7 +1023,7 @@ while true; do
   # 一局 20 分钟掉十几次，看起来就是"偶尔卡一下、数字断一下"。
   if [ "$need_clear" = "1" ]; then
     echo "$(date +%T) need_clear：连续零帧，重建基线" >> "$SLOG"
-    timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+    # 统计此刻由本进程持有且处于开启状态，只需清零累计计数（无需再 -enable）。
     timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
     need_clear=0
     reset_baseline

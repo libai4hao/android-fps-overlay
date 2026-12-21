@@ -47,7 +47,7 @@ final class HistoryStore {
     static final int SEG_MIN_SEC = 3;
 
     static final String HEADER =
-            "time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg";
+            "time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg,mono_ms,session";
     static final String SUMMARY_HEADER =
             "date,start,end,pkg,frames,game_frames,avg_fps,min_fps,fg_avg_fps,fg_min_fps,off_seconds,"
                     + "jank,dropped,low_segments,low_seconds,max_interval_p95";
@@ -65,6 +65,10 @@ final class HistoryStore {
         final int jank;
         final int intervalP95;      // -1 = 没有数据
         final String pkg;           // 空串 = 老文件没有 pkg 列
+        /** v4：采集时的单调毫秒（/proc/uptime），-1 = 老文件没有这一列 */
+        final long monoMs;
+        /** v4：采集进程会话标识（启动时生成，进程存活期间不变），空串 = 老文件没有这一列 */
+        final String session;
 
         /** 有效秒：同一天内单调不减；文件内大幅回拨按行序顺延，不做跨午夜 +24h 折算 */
         int sec;
@@ -78,7 +82,8 @@ final class HistoryStore {
         boolean off;
 
         Row(String raw, String time, int tod, int fps, int hz, String note,
-            int dropped, int jank, int intervalP95, String pkg) {
+            int dropped, int jank, int intervalP95, String pkg,
+            long monoMs, String session) {
             this.raw = raw;
             this.time = time;
             this.tod = tod;
@@ -89,6 +94,8 @@ final class HistoryStore {
             this.jank = jank;
             this.intervalP95 = intervalP95;
             this.pkg = pkg;
+            this.monoMs = monoMs;
+            this.session = session == null ? "" : session;
             this.sec = tod;
         }
 
@@ -139,6 +146,18 @@ final class HistoryStore {
         final int shortLowCount;    // 1–2 秒的真低：次数
         final int shortLowSeconds;  // 它们加起来多少秒
         final int offSeconds;       // 大厅时长（秒，局首/局尾大厅+结算，按时间跨度累计；不是样本条数）
+        /** 采集完整率：局内缺失的秒数（durationSec − 有有效样本的独立秒数） */
+        final int missingSec;
+        /** 采集异常：note=stall 的秒数（前台却连续零帧） */
+        final int stallSec;
+        /** 采集异常：切屏/挂起后恢复的样本数（note=resume，该拍帧间隔与卡顿不可信） */
+        final int resumeCount;
+        /** 采集异常：同局内 session 变化（采集进程重启/重新部署脚本）次数 */
+        final int sessionRestarts;
+        /** 采集异常：mono_ms 倒退超过 1 秒（设备重启，单调时钟归零）次数 */
+        final int deviceReboots;
+        /** 采集异常：同 session 内墙上时间差与 mono_ms 差偏差超过 5 秒（系统改时）次数 */
+        final int clockAdjusts;
         final List<Row> rows;
 
         Session(String date, String pkg, int startSec, int endSec, String startText, String endText,
@@ -147,6 +166,8 @@ final class HistoryStore {
                 int lowTh, int jank, int dropped,
                 int maxIntervalP95,
                 List<Segment> segments, int shortLowCount, int shortLowSeconds, int offSeconds,
+                int missingSec, int stallSec, int resumeCount,
+                int sessionRestarts, int deviceReboots, int clockAdjusts,
                 List<Row> rows) {
             this.date = date;
             this.pkg = pkg;
@@ -169,7 +190,28 @@ final class HistoryStore {
             this.shortLowCount = shortLowCount;
             this.shortLowSeconds = shortLowSeconds;
             this.offSeconds = offSeconds;
+            this.missingSec = missingSec;
+            this.stallSec = stallSec;
+            this.resumeCount = resumeCount;
+            this.sessionRestarts = sessionRestarts;
+            this.deviceReboots = deviceReboots;
+            this.clockAdjusts = clockAdjusts;
             this.rows = rows;
+        }
+
+        /** 完整率百分比（0–100，四舍五入）：有有效样本的秒数 / 局时长 */
+        int completenessPct() {
+            if (durationSec <= 0) return 0;
+            int covered = durationSec - missingSec;
+            if (covered < 0) covered = 0;
+            if (covered > durationSec) covered = durationSec;
+            return (int) Math.round(100.0 * covered / durationSec);
+        }
+
+        /** 有没有任何采集异常（缺失秒、零帧、恢复、重启、改时） */
+        boolean hasCollectionIssue() {
+            return missingSec > 0 || stallSec > 0 || resumeCount > 0
+                    || sessionRestarts > 0 || deviceReboots > 0 || clockAdjusts > 0;
         }
 
         boolean hasLow() { return !segments.isEmpty(); }
@@ -215,6 +257,10 @@ final class HistoryStore {
     static String summaryCsv(List<Session> sessions) { return HistoryExporter.summaryCsv(sessions); }
 
     static String shortPkg(String pkg) { return HistoryExporter.shortPkg(pkg); }
+
+    static String anomalyText(Session s) { return HistoryExporter.anomalyText(s); }
+
+    static String lowRangesText(Session s, int max) { return HistoryExporter.lowRangesText(s, max); }
 
     static String detailName(String date, String pkg, boolean lowOnly) {
         return HistoryExporter.detailName(date, pkg, lowOnly);

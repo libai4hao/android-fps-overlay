@@ -4,6 +4,13 @@
 
 ## 1.8.7（2026-12-21）
 
+**性能专项第三批（1.8.7-C：TimeStats 生命周期、CSV v4 与历史完整率、历史加载单线程）**
+
+- **TimeStats 生命周期状态机**：启动不再无条件 `-enable`，空闲期保持关闭；进入游戏、A→B 切换、首轮前台探测失败回退（`fg=-1→1`）时统一走 `stats_enable`（`-enable` + `-clear`）；离开游戏只 `-disable` 一次（AOSP disable 不清累计计数，不在离开时 `-clear`，清零留到下次进入）；`collect=off` 显式 `-disable` 恰好一次且 `cleanup()` 不重复；`cleanup()` 仅在仍持有统计且 `fpsd.pid` 仍指向本进程时才关，接管/重启场景旧进程被 TERM 不会误关新进程刚开启的统计。空闲探测在 `/proc` 快路径确认可读（`PIDOF_OK=1` 且 `oom_score_adj` 可读）时从 10s 提速到 2s，再次进入游戏首个读数最坏约 12s → 3–4s；`dumpsys activity` 回退保持 10s。
+- **CSV v4：`mono_ms` 与 `session`**：表头十二列 `...,pkg,mono_ms,session`，`mono_ms` 为采样时 `/proc/uptime` 毫秒（64 位），`session` 为采集进程启动 Unix 秒-pid；所有数据行（含 leave/exit_game/switch）由 `csv_append` 统一补齐。`HistoryParser` / `HistoryStore` / `HistoryExporter` / `tools/lib/HistoryCsv.ps1` 按表头读取并兼容 v1–v3 老文件；明细导出把旧行补空列到 12 列。
+- **历史页采集完整率**：每局展示完整率（有有效样本的秒数 / 局时长）、有效样本 `frames/durationSec`、缺失秒数，以及采集异常（`stall` 零帧秒数、`resume` 切屏恢复次数、`session` 变化且 mono 未倒退的采集进程重启、`mono_ms` 倒退的设备重启、同 session 内墙上时间与 mono 偏差 >5s 的改时）；列表直接给出低帧区间（最多两段），局详情列全部异常与完整率。`HistorySource` 改为单线程执行器串行加载，新请求取消旧任务并用请求代号丢弃过期结果。
+- **测试与文档**：shell 256 → 275 条（TimeStats 生命周期 / 首轮探测失败回退 / 空闲 2s 探测 / 接管不误关 cleanup / CSV v4 列），Java 468 → 496 条（v4 解析长整型、完整率与缺失秒、进程重启/设备重启/改时区分、异常与低帧区间文案、导出补列），Pester 107 → 108 条（v4 字段），文档一致性 38 → 39 条；`docs/architecture.md` / `docs/testing.md` / `docs/data-format.md` / `docs/troubleshooting.md` / `README.md` 同步。
+
 **性能专项第二批（1.8.7-B：等价合并解析器、减少每拍 fork；读数、CSV 列与判定逻辑不变）**
 
 - **五个 awk 合并成两个 + 速率计算内联**：`timestats.awk` + `select_layer.awk` → `timestats_select.awk`（解析完直接按上一拍快照选层，同时写出本拍候选快照，省 2 次 fork 与快照落盘再读回）；`frame_pct.awk` + `jank_delta.awk` + 每拍窗口维护（`tail -n 10` / `mv`）→ `hist_stats.awk`（一次输出 P95 与卡顿五列并原地裁剪窗口，省 3 次 fork）；`fps_delta.awk` 的整数逻辑内联为 `fpsd.sh` 的 `calc_fps_delta`（省 1 次 fork）。每拍合计少 5 次 fork 和一次中间文件读写；部署文件从 8 个减到 5 个（2 sh + 3 awk），`start-mobile.ps1`、`pc-overlay` 启动脚本、`ShizukuBridge` 随包清单与文档同步。改前用旧实现对 82 组解析/选层夹具、1200 组速率数值、21 组窗口 P95/卡顿/裁剪做逐字段 golden 对比，结果完全一致后才删旧实现。

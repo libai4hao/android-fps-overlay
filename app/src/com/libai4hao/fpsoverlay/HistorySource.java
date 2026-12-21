@@ -16,10 +16,16 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 
 /**
  * 读 App 自己的历史目录（`files/history/fps-YYYYMMDD*.csv`），把 CSV 变成
- * {@link HistoryStore.Session} 列表。读文件与解析全在后台线程，结果回主线程。
+ * {@link HistoryStore.Session} 列表。读文件与解析在单线程后台执行器里串行进行，结果回主线程。
+ * 1.8.7-C：不再每次 load 新建 Thread；新请求会取消上一个尚未完成的任务并让过期结果作废，
+ * 快速切日期时不会堆积线程，也不会让旧请求覆盖新请求。
  *
  * 只读自己的 external files：不需要存储权限，也不受 API 30 分区存储限制。
  * 一天可能有多个文件（2MB 换号 `-2.csv`、老表头留档 `-v1.csv`），按文件名日期分组后
@@ -69,6 +75,19 @@ final class HistorySource {
             return out;
         }
     }
+
+    /** 单线程后台执行器：读历史串行化，避免快速切日期时多个线程同时读文件 */
+    private static final ExecutorService LOAD_POOL = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "fps-history");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+    /** 当前在跑/排队的最新读取任务 */
+    private static Future<?> loadFuture;
+    /** 请求代号：只有最新请求的结果允许回主线程（旧任务被取消后即使跑完也作废） */
+    private static volatile long loadGeneration;
 
     private HistorySource() { }
 
@@ -160,26 +179,34 @@ final class HistorySource {
         }
     }
 
-    static void load(final Context ctx, final String from, final String to, final Callback cb) {
+    static synchronized void load(final Context ctx, final String from, final String to, final Callback cb) {
+        final long gen = ++loadGeneration;
+        // 取消上一个任务：排队中的直接移除；正在读的通过 interrupt 让 read/loadSync 尽快退出。
+        if (loadFuture != null) loadFuture.cancel(true);
         final Handler ui = new Handler(Looper.getMainLooper());
         final Context app = ctx.getApplicationContext();
-        Thread t = new Thread(new Runnable() {
+        loadFuture = LOAD_POOL.submit(new Runnable() {
             @Override public void run() {
+                if (gen != loadGeneration) return;
                 Result r;
                 try {
                     r = loadSync(app, from, to);
                 } catch (Throwable e) {
+                    // 被新请求取消/取代：不回调，避免把中断当成读取失败弹给用户
+                    if (gen != loadGeneration || Thread.currentThread().isInterrupted()) return;
                     r = new Result(from, to, new ArrayList<HistoryStore.Session>(),
                             collecting(app), String.valueOf(e), null);
                 }
+                if (gen != loadGeneration || Thread.currentThread().isInterrupted()) return;
                 final Result fr = r;
                 ui.post(new Runnable() {
-                    @Override public void run() { cb.onLoaded(fr); }
+                    @Override public void run() {
+                        if (gen != loadGeneration) return;
+                        cb.onLoaded(fr);
+                    }
                 });
             }
-        }, "fps-history");
-        t.setDaemon(true);
-        t.start();
+        });
     }
 
     private static Result loadSync(Context ctx, String from, String to) throws Exception {
@@ -200,6 +227,7 @@ final class HistorySource {
             // 文件名排序只用于让同一天的文件聚在一起、按日期递增分组，不再代表同一天内的先后。
             List<List<String>> dayFiles = new ArrayList<List<String>>();
             for (File f : files) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException("superseded");
                 String date = dateOf(f.getName());
                 if (date == null) continue;
                 if (date.compareTo(from) < 0 || date.compareTo(to) > 0) continue;
@@ -263,15 +291,18 @@ final class HistorySource {
         return HistoryNaming.dateOf(name);
     }
 
-    private static void read(File f, List<String> out, List<String> failed) {
+    private static void read(File f, List<String> out, List<String> failed) throws InterruptedException {
         BufferedReader r = null;
         try {
             r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
             String line;
             int n = 0;
             while ((line = r.readLine()) != null && n++ < MAX_LINES_PER_FILE) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException("superseded");
                 out.add(line);
             }
+        } catch (InterruptedException e) {
+            throw e;
         } catch (Throwable t) {
             // 记进 failed，由调用方汇总成"部分读取"提示：只写日志的话，界面会把
             // "读失败"显示成"这一天只有这些对局"。
