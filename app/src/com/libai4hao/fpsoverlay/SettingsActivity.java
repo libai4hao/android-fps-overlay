@@ -222,7 +222,7 @@ public class SettingsActivity extends Activity {
         grid.setOrientation(LinearLayout.VERTICAL);
         body.addView(grid);
 
-        // ---- 显示形态：极简（只有帧率）/ 标准（加第二行）/ 图表（再加 40 拍折线）
+        // ---- 显示形态：极简（只有帧率）/ 标准（主行帧率+刷新率，加第二行）/ 图表（再加 40 拍折线）
         // 不挂在浮层上的手势里：窗口带 FLAG_NOT_TOUCHABLE，改成可点就会吃掉游戏触摸，
         // 而"不拦截触摸"是这套浮层的硬约束（见 docs/architecture.md §6）。
         body.addView(section("浮层显示"));

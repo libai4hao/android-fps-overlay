@@ -179,7 +179,7 @@ pwsh -File tests\run-tests.ps1 -Only Java    # 只 Java 纯函数
 pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 ```
 
-- Windows 上 `-Only Shell` 先找 Git Bash（`C:\Program Files\Git\bin\bash.exe`）；一块都没有时退回 `system32\bash.exe`，即 WSL 的 bash（需要 WSL 能读到仓库所在盘符）
+- Windows 上 `-Only Shell` 先通过 `wsl.exe` 跑 WSL 里的同一份 `run.sh`（自动用 `wslpath` 转路径，避免 Git Bash 的 `chmod`/`stat` 退化与慢速）；WSL 不可用或路径转换失败时才退回 Git Bash（本地 Git / `C:\Program Files\Git\bin\bash.exe`）；两者都没有时标记 Shell 未执行并返回非零
 - `-Only Java` 依次找 `JAVA_HOME`、PATH 里的 `javac`、`D:\dev\java` 等常见位置；编译只用 `-source 8 -target 8`，JDK 8 也能跑（不需要 11+，那是 `build-apk.ps1` 的要求）
 - 没有 Pester 时该组标记为"未执行"并返回非零，不会假装通过
 

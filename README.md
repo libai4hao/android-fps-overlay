@@ -181,7 +181,7 @@ docs/           原理、构建、排错、数据格式、测试；跨端运行�
 pwsh -File tests\run-tests.ps1              # 四组都跑
 pwsh -File tests\run-tests.ps1 -Only Pester # 只跑 PowerShell 侧
 pwsh -File tests\run-tests.ps1 -Only Java   # 只跑 Java 纯函数（不需要手机）
-bash tests/shell/run.sh                     # 只跑 awk/sh 侧（Git Bash 亦可）
+bash tests/shell/run.sh                     # 只跑 awk/sh 侧（Windows 请用 WSL；run-tests.ps1 会自动优先走 WSL）
 ```
 
 测试不依赖手机：`tests/fixtures/` 里放了真实的 `timestats -dump` 快照和构造的双图层快照，用来验证图层匹配（不会误取窗口层、不会命中相似包名）、多图层按帧差选层、帧差计算、越界丢弃、刷新率钳制与前台 Activity 解析。`fpsd.sh` 的主循环也在假 `dumpsys` / 假时钟下跑真脚本，覆盖退出游戏、发布失败、跨午夜、守护判活。详情见 [docs/testing.md](docs/testing.md)。

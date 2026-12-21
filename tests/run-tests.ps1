@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     四组：
-      Shell  - awk/sh 解析器单测（需要 bash；Windows 上用 Git Bash）
+      Shell  - awk/sh 解析器单测（需要 bash；Windows 优先 WSL，不可用时退回 Git Bash）
       Pester - tools/lib/Common.ps1 的纯函数单测
       Java   - Reading / PosFile 的纯函数单测（需要 JDK，不需要 android.jar 与设备）
       Docs   - 文档与代码的一致性（版本号、协议列数、状态字段、阈值）
@@ -31,11 +31,11 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $failed = @()
 
-function Find-Bash {
+function Find-GitBash {
     $c = Get-Command bash.exe -ErrorAction SilentlyContinue
     if ($c -and $c.Source -notmatch 'system32') { return $c.Source }
 
-    # Windows 自带的 system32\bash.exe 是 WSL 启动器，优先找 Git Bash
+    # Windows 自带的 system32\bash.exe 是 WSL 启动器，这里只找 Git Bash
     $git = Get-Command git.exe -ErrorAction SilentlyContinue
     if ($git) {
         $cand = Join-Path (Split-Path (Split-Path $git.Source -Parent) -Parent) 'bin\bash.exe'
@@ -44,20 +44,61 @@ function Find-Bash {
     foreach ($p in @('C:\Program Files\Git\bin\bash.exe', 'C:\Program Files (x86)\Git\bin\bash.exe')) {
         if (Test-Path -LiteralPath $p) { return $p }
     }
-    return $c
+    return $null
+}
+
+function Convert-ToWslPath([string]$winPath) {
+    $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
+    if (-not $wsl) { return $null }
+    # PowerShell 5.1 会把原生命令写到 stderr 的提示当成错误；这里只看退出码和输出
+    $oldEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $p = & $wsl.Source -e wslpath -u ($winPath -replace '\\', '/') 2>$null
+        $rc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldEap
+    }
+    if ($rc -ne 0 -or -not $p) { return $null }
+    $first = @($p)[0].ToString().Trim()
+    if ($first.StartsWith('/')) { return $first }
+    return $null
 }
 
 if ($Only -in @('All', 'Shell')) {
     Write-Host '== Shell 单测（awk / sh）==' -ForegroundColor Cyan
-    $bash = Find-Bash
-    if (-not $bash) {
-        Write-Host '   跳过：找不到 bash（Windows 装 Git for Windows 即可）' -ForegroundColor Yellow
-        $failed += 'Shell（未执行）'
-    } else {
-        $script = (Join-Path $PSScriptRoot 'shell\run.sh').Replace('\', '/')
-        & $bash $script
-        if ($LASTEXITCODE -ne 0) { $failed += 'Shell' }
+    $scriptWin = Join-Path $PSScriptRoot 'shell\run.sh'
+    $onWindows = [System.IO.Path]::DirectorySeparatorChar -eq '\'
+    $ran = $false
+    $shellRc = 1
+    if ($onWindows) {
+        # Windows 上 Git Bash 的 chmod/stat 退化且整轮很慢，优先用 WSL 跑同一份 run.sh
+        $wslScript = Convert-ToWslPath $scriptWin
+        if ($wslScript) {
+            $oldEap = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & wsl.exe -e bash $wslScript
+                $shellRc = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $oldEap
+            }
+            $ran = $true
+        }
     }
+    if (-not $ran) {
+        $bash = if ($onWindows) { Find-GitBash } else { $c = Get-Command bash -ErrorAction SilentlyContinue; if ($c) { $c.Source } else { $null } }
+        if (-not $bash) {
+            Write-Host '   跳过：找不到 bash（Windows 请启用 WSL，或安装 Git for Windows）' -ForegroundColor Yellow
+            $failed += 'Shell（未执行）'
+        } else {
+            $script = if ($onWindows) { $scriptWin.Replace('\', '/') } else { $scriptWin }
+            & $bash $script
+            $shellRc = $LASTEXITCODE
+            $ran = $true
+        }
+    }
+    if ($ran -and $shellRc -ne 0) { $failed += 'Shell' }
 }
 
 if ($Only -in @('All', 'Pester')) {
