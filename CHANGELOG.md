@@ -4,6 +4,11 @@
 
 ## 1.8.7（2026-12-21）
 
+**性能专项第二批（1.8.7-B：等价合并解析器、减少每拍 fork；读数、CSV 列与判定逻辑不变）**
+
+- **五个 awk 合并成两个 + 速率计算内联**：`timestats.awk` + `select_layer.awk` → `timestats_select.awk`（解析完直接按上一拍快照选层，同时写出本拍候选快照，省 2 次 fork 与快照落盘再读回）；`frame_pct.awk` + `jank_delta.awk` + 每拍窗口维护（`tail -n 10` / `mv`）→ `hist_stats.awk`（一次输出 P95 与卡顿五列并原地裁剪窗口，省 3 次 fork）；`fps_delta.awk` 的整数逻辑内联为 `fpsd.sh` 的 `calc_fps_delta`（省 1 次 fork）。每拍合计少 5 次 fork 和一次中间文件读写；部署文件从 8 个减到 5 个（2 sh + 3 awk），`start-mobile.ps1`、`pc-overlay` 启动脚本、`ShizukuBridge` 随包清单与文档同步。改前用旧实现对 82 组解析/选层夹具、1200 组速率数值、21 组窗口 P95/卡顿/裁剪做逐字段 golden 对比，结果完全一致后才删旧实现。
+- **测试与文档**：shell 251 → 256 条（选层快照写出、合并后 P95/卡顿五列、窗口裁剪、分桶推 hz），Java 468 条、Pester 107 条、文档一致性 38 条；`docs/architecture.md` / `docs/testing.md` / `docs/data-format.md` / `docs/troubleshooting.md` / `README.md` 同步，并补上 Windows 本地 shell 单测优先用 WSL 的说明。
+
 **性能专项第一批（1.8.7-A：采集侧观测与轮询节奏；读数、CSV 列与判定逻辑不变）**
 
 - **采集脚本每 60 秒记一行健康统计**：`fpsd.log` 新增 `HH:MM:SS stat <窗口>ms: n=… exp=… valid=… missed=… dump_to=… dump_err=… parse_err=… csv_err=… nolayer=… cycle_max=…ms cycle_avg=…ms dump_avg=…ms parse_avg=…ms calc_avg=…ms write_avg=…ms cpu=…%`（离开游戏时不足 60 秒的残窗也结算一条；空闲期不写）。`dumpsys SurfaceFlinger --timestats -dump` 改为先落 tmpfs（`/data/local/tmp/fpsd-dump.tmp`）再解析，按退出码区分超时（124 → `dump_to`）、dump 自身失败（`dump_err`）与解析器非 0 退出（`parse_err`）；两份 CSV 写失败计入 `csv_err`；`missed` 数锚点跳过的槽位。`cpu` 取 `/proc/<pid>/stat` 的 utime+stime+cutime+cstime（含已回收子进程）折算单核百分比，读不到写 `-`。口径说明：`dumpsys cpuinfo` 不计每拍的短命子进程，1.8.5 基线复算里 fpsd 父进程列均值 3.055%、awk 子进程列 40/40 为 0.0%，只能当父进程近似值；`stat` 行的 `cpu` 与 1.8.2 真机 jiffies 测量同口径。

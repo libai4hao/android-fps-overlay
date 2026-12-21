@@ -6,7 +6,7 @@
 
 | 层 | 位置 | 依赖 | 覆盖内容 |
 | --- | --- | --- | --- |
-| awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、读数选择跨端契约（与 Java 共用 TSV）、脚本语法与换行 |
+| awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、窗口 P95 与卡顿（1.8.7-B 合并后）、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、读数选择跨端契约（与 Java 共用 TSV）、脚本语法与换行 |
 | Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测、GitHub 发布直链 / sha256 文本 / 悬浮窗 appops 输出（1.8.0）、Shizuku 依赖清单与 libs/README 对照 / 缺件与哈希自检（1.8.2 外审复核）、`Resolve-OverlayServiceStart` 启动失败分类（1.8.5） |
 | Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界（1.8.5 补首 token 三态）、颜色分档（1.8.2）、共享目录回退、pos.txt 与 mode.txt 原子写（含可注入失败：覆盖失败不丢旧值，1.8.2 外审复核）、pos 白名单（1.8.2）、读线程轮询间隔（活跃 1000ms / 空闲 2000ms，1.8.2 引入、1.8.7 调活跃档）、样本驱动刷新判定 `OverlaySample.isNewerThan`（1.8.7）、读数选择 TSV 契约与 `OverlayLifecycle`（1.8.5）、历史切局 / 对局与前台双口径 / 大厅时长按时间跨度 / 导出文件名（含汇总文件名的筛选后缀，1.8.2）、应用内更新的版本比较 / sha256 / 大小格式（1.8.0）/ 包名与版本核对（1.8.2 外审复核）/ 状态机 `UpdateCoordinator`（1.8.5）、Android 17 Shizuku 降级文案与点击提示（1.8.2 外审复核）、窗口几何统一同步与失败退避重试（1.8.4 外审复核）、`SettingsRepository` 读写（1.8.5） |
 | 真机冒烟 | `tools/start-mobile.ps1` 第 5 步、`tools/verify-device.ps1` | 一台手机 | 部署自检（进程、守护、窗口、读数新鲜度 ≤6 秒；读数是 `--` 时按设计不刷新，不判新鲜度）；回归冒烟（心跳前进、`attached`、关闭不复活、恢复） |
@@ -15,52 +15,70 @@ Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、�
 
 ## 解析器的契约
 
-`scripts/timestats.awk` 吃一次 `dumpsys SurfaceFlinger --timestats -dump` 的快照，**每个匹配图层吐一行**：
+1.8.7-B 把原来的五个 awk 合并成两个，并把速率计算内联进 `fpsd.sh` 的 `calc_fps_delta`；下面的输出契约保持不变，单测仍按契约逐字段断言。
+
+`scripts/timestats_select.awk` 一次完成"按包名解析 timestats 快照 + 挑出这一拍出帧的图层"（原 `timestats.awk` + `select_layer.awk`）。用法：
+
+```
+awk -v pkg=<目标包名，可空格分隔多个> [-v prev=<上一拍快照文件>] [-v last=<上次选中的图层id>] \
+    [-v snapout=<本拍快照写出文件>] -f timestats_select.awk < dump 文件>
+```
+
+它把**每个匹配图层**的计数与直方图写到 `snapout`（每层一行，给下一拍当 `prev`；没有候选图层时文件为空）：
 
 ```
 <图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames> <p2p 直方图|-> <d2p 直方图|->
 ```
 
-同一图层在 dump 里会按刷新率切成多块（120Hz / 60Hz），解析器逐块累加，并给出去重后的分桶串（如 `120:1588,60:48`）供下一步判断"这段时间到底跑在几 Hz"。它不决定用哪个图层 —— 一个包可能同时有多个 SurfaceView，判活跃要看两拍之间的差值。
+同一图层在 dump 里会按刷新率切成多块（120Hz / 60Hz），解析器逐块累加，并给出去重后的分桶串（如 `120:1588,60:48`）供下一步判断"这段时间到底跑在几 Hz"。
 
-`scripts/select_layer.awk` 读这一拍的图层清单（stdin/文件）和上一拍快照（`-v prev=`），吐一行：
+stdout 是选中的图层一行（十列）：
 
 ```
 <图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames> <帧差|-> <所选图层上一拍的分桶|->
 <上一拍 dropped|-> <p2p 直方图|-> <d2p 直方图|->
 ```
 
-选层规则：帧差 > 0 的 > 上一拍没有的（新图层）> 帧差为 0 的；同档比帧差、累计帧数，最后回退上次选中的图层。帧差为 `-` 表示基线待建（新图层或计数器被 `-clear` 重置），调用方只记基线、不出读数，此时第 7、8 列也是 `-`。第 7 列存在的意义是：换图层那一拍，调用方需要的基线是**同一图层**上一次的分桶，而不是上一拍选中的那个图层的，这样切层不丢样本；第 8 列同理，给同一图层上一拍的累计丢帧，用来算这一秒的增量。最后两列是选中图层本拍的直方图，原样透传给滑动窗口，不参与选层。卡顿帧不在这里算（1.7.9 起）：它需要两拍直方图的差，由下面的 `jank_delta.awk` 从窗口文件里取。
+选层规则：帧差 > 0 的 > 上一拍没有的（新图层）> 帧差为 0 的；同档比帧差、累计帧数，最后回退上次选中的图层。帧差为 `-` 表示基线待建（新图层或计数器被 `-clear` 重置），调用方只记基线、不出读数，此时第 7、8 列也是 `-`。第 7 列存在的意义是：换图层那一拍，调用方需要的基线是**同一图层**上一次的分桶，而不是上一拍选中的那个图层的，这样切层不丢样本；第 8 列同理，给同一图层上一拍的累计丢帧，用来算这一秒的增量。最后两列是选中图层本拍的直方图，原样透传给滑动窗口，不参与选层。卡顿帧不在这里算（1.7.9 起）：它需要两拍直方图的差，由下面的 `hist_stats.awk` 从窗口文件里取。
 
-`scripts/jank_delta.awk` 吃 `/data/local/tmp/fpsd-hist.txt` 风格的行（`<图层id> <p2p> <d2p>`，最后一行为本拍），用 `-v id=` 指定要判的图层，吐 `<卡顿帧> <本秒新增帧数> <基准ms>`；判不出时吐一个 `-`。判不出/不算卡顿的规则：
+`scripts/hist_stats.awk` 吃 `/data/local/tmp/fpsd-hist.txt` 风格的行（`<图层id> <p2p> <d2p>`，最后一行为本拍），用 `-v id=` 指定要判的图层、`-v max=` 指定窗口行数、`-v out=` 指定裁剪写回的文件，一次输出五列：
 
-- 少于 2 行、首尾图层 id 不同（换过层）、增量为负（计数器被 `-clear` 重置）：整行 `-`
-- 先对两行**求差**，再对"这一秒的增量"套阈值：基准 = 这一秒的加权中位数，`thr = 1.5 × 基准`
+```
+<帧间隔P95|-> <上屏延迟P95|-> <卡顿帧|-> <本秒新增帧|-> <基准ms|->
+```
+
+同一次调用顺手把 `out` 重写成最近 `max` 行的窗口（原 `tail -n 10` + `mv`），分析对象就是裁剪后的这 10 行。P95 规则：窗口不足 3 拍、窗口内换过图层、直方图缺失、计数器被重置（任一份直方图出现负增量，包括首拍有、末拍整桶消失）或窗口内帧数 < 20 时对应列输出 `-`。卡顿规则：
+
+- 少于 2 行、末两行图层 id 不同（换过层）、增量为负（计数器被 `-clear` 重置）：后三列全是 `-`
+- 先对末尾两行**求差**，再对"这一秒的增量"套阈值：基准 = 这一秒的加权中位数，`thr = 1.5 × 基准`
 - 这一秒帧数 < 3（估不出中位数）时，退回窗口里剩余帧的中位数
 
-`scripts/fps_delta.awk` 吃 `d = 帧差`、`t = 毫秒`、可选 `pb` / `cb`（前后两次分桶串）或 `hz`，吐 `<fps> <note> <hz>`，或者**什么都不吐**（表示这条样本该丢弃）。丢弃规则：
+`fpsd.sh` 的 `calc_fps_delta d t pb cb [hz]`（原 `fps_delta.awk` 内联，每拍少一次 fork）把结果写到全局 `cal`（`<fps> <note> <hz>`），输入不合理时 `cal` 为空串（等价于 awk 什么都不吐）。参数含义：`d = 帧差`、`t = 毫秒`、`pb` / `cb` = 前后两次分桶串（给了 `cb` 时 `hz` 取本窗口内有新增帧的最高刷新率；没给 `cb` 时用可选的第五个参数 `hz`，供单测直喂）。丢弃与钳制规则：
 
 - `t` 不在 400–4000ms
-- 帧差为负，或算出的 fps 超过 180
+- 帧差为负、非纯数字（awk 会把字母当 0 记成 stall，内联版直接丢弃更保守），或算出的 fps 超过 180
 - fps 超过 `hz` 时钳到 `hz`，`note` 标成 `clamp`
 - 只有 0–4 帧时 `note` 为 `stall`（照常输出，计入汇总）
 
 `scripts/top_activity.awk` 吃 `dumpsys activity activities` 的输出，吐**一行**前台 Activity 记录：优先 `topResumedActivity`，为 `null` 或不存在时退回 `mResumedActivity:` / `ResumedActivity:` 等写法，都没有则不输出。
 
-这些契约是测试的锚点：只要输出格式不变，内部实现怎么改都不会惊到调用方（`fpsd.sh` 用 `set -- $res` 取值）。
+这些契约是测试的锚点：只要输出格式不变，内部实现怎么改都不会惊到调用方（`fpsd.sh` 用 `set -- $res` / `set -- $hr` 取值）。
 
 ## 覆盖的用例
 
-shell 侧（251 条，全部不需要网络）：
+本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 26 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
+
+shell 侧（256 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
 - 直方图：`present2present` / `desired2present` 压成只含非零桶的稀疏串，**原样透传**（卡顿帧不在解析器里算，1.7.9 起）；图层没有直方图时两列为 `-`
-- 同一刷新率因 `renderRate` 不同拆成多块（`120/1588 + 60/108 + 120/30`）时按刷新率合并成 `120:1618,60:108`，只有 60Hz 块在涨时 `fps_delta.awk` 必须判成 60；老 ROM 缺 `displayRefreshRate` 时刷新率记 0，列数不能少
+- 同一刷新率因 `renderRate` 不同拆成多块（`120/1588 + 60/108 + 120/30`）时按刷新率合并成 `120:1618,60:108`，只有 60Hz 块在涨时 `calc_fps_delta` 必须判成 60（由前后分桶推 hz）；老 ROM 缺 `displayRefreshRate` 时刷新率记 0，列数不能少
 - 双图层：旧实例累计 50000、已停止出帧，当前实例累计 180 → 选当前实例；窗口层（不带 SurfaceView）不进候选
 - 新图层未出现在上一拍 → 选中它且帧差为 `-`、第 7 列也是 `-`；首拍无基线 → 退回累计帧数最多的图层
 - 上一拍 `dropped` 随选中图层带出（算增量用）；老格式快照缺 `dropped` 列时输出 `-` 而不是 0
-- 卡顿帧（`jank_delta.awk`）：30fps 锁帧、`averageFPS` 从 29.9 漂到 30.1 的两拍 → 这一秒 0 帧卡顿（旧实现的复现场景，会报 40 帧 / 133%）；120fps 正常出帧 → 0；30 个 8ms 帧里 5 帧掉到 100ms → 5；只有一拍、两拍图层不同、计数被重置 → `-`；这一秒只有 2 帧时退回窗口中位数
+- 卡顿帧（`hist_stats.awk`）：30fps 锁帧、`averageFPS` 从 29.9 漂到 30.1 的两拍 → 这一秒 0 帧卡顿（旧实现的复现场景，会报 40 帧 / 133%）；120fps 正常出帧 → 0；30 个 8ms 帧里 5 帧掉到 100ms → 5；只有一拍、两拍图层不同、计数被重置 → `-`；这一秒只有 2 帧时退回窗口中位数
+- 合并后的解析器（1.8.7-B）：一次 `timestats_select.awk` 调用同时给出选中图层行并写出本拍候选快照（双图层 2 行；包名不匹配时快照为空）；`hist_stats.awk` 一次调用同时返回 P95 与卡顿五列（`33 10 190 1090 16.0`），12 行输入被裁剪成最近 10 行且裁掉最旧两行；`calc_fps_delta` 由分桶推 hz 的两条用例（仅低刷在涨按 60、高刷在涨钳到 120、空分桶不钳制）
 - 计数器被重置（帧差为负）→ 帧差记 `-`，不出读数
 - 三拍端到端：冷启动建基线 → 图层切换（帧差 120，第 7 列给出 `120:60`，这一拍直接出读数）→ 同图层出读数 `120 ok 120`
 - P95 窗口：首末两拍差分把 P95 落在正确桶（33ms / 20ms）；不足 3 拍、窗口内换层、计数器重置、帧数太少、缺直方图都输出 `-`；首拍有、末拍整桶消失的计数器重置必须判窗口无效（旧版只遍历末拍存在的桶，会把它当成正常增量算出错的 P95），末拍新出现的桶不算负增量
@@ -82,6 +100,7 @@ shell 侧（251 条，全部不需要网络）：
 - 换游戏的第二种形态（1.7.7）：A 玩着直接切到 B（假 `dumpsys` 在 `SWITCH_PKG_AT` 之后改报第二个包、图层 id 也换）——`switch` 标记恰好一条、标记里的 `pkg` 是离开的那个包、标记之前的 `ok` 行标旧包而之后标新包、切换时 `-clear` 一次（加上进入那一次共 2 次）、切换后基线重建并照常出数、日志里有"切换目标"一行
 - 温度列（第 5 列）与来源（第 6 列）：白名单命中 `battery`（27900 → 27，来源 `BAT`）、低温不放大（8500 → 8，旧版会算成 85）、白名单全没命中时退到 `batt_therm`（31500 → 31，仍是 `BAT`）、**有电池节点时 `socd` 不抢**（同机有 `battery` 与 `socd` 时取电池的 27）、**电池节点缺席但 `dumpsys battery` 读得到时用电池温度而不是 CPU 节点**（`31 BAT`）、**电池节点在但读数无效（`-273000` / `0` / 空文件）时继续回退**——`dumpsys battery` 有值就用它（`31 BAT`），它也没有才退 SoC / CPU（`45 CPU`；1.7.11 修）、电池什么都读不到才退 SoC / CPU 并如实标来源（`socd` → `46 SOC`、`cpuss-0` → `45 CPU`）、只有皮肤温度 `skin-msm-therm` 时写 `- -`（不当成任何来源）、精确名没命中时按名字兜底（`cpu-0-0-0` → `45 CPU`、`SoC_therm1` → `47 SOC`）、`0` 与 `-273000` 且没有其他来源时写 `-`；一个 thermal 节点都没有时退 `dumpsys battery`（279 → 27）、它给 0 时写 `-` 且读数仍是六列。假 sysfs 通过 `TEMP_ROOT` 注入，假 `dumpsys battery` 通过 `batt_temp` 文件设值，假 `/proc` 通过 `PROC_ROOT` 注入，都不依赖跑测试那台机器
 - TimeStats 清理时机：假 `dumpsys` 记录每次调用，离开游戏的一次运行里 `-clear` 恰好两次（进入一次、退出一次）；全程停在游戏前台的运行里只有一次（开头那次），对局中途为 0
+- 1.8.7-B 等价性验证：改前用旧五个 awk 对新脚本做过逐字段 golden 对比（82 组 timestats/选层夹具、1200 组 `fps_delta` 数值与分桶组合、21 组窗口 P95/卡顿/裁剪，覆盖 CRLF、空输入、多包名、重置与混合图层），全部一致后才删除旧实现
 - 停止采集（1.7.9）：`collect.txt` 写 `off` 后，采集侧第一拍就把 `fps.txt` 清成 `-- 0`、`SurfaceFlinger --timestats -disable` 恰好一次、一拍 `-dump` 都没有、日志留一条 `collect=off`，并且**首拍就退出**（不是跑满 30 拍）；文件不存在或写成别的值时照常采集
 - 游戏没起不再空转（1.7.9）：`pidof` 能用但一个 pid 都不给时，全程不出现 `dumpsys activity activities`，浮层仍是 `--`（以前每 10 秒 dump 一次）；`pidof` 查到进程但读不到 `oom_score_adj` 时照旧回退 dumpsys（模拟里走的就是这条）
 - 多 pid 前台（1.7.11）：`pidof` 给两个 pid、第一个 `oom_score_adj=455`、第二个 `0` 时必须判在前台（不出 dumpsys activity、照常出读数）；两个 pid 都读不到 `oom_score_adj` 时仍回退 dumpsys
@@ -100,8 +119,8 @@ shell 侧（251 条，全部不需要网络）：
 - 冻结/缺失的三个"不该动"：读数是 `--`、读数文件是空的、`pos.txt` 是 `off`，都不唤醒也不 `am start`
 - 子 shell 假象：造一个"父进程 + 它 fork 的子进程"都在匹配列表里（真的父子关系），guard 不得记"发现 2 个"，也不得杀掉父进程
 - 读数选择跨端契约（1.8.5）：`tests/shell/run.sh` 抽出 `fpsd_guard.sh` 的 `file_mtime` / `file_age` / `reading_active`，逐行跑 `tests/contracts/reading_selection.tsv`（12 个用例，夹具行数单独断言），与 Java `OverlayReader` 用同一份夹具；覆盖最新文件过期/为空/非法行时回退旧文件、精确 `--` 立即空闲、mtime 平局 tmp 优先、前导点/负数/双点等非法 token
-- 采集健康统计（1.8.7-A）：抽出 `proc_cpu_ticks()` 用假 `/proc/<pid>/stat` 验证 utime+stime+cutime+cstime 累加（comm 里带 `) ` 也能从最后一个 `) ` 之后切分）、读不到文件或字段非数字时判失败（日志 `cpu=-`）；62 拍模拟只落一个 60 秒窗口且 `stat` 行字段/计数完整（`n=60 exp=59 valid=59`，模拟时钟只在 sleep 前进所以各段耗时 0ms）；假 timeout 返回 124 计入 `dump_to` 而不算 `dump_err`（该拍空快照同时计 `nolayer=1`）；`timestats.awk` 非 0 退出计入 `parse_err`；CSV 两路不可写各计一次 `csv_err`；脚本被挂住 4 秒后锚点跳槽计入 `missed`；离开游戏时不足 60 秒的残窗也结算一条 `stat`（`stat 8000ms: n=9 exp=8 valid=7`）
-- `sh -n` 语法检查；八个设备端文件不得含 CRLF
+- 采集健康统计（1.8.7-A）：抽出 `proc_cpu_ticks()` 用假 `/proc/<pid>/stat` 验证 utime+stime+cutime+cstime 累加（comm 里带 `) ` 也能从最后一个 `) ` 之后切分）、读不到文件或字段非数字时判失败（日志 `cpu=-`）；62 拍模拟只落一个 60 秒窗口且 `stat` 行字段/计数完整（`n=60 exp=59 valid=59`，模拟时钟只在 sleep 前进所以各段耗时 0ms）；假 timeout 返回 124 计入 `dump_to` 而不算 `dump_err`（该拍空快照同时计 `nolayer=1`）；`timestats_select.awk` 非 0 退出计入 `parse_err`；CSV 两路不可写各计一次 `csv_err`；脚本被挂住 4 秒后锚点跳槽计入 `missed`；离开游戏时不足 60 秒的残窗也结算一条 `stat`（`stat 8000ms: n=9 exp=8 valid=7`）
+- `sh -n` 语法检查；五个设备端文件不得含 CRLF
 
 Pester 侧（107 条）：
 
@@ -218,7 +237,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 18. 位置命令只走 `WakeReceiver`：`MainActivity` 不许再往服务里塞 `pos`（它是 exported 的 launcher 入口，任何应用都能启动，兼作命令通道等于把"关浮层 / 改位置"开放给第三方），`WakeReceiver` 必须既 `PosFile.save` 落盘、又把 `pos` 转给服务——1.7.10 复查发现、1.7.11 收口，这条防它回潮
 19. `docs/architecture.md` 数据链路那一节写的"N 条单测"必须等于 `tests/java` 的实际用例数——这个数字长期没人回头改，读的人却会拿它当覆盖率依据
 20. `ShizukuBridge` 里那条启动命令的顺序必须保留：`pkill`(TERM) → 等旧 `fpsd` 退出 ≤3 秒（`[ $n -lt 15 ]`）→ `pkill -9` 兜底 → 再确认 ≤1 秒（`[ $m -lt 5 ]`）→ `setsid` 起守护；两个等待上限还得与 `architecture.md` 7.5 的"15 × 0.2 秒""1 秒确认"对得上。这条是 1.7.11 复审的教训：`pkill -9` 被顺手删掉后编译照过、单测全绿，只在真机点「启动采集」时表现为"6 秒没心跳"
-21. PC 端浮窗启动脚本（`tools/pc-overlay/手机帧率显示_启动.ps1`）必须推齐 `scripts/` 下 8 个设备端文件（2 个 sh + 6 个 awk，少一个 `fpsd.sh` 就会在解析器自检处退出），`pkill` / `pgrep` 必须锚定整行（`^sh /data/local/tmp/fpsd\.sh$`，宽匹配会杀掉或数到执行命令的 `sh -c` 自己），README 必须提到 `tools/pc-overlay/`。这条是 2026-12-16 code review 的教训：新脚本只推 2 个脚本、用宽匹配，干净设备上起不来，自检还永远报"运行中"
+21. PC 端浮窗启动脚本（`tools/pc-overlay/手机帧率显示_启动.ps1`）必须推齐 `scripts/` 下 5 个设备端文件（2 个 sh + 3 个 awk，少一个 `fpsd.sh` 就会在解析器自检处退出），`pkill` / `pgrep` 必须锚定整行（`^sh /data/local/tmp/fpsd\.sh$`，宽匹配会杀掉或数到执行命令的 `sh -c` 自己），README 必须提到 `tools/pc-overlay/`。这条是 2026-12-16 code review 的教训：新脚本只推 2 个脚本、用宽匹配，干净设备上起不来，自检还永远报"运行中"
 22. `tools/`、`tests/` 下所有 `.ps1` 必须以 UTF-8 BOM 开头：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 ANSI 解码中文，直接解析报错（`check.ps1` 与 `migrate-history.ps1` 都踩过，pwsh 7 下却一切正常）
 23. README 与 `tools/pc-overlay/` 脚本清单双向一致：目录里每个 `.ps1` / `.cmd` 都要在 README 里出现，README「PC 端替代方案」一节里点名的 `.ps1` 必须真实存在（防删了旧监视器，文档还留着引用）
 24. 应用内更新（1.8.0）：清单必须有 `INTERNET` / `REQUEST_INSTALL_PACKAGES` 与只读 `UpdateProvider`（`exported=false` + `grantUriPermissions=true`），`AppUpdate` 只允许 https 且用 `parseSha256` 核对下载内容，`UpdateProvider` 只放行 `"r"` 且用 canonical 路径钉死目标；README / `architecture.md` 有说明且 README 不再声称"不申请网络权限"

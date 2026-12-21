@@ -76,7 +76,7 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
 3. **给悬浮窗权限**：设置 → 应用 → 特殊应用权限 → 悬浮窗 → 找到「帧率浮层」并打开
    （这一步多数 ROM 无法用 adb 授予，必须手动点一次）
 4. **一键部署**：双击 `tools/start-mobile.cmd`
-   脚本会自动找到 adb 和设备，推送 8 个设备端文件（2 个 shell 脚本 + 6 个 awk 解析器）、起守护、拉起浮层并自检
+   脚本会自动找到 adb 和设备，推送 5 个设备端文件（2 个 shell 脚本 + 3 个 awk 解析器）、起守护、拉起浮层并自检
    自检不只看"东西在不在"：读数还要格式合法、6 秒内更新过；连更新时间都取不到时按"未知"处理，同样不算通过。失败会以退出码 1 指出卡在哪一项
 5. **进游戏**：屏幕左上角出现小数字；退到桌面或读数失效（超过 6 秒没更新）浮层自动隐藏
 
@@ -91,7 +91,7 @@ keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 ad
 `tools/pc-overlay/` 下有一套不经 App、只用 adb 读 `dumpsys SurfaceFlinger --timestats` 的脚本，适合只想在电脑上看帧率的情况（目标包默认 `com.tencent.tmgp.dfm`，用 `-Package` 可改）：
 
 - **置顶浮窗**：双击 `tools/pc-overlay/启动帧率浮窗.cmd`（即 `dfm-fps-overlay.ps1`），1 秒一拍，显示 FPS / 刷新率 / 5% 低帧 / 抖动% / 大核频率 / 电池温度与最近 180 秒曲线；CSV 默认追加到 `tools/pc-overlay/fps-logs/fps-YYYYMMDD.csv`（跨午夜自动换新文件），窗口位置记在同目录（运行态，不入库）。`-Console` 走纯命令行，`-Csv` 指定 CSV，`-Serial` 指定设备。原先另放的旧版监视器已并入本脚本并删除，只保留这一套。
-- **一键部署 + 拉起 App**：双击 `tools/pc-overlay/启动手机帧率显示.cmd`（即 `手机帧率显示_启动.ps1`），与 `tools/start-mobile.cmd` 等价（精简版）：推 `scripts/` 下 8 个设备端文件（2 个 sh + 6 个 awk）到 `/data/local/tmp`，重启采集与守护，再静默拉起浮层 App。可传 `-Serial` 或 `-Wireless <ip:端口>`。
+- **一键部署 + 拉起 App**：双击 `tools/pc-overlay/启动手机帧率显示.cmd`（即 `手机帧率显示_启动.ps1`），与 `tools/start-mobile.cmd` 等价（精简版）：推 `scripts/` 下 5 个设备端文件（2 个 sh + 3 个 awk）到 `/data/local/tmp`，重启采集与守护，再静默拉起浮层 App。可传 `-Serial` 或 `-Wireless <ip:端口>`。
 
 浮窗与启动脚本查找 adb 的顺序一致：`-Adb` → `ADB_PATH` 环境变量 → `PATH` → 常见安装目录（`%LOCALAPPDATA%\Android\Sdk\platform-tools` 等）。
 
@@ -146,11 +146,8 @@ libs/           第三方纯字节码依赖：Shizuku 的四个 classes.jar（�
 scripts/        推到手机 /data/local/tmp 后常驻
   fpsd.sh         采集：读 timestats → 写共享文件 + CSV（含丢帧/卡顿/P95），另写采集心跳
   fpsd_guard.sh   看护：进程不在 / 心跳停了就重启，去重后回读确认
-  timestats.awk   解析一次 timestats 快照，取出所有候选 SurfaceView 图层的计数与直方图
-  select_layer.awk 用两拍之间的帧差挑出当前出帧的图层
-  fps_delta.awk   由帧差与耗时算速率，做区间过滤与钳制
-  jank_delta.awk  两拍直方图先求差、再对增量套阈值，算这一秒的卡顿帧
-  frame_pct.awk   窗口首末两拍直方图差分，算帧间隔 / 上屏延迟的 P95
+  timestats_select.awk 解析 timestats 快照，直接按两拍帧差挑出当前出帧的图层（1.8.7-B 合并）
+  hist_stats.awk   一次算窗口首末差分 P95 与这一秒卡顿帧，并把直方图窗口裁剪到最近 10 行
   top_activity.awk 从 dumpsys activity 里取前台 Activity（topResumedActivity 优先）
 tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
   lib/Common.ps1  兼容加载入口（dot-source 下面 5 个主题文件）

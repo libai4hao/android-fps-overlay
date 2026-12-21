@@ -60,8 +60,7 @@ final class ShizukuBridge {
      */
     static final String[] SCRIPTS = {
             "fpsd.sh", "fpsd_guard.sh",
-            "timestats.awk", "select_layer.awk", "fps_delta.awk", "top_activity.awk", "frame_pct.awk",
-            "jank_delta.awk"
+            "timestats_select.awk", "hist_stats.awk", "top_activity.awk"
     };
 
     private ShizukuBridge() { }

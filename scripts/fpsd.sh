@@ -53,13 +53,13 @@ TARGET_PKG=com.tencent.tmgp.dfm
 PKG_DEFAULT=${TARGET_PKG%% *}
 # 浮层 App 包名，同时决定共享文件目录
 APP_PKG=com.libai4hao.fpsoverlay
-# 六个解析器（与脚本一起推到 /data/local/tmp）
-AWK_PARSE=/data/local/tmp/timestats.awk
-AWK_SEL=/data/local/tmp/select_layer.awk
-AWK_FPS=/data/local/tmp/fps_delta.awk
+# 三个 awk 解析器（与脚本一起推到 /data/local/tmp）。
+# 1.8.7-B：原来的 timestats + select_layer 合并成 timestats_select（解析完直接选层），
+# frame_pct + jank_delta 合并成 hist_stats（同时把窗口裁剪回 HIST），fps_delta 的整数
+# 逻辑内联成 shell 函数 calc_fps_delta——每拍少 5 次 fork 和一次中间文件读写。
+AWK_TS=/data/local/tmp/timestats_select.awk
 AWK_ACT=/data/local/tmp/top_activity.awk
-AWK_PCT=/data/local/tmp/frame_pct.awk
-AWK_JANK=/data/local/tmp/jank_delta.awk
+AWK_HIST=/data/local/tmp/hist_stats.awk
 # 温度：按 thermal_zone 的 type 匹配，顺序即优先级，只在 1–120℃ 之间认。
 # 真机（PKG110 / Android 17）有 100+ 个 zone，读数里混着 0 和 -273000（传感器未接）。
 # 名字因厂商而异：高通常见 battery / cpuss-0 / skin-msm-therm，MTK 常见 mtktsbattery /
@@ -138,7 +138,7 @@ COLLECT="$D/collect.txt"
 # 上一拍的解析结果（每个图层一行），用来算帧差、挑这一秒在出帧的图层
 SNAP=/data/local/tmp/fpsd-snap.txt
 SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
-# 1.8.7：dump 先落 tmpfs 再交给 timestats.awk，才能拿到 dumpsys/timeout 的退出码——
+# 1.8.7：dump 先落 tmpfs 再交给 timestats_select.awk，才能拿到 dumpsys/timeout 的退出码——
 # 124 = 超时（真机偶发 timestats 锁被占满），其它非 0 = dump 自身失败；都记进 fpsd.log
 # 的 stat 行。tmpfs 上多写一份 1MB 文件只是内存拷贝，不碰 flash。
 DUMPT=/data/local/tmp/fpsd-dump.tmp
@@ -213,6 +213,60 @@ update_zeros() {
   esac
 }
 
+# 由帧差与耗时算速率、做区间过滤/钳制/刷新率判定（原 fps_delta.awk 内联，1.8.7-B 省一次 fork）。
+# 入参：$1=帧差 d  $2=耗时毫秒 t  $3=上一拍分桶 pb  $4=本拍分桶 cb
+#       $5=可选：cb 为空时直接采用的刷新率（原 -v hz= 口径，单测用；生产路径不传）
+# 结果放全局 cal（"<fps> <note> <hz>"），输入不合理时 cal 为空串（与 awk 无输出等价）：
+#   - t 不在 400–4000ms、d 非数字/负数、舍入后 fps>180 都算脏数据丢弃
+#   - cb 非空时 hz 取"本窗口内有新增帧的最高刷新率"：帧数没变的高刷桶说明这段时间其实跑在低刷上
+#   - 0–4 帧记 stall；fps>hz 时钳制到 hz 并记 clamp
+# 用前缀 _cfd_ 的全局变量而不用 local：fpsd.sh 要满足 shellcheck -s sh（POSIX 无 local）。
+calc_fps_delta() {
+  cal=""
+  _cfd_d=$1; _cfd_t=$2; _cfd_pb=$3; _cfd_cb=$4
+  case "$_cfd_d" in ''|*[!0-9]*) return 0 ;; esac
+  case "$_cfd_t" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$_cfd_t" -ge 400 ] && [ "$_cfd_t" -le 4000 ] || return 0
+  [ "$_cfd_d" -ge 0 ] || return 0
+  # 原 awk 的 int(d*1000/t + 0.5)，对非负整数等价于 (d*1000 + t/2)/t（t 奇偶都一致）
+  _cfd_fps=$(( (_cfd_d * 1000 + _cfd_t / 2) / _cfd_t ))
+  [ "$_cfd_fps" -le 180 ] || return 0
+  _cfd_hz=${5:-0}
+  case "$_cfd_hz" in ''|*[!0-9]*) _cfd_hz=0 ;; esac
+  if [ -n "$_cfd_cb" ]; then
+    _cfd_hz=0
+    _cfd_rest=$_cfd_cb
+    while [ -n "$_cfd_rest" ]; do
+      _cfd_item=${_cfd_rest%%,*}
+      case "$_cfd_rest" in *,*) _cfd_rest=${_cfd_rest#*,} ;; *) _cfd_rest="" ;; esac
+      _cfd_k=${_cfd_item%%:*}; _cfd_v=${_cfd_item#*:}
+      case "$_cfd_k" in ''|*[!0-9]*) continue ;; esac
+      case "$_cfd_v" in ''|*[!0-9]*) continue ;; esac
+      _cfd_old=0
+      _cfd_p=$_cfd_pb
+      while [ -n "$_cfd_p" ]; do
+        _cfd_pi=${_cfd_p%%,*}
+        case "$_cfd_p" in *,*) _cfd_p=${_cfd_p#*,} ;; *) _cfd_p="" ;; esac
+        case "$_cfd_pi" in
+          "$_cfd_k":*)
+            _cfd_ov=${_cfd_pi#*:}
+            case "$_cfd_ov" in ''|*[!0-9]*) _cfd_ov=0 ;; esac
+            _cfd_old=$_cfd_ov
+            break ;;
+        esac
+      done
+      if [ "$_cfd_v" -gt "$_cfd_old" ] && [ "$_cfd_k" -gt "$_cfd_hz" ]; then _cfd_hz=$_cfd_k; fi
+    done
+  fi
+  _cfd_note=ok
+  [ "$_cfd_fps" -lt 5 ] && _cfd_note=stall
+  if [ "$_cfd_hz" -gt 0 ] && [ "$_cfd_fps" -gt "$_cfd_hz" ]; then
+    _cfd_fps=$_cfd_hz
+    _cfd_note=clamp
+  fi
+  cal="$_cfd_fps $_cfd_note $_cfd_hz"
+}
+
 mkdir -p "$D" "$LOGDIR" "$HISTDIR" 2>/dev/null
 
 # pidof 可用时，"查不到进程"就是"目标应用没在跑"，可以直接判不在前台、不必 dump activity。
@@ -235,8 +289,8 @@ perm_fix
 renice 10 $$ >/dev/null 2>&1
 
 # 解析器缺失时直接退出，避免每秒钟静默空转
-if [ ! -f "$AWK_PARSE" ] || [ ! -f "$AWK_SEL" ] || [ ! -f "$AWK_FPS" ] || [ ! -f "$AWK_ACT" ] || [ ! -f "$AWK_PCT" ] || [ ! -f "$AWK_JANK" ]; then
-  echo "$(date +%T) missing awk parser: $AWK_PARSE / $AWK_SEL / $AWK_FPS / $AWK_ACT / $AWK_PCT / $AWK_JANK" >> "$SLOG"
+if [ ! -f "$AWK_TS" ] || [ ! -f "$AWK_ACT" ] || [ ! -f "$AWK_HIST" ]; then
+  echo "$(date +%T) missing awk parser: $AWK_TS / $AWK_ACT / $AWK_HIST" >> "$SLOG"
   exit 1
 fi
 
@@ -924,7 +978,7 @@ while true; do
   fi
 
   # 只取带 SurfaceView 的图层：窗口层只在 UI 变化时出帧，会把数字拉得很低。
-  # timestats.awk 报出所有候选图层的累计值，select_layer.awk 用上一拍快照的差值挑出
+  # timestats_select.awk 报出本拍候选图层，并用上一拍快照的差值挑出
   # 这一秒还在出帧的那个：累计帧数最多的图层可能是已经停止出帧的旧实例（Activity 重建、
   # ROM 保留旧统计），按总量挑会一直锁死在它上面。
   #
@@ -951,7 +1005,13 @@ while true; do
   if [ "$drc" = "124" ]; then st_dumpto=$((st_dumpto + 1))
   elif [ "$drc" != "0" ]; then st_dumperr=$((st_dumperr + 1))
   fi
-  snap=$(awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE" "$DUMPT")
+  # 1.8.7-B：解析与选层合并成一次 awk（timestats_select.awk）——
+  # 它读本拍 dump 与上一拍快照，直接输出选中的图层行，并把本拍候选快照写进 SNAPT。
+  # 是否有候选图层看 SNAPT 是否非空（等价于旧流程 timestats 输出非空）。
+  : > "$SNAPT" 2>/dev/null
+  prev_arg=""
+  [ -f "$SNAP" ] && prev_arg=$SNAP
+  res=$(awk -v pkg="$TARGET_PKG" -v prev="$prev_arg" -v last="$previd" -v snapout="$SNAPT" -f "$AWK_TS" "$DUMPT")
   prc=$?
   if [ "$prc" != "0" ]; then st_parseerr=$((st_parseerr + 1)); fi
   now_ms; parse_end=$ms_now
@@ -964,19 +1024,14 @@ while true; do
   # （第 5 列只进 CSV 不进计算；第 6 列为 - 表示上一拍没有这个图层，基线待建）
   id=""; bk=""; avg=""; df=""; pb=""
   dropped=""; pdropped=""; cp2p=""; cd2p=""
-  if [ -n "$snap" ]; then
-    printf '%s\n' "$snap" > "$SNAPT"
-    # 第一拍没有上一份快照，别把不存在的路径丢给 awk（有的 awk 会往 stderr 抱怨）
-    prev_arg=""
-    [ -f "$SNAP" ] && prev_arg=$SNAP
-    res=$(awk -v prev="$prev_arg" -v last="$previd" -f "$AWK_SEL" "$SNAPT")
-    if [ -n "$res" ]; then
-      # shellcheck disable=SC2086  # 故意按空格分词
-      set -- $res
-      id=$1; bk=$3; avg=$4; dropped=$5; df=$6; pb=$7
-      # 两位数位置参数必须带花括号：$10 在 sh 里是"$1 后面跟 0"
-      pdropped=$8; cp2p=$9; cd2p=${10}
-    fi
+  snap_has=""
+  [ -s "$SNAPT" ] && snap_has=1
+  if [ -n "$snap_has" ] && [ -n "$res" ]; then
+    # shellcheck disable=SC2086  # 故意按空格分词
+    set -- $res
+    id=$1; bk=$3; avg=$4; dropped=$5; df=$6; pb=$7
+    # 两位数位置参数必须带花括号：$10 在 sh 里是"$1 后面跟 0"
+    pdropped=$8; cp2p=$9; cd2p=${10}
   fi
 
   # 基线按图层各取各的（第 7 列就是这个图层上一拍的分桶），所以换图层那一拍也能直接
@@ -989,8 +1044,8 @@ while true; do
   if [ -n "$id" ] && [ "$df" != "-" ] && [ -n "$pb" ] && [ "$pb" != "-" ] && [ "$prevt" -gt 0 ]; then
     zarg=$df
     t=$((dump_at - prevt))
-    # 合法性与钳制都在 fps_delta.awk 里，非法样本不输出
-    cal=$(awk -v d="$df" -v t="$t" -v pb="$pb" -v cb="$bk" -f "$AWK_FPS")
+    # 合法性与钳制都在 calc_fps_delta 里，非法样本 cal 为空
+    calc_fps_delta "$df" "$t" "$pb" "$bk"
     if [ -n "$cal" ]; then
       # shellcheck disable=SC2086  # 同上
       set -- $cal
@@ -1023,8 +1078,8 @@ while true; do
       fi
 
       # 帧间隔 / 上屏延迟的 P95：维护最近 10 拍的直方图窗口，首末两拍差分。
-      # 窗口不足 3 拍（刚启动/刚换层）或图层变了，frame_pct.awk 会输出 - -。
-      # 换图层时先把窗口清掉：剩下的是上一条累计曲线，frame_pct 因为首末图层不同
+      # 窗口不足 3 拍（刚启动/刚换层）或图层变了，hist_stats 会输出 - -。
+      # 换图层时先把窗口清掉：剩下的是上一条累计曲线，P95 因为首末图层不同
       # 会一直给 -，等窗口自然滚完要 10 秒（Activity 重建后每次都要白等一轮）。
       # 判断用"窗口里记的图层"而不是 previd：previd 在换层那一拍就更新了，比窗口早一拍。
       if [ -n "$id" ] && [ "$id" != "$hist_id" ]; then
@@ -1037,22 +1092,16 @@ while true; do
       ip95="-"; lp95="-"
       if [ -n "$cp2p" ] && [ "$cp2p" != "-" ]; then
         echo "$id $cp2p $cd2p" >> "$HIST" 2>/dev/null
-        # 无条件重写最后 10 行，不用先 wc 数行数：这是每秒一次的热路径，少一次 fork
-        tail -n "$HIST_MAX" "$HIST" > "$HIST.tmp" 2>/dev/null &&
-          mv -f "$HIST.tmp" "$HIST" 2>/dev/null
-        pr=$(awk -f "$AWK_PCT" "$HIST" 2>/dev/null)
-        if [ -n "$pr" ]; then
-          # shellcheck disable=SC2086  # 故意按空格分词：两个字段
-          set -- $pr; ip95=$1; lp95=$2
-        fi
-        # 卡顿帧：先对相邻两拍的 p2p 直方图求差，再对这一秒的增量套阈值（1.5×这一秒的中位数）。
-        # 不能像 1.7.6–1.7.8 那样拿"累计直方图 + 累计 averageFPS 推的阈值"再相减：阈值漂过
-        # 桶边界时整桶历史帧一次性进出，会凭空冒出几十个卡顿帧（30fps 锁帧实测 133%）。
-        jr=$(awk -v id="$id" -f "$AWK_JANK" "$HIST" 2>/dev/null)
-        if [ -n "$jr" ]; then
-          # shellcheck disable=SC2086  # 故意按空格分词：卡顿帧 / 新增帧数 / 基准
-          set -- $jr
-          [ "$1" != "-" ] && jcol=$1
+        # 1.8.7-B：P95、卡顿帧（先差后套阈值，1.5×这一秒的中位数，帧数<3 时退回窗口基准）
+        # 与窗口裁剪（只留最近 HIST_MAX 行）一次 awk 完成。输出五列：
+        #   <帧间隔P95|-> <上屏延迟P95|-> <卡顿帧|-> <本秒新增帧|-> <基准ms|->
+        # 原先这里是 tail|mv + frame_pct + jank_delta 三个进程。
+        hr=$(awk -v id="$id" -v max="$HIST_MAX" -v out="$HIST" -f "$AWK_HIST" "$HIST" 2>/dev/null)
+        if [ -n "$hr" ]; then
+          # shellcheck disable=SC2086  # 故意按空格分词：五个字段
+          set -- $hr
+          ip95=$1; lp95=$2
+          [ "$3" != "-" ] && jcol=$3
         fi
       fi
 
@@ -1109,7 +1158,7 @@ while true; do
   update_zeros "$zarg"
 
   # 本拍快照留档给下一拍算帧差；没有匹配到图层就清掉，避免下一拍拿旧基线乱减
-  if [ -n "$snap" ]; then
+  if [ -n "$snap_has" ]; then
     mv -f "$SNAPT" "$SNAP" 2>/dev/null
     previd=$id; prevt=$dump_at
     nolayer=0

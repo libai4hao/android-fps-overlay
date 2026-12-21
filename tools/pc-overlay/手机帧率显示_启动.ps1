@@ -5,7 +5,7 @@
 # 设备：默认取 adb devices 里的第一台；有无线调试就传 -Wireless，插着线就传 -Serial
 # adb：按 -Adb -> ADB_PATH 环境变量 -> PATH -> 常见安装位置 的顺序查找
 #
-# 与 tools/start-mobile.ps1 等价（精简版）：推 scripts/ 下 8 个设备端文件到 /data/local/tmp，
+# 与 tools/start-mobile.ps1 等价（精简版）：推 scripts/ 下 5 个设备端文件到 /data/local/tmp，
 # 重启采集与守护，再以静默模式拉起浮层 App。设备端脚本里路径写死 /data/local/tmp，
 # 这里不再提供 -Remote。
 
@@ -24,12 +24,11 @@ $pkg = 'com.libai4hao.fpsoverlay'
 $fpsTxt = "/sdcard/Android/data/$pkg/files/fps.txt"
 $filesDir = "/sdcard/Android/data/$pkg/files"
 
-# 与 tools/start-mobile.ps1 同一份清单：两个 shell 脚本 + 六个 awk 解析器。
+# 与 tools/start-mobile.ps1 同一份清单：两个 shell 脚本 + 三个 awk 解析器（1.8.7-B 合并后）。
 # 少推任何一个 awk，fpsd.sh 启动时的解析器自检就会退出（干净设备上必现）。
-$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats.awk', 'select_layer.awk',
-    'fps_delta.awk', 'top_activity.awk', 'frame_pct.awk', 'jank_delta.awk')
-$remoteAwks = @('timestats.awk', 'select_layer.awk', 'fps_delta.awk',
-    'top_activity.awk', 'frame_pct.awk', 'jank_delta.awk')
+$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats_select.awk', 'hist_stats.awk',
+    'top_activity.awk')
+$remoteAwks = @('timestats_select.awk', 'hist_stats.awk', 'top_activity.awk')
 
 # 采集进程的命令行锚定匹配。宽匹配（只写 "sh /data/local/tmp/fpsd.sh"）会命中执行这条命令的
 # `sh -c` 自己：pkill -f 把自己这个 shell 杀掉（后面的 pkill guard / sleep 都不跑），

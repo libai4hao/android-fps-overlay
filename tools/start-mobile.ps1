@@ -59,8 +59,9 @@ $appPkg = 'com.libai4hao.fpsoverlay'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $fpsTxt = "/sdcard/Android/data/$appPkg/files/fps.txt"
 $fpsTxtAlt = '/data/local/tmp/fps.txt'
-$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk', 'frame_pct.awk', 'jank_delta.awk')
-$remoteAwks = @('timestats.awk', 'select_layer.awk', 'fps_delta.awk', 'top_activity.awk', 'frame_pct.awk', 'jank_delta.awk')
+# 1.8.7-B：三个 awk 解析器（timestats_select / hist_stats / top_activity）+ 两个 shell
+$remoteFiles = @('fpsd.sh', 'fpsd_guard.sh', 'timestats_select.awk', 'hist_stats.awk', 'top_activity.awk')
+$remoteAwks = @('timestats_select.awk', 'hist_stats.awk', 'top_activity.awk')
 
 Write-Host '1) 查找 adb 与设备...'
 $adb = Resolve-AdbPath -Given $Adb

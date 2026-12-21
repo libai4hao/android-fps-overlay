@@ -3,20 +3,17 @@
 #
 #   bash tests/shell/run.sh
 #
-# 覆盖三个解析器（scripts/timestats.awk、select_layer.awk、fps_delta.awk）、前台 Activity
-# 解析（scripts/top_activity.awk），以及两个 shell 脚本的语法与换行（CRLF 会让
-# #!/system/bin/sh 失效）。
+# 覆盖解析器（scripts/timestats_select.awk、scripts/hist_stats.awk）、前台 Activity
+# 解析（scripts/top_activity.awk）、fpsd.sh 内联的 calc_fps_delta，以及两个 shell 脚本的
+# 语法与换行（CRLF 会让 #!/system/bin/sh 失效）。
 
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-parse="$root/scripts/timestats.awk"
-sel="$root/scripts/select_layer.awk"
-fpsawk="$root/scripts/fps_delta.awk"
+tsawk="$root/scripts/timestats_select.awk"
+histawk="$root/scripts/hist_stats.awk"
 actawk="$root/scripts/top_activity.awk"
-pctawk="$root/scripts/frame_pct.awk"
-jankawk="$root/scripts/jank_delta.awk"
 
 pass=0
 fail=0
@@ -66,15 +63,42 @@ perm_eq() {
     eq "$1" "$2" "$3"
 }
 
-parse_of() { awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$fixtures/$1"; }
+# 1.8.7-B：timestats_select.awk 合并了原 timestats + select_layer。只验"解析出的候选快照"时
+# 把 snapout 指到临时文件，丢掉选层 stdout，等价于旧 timestats.awk 的输出。
+# $1 = pkg，$2 = 输入文件或 "-"（stdin）
+ts_only() {
+    rm -f "$tmp/p.snap"
+    awk -v pkg="$1" -v snapout="$tmp/p.snap" -f "$tsawk" "$2" >/dev/null
+    cat "$tmp/p.snap" 2>/dev/null
+}
+parse_of() { ts_only 'com.tencent.tmgp.dfm' "$fixtures/$1"; }
 
-# ---------- timestats.awk：只解析，不选图层 ----------
+# 选层入口：$1 = dump 文件，$2 = 上一拍快照（空串表示首拍），$3 = 上次选中的图层 id，$4 = pkg
+ts_sel() {
+    rm -f "$tmp/sel.snap"
+    awk -v pkg="${4:-com.tencent.tmgp.dfm}" -v prev="$2" -v last="$3" \
+        -v snapout="$tmp/sel.snap" -f "$tsawk" "$1"
+}
+
+# calc_fps_delta 是 fpsd.sh 里的内联函数（原 fps_delta.awk）：直接抠出来在子 shell 里喂输入。
+# $1=d  $2=t  $3=pb  $4=cb  $5=仅当 cb 为空时生效的默认 hz（老 awk 的 -v hz= 口径）
+fps_fn=$(sed -n '/^calc_fps_delta()/,/^}/p' "$root/scripts/fpsd.sh")
+calc_raw() {
+    sh -c '
+'"$fps_fn"'
+calc_fps_delta "$1" "$2" "$3" "$4" "$5"
+printf "%s" "$cal"' _ "$@"
+}
+calc() { calc_raw "$1" "$2" "" "" "$3"; }      # 直接指定 hz
+calc_b() { calc_raw "$1" "$2" "$3" "$4" ""; }  # 生产口径：hz 由前后分桶 pb/cb 推出
+
+# ---------- timestats_select.awk：快照解析（同原 timestats.awk 口径） ----------
 
 got=$(parse_of timestats_a.txt)
 eq '真机样本：两个刷新率桶累加' '5564 1636 120:1588,60:48 111.8 0 - -' "$got"
 
 # 卡顿帧不在这里算：累计直方图 + 漂移阈值会让整桶历史帧进出（1.7.9 修），
-# 改由 fpsd.sh 用两拍直方图求差后调用 jank_delta.awk。这里只验直方图原样透传。
+# 改由 fpsd.sh 用两拍直方图求差后调用 hist_stats.awk。这里只验直方图原样透传。
 got=$(parse_of timestats_hist.txt)
 eq '直方图原样透传、不再输出累计卡顿帧' \
    '4100 1000 120:1000 60.0 5 16:900,33:95,50:5 10:500,20:450,40:50' "$got"
@@ -92,7 +116,7 @@ done')
 eq '时间戳单调：重复的秒顺延，跨零点进位' '02:03:49 02:03:50 02:03:52 23:59:59 00:00:00 ' "$got"
 
 # 没有直方图的图层（老 ROM / 夹具裁剪）输出 -，不能被当成"空分布"参与差分
-got=$(awk -v pkg=com.tencent.tmgp.dfm -f "$parse" "$fixtures/timestats_two_layers.txt" | cut -d' ' -f6,7 | tr '\n' ' ')
+got=$(ts_only com.tencent.tmgp.dfm "$fixtures/timestats_two_layers.txt" | cut -d' ' -f6,7 | tr '\n' ' ')
 eq '缺直方图时两列都是 -' '- - - - ' "$got"
 
 # 同一图层按刷新率切块：直方图必须逐块累加。真机 2026-12-10 上最后一块是几乎不出帧的
@@ -102,32 +126,32 @@ got=$(parse_of timestats_blocks.txt)
 eq '分块直方图按桶累加' \
    '4200 1230 120:1200,60:30 117.1 1 8:1120,16:8,17:60,33:42 12:910,20:5,31:315' "$got"
 
-# 同一刷新率会因 renderRate 不同拆成多块：必须按刷新率合并成一个桶，否则 fps_delta.awk
-# 按刷新率建索引时后块覆盖前块，只有 60Hz 在涨也会被判成 120Hz。
+# 同一刷新率会因 renderRate 不同拆成多块：必须按刷新率合并成一个桶，否则下游按刷新率
+# 建索引时后块覆盖前块，只有 60Hz 在涨也会被判成 120Hz。
 got=$(parse_of timestats_dup_hz.txt | cut -d' ' -f3)
 eq '同刷新率多块按刷新率合并' '120:1618,60:108' "$got"
-got=$(awk -v d=60 -v t=1000 -v pb='120:1618,60:48' -v cb='120:1618,60:108' -f "$fpsawk")
+got=$(calc_b 60 1000 '120:1618,60:48' '120:1618,60:108')
 eq '只有 60Hz 在涨时 hz 记 60' '60 ok 60' "$got"
 # 老 ROM 没有 displayRefreshRate：刷新率记 0，列数不能少
 got=$(parse_of timestats_no_hz.txt | awk '{print NF, $3}')
 eq '缺 displayRefreshRate 时分桶列非空' '7 0:1000' "$got"
 
-got=$(sed 's/$/\r/' "$fixtures/timestats_a.txt" | awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" | cut -d' ' -f2)
+got=$(sed 's/$/\r/' "$fixtures/timestats_a.txt" | ts_only com.tencent.tmgp.dfm - | cut -d' ' -f2)
 eq 'CRLF 输入也能解析' '1636' "$got"
 
-got=$(awk -v pkg='com.tencent.tmgp.notexist' -f "$parse" "$fixtures/timestats_a.txt")
+got=$(ts_only com.tencent.tmgp.notexist "$fixtures/timestats_a.txt")
 eq '包名不匹配时无输出' '' "$got"
 
 # 多包名：空格分隔的第二个包名也要能命中（同一时刻只有一个在前台，靠帧差筛）
-got=$(awk -v pkg='com.tencent.tmgp.dfm com.example.other' -f "$parse" "$fixtures/timestats_a.txt" | cut -d' ' -f2)
+got=$(ts_only 'com.tencent.tmgp.dfm com.example.other' "$fixtures/timestats_a.txt" | cut -d' ' -f2)
 eq '多包名：列表里的包名照样命中' '1636' "$got"
 
 # 多包名仍然按边界匹配：com.tencent.tmgp.dfm.beta 不能命中 com.tencent.tmgp.dfm
 got=$(printf 'layerName = bb1 SurfaceView[com.tencent.tmgp.dfm.beta/com.x.Y]#7\ntotalFrames = 100\n' |
-      awk -v pkg='com.tencent.tmgp.dfm com.example.other' -f "$parse")
+      ts_only 'com.tencent.tmgp.dfm com.example.other' -)
 eq '多包名：相似包名仍然不算' '' "$got"
 
-got=$(printf '' | awk -v pkg='com.tencent.tmgp.dfm' -f "$parse")
+got=$(printf '' | ts_only com.tencent.tmgp.dfm -)
 eq '空输入无输出' '' "$got"
 
 # 双图层：4001 累计 50000（已停止出帧的旧实例），4002 累计 180（当前实例）
@@ -140,35 +164,40 @@ eq '窗口层（不带 SurfaceView）不进候选' '0' "$got"
 
 # 包名按边界匹配：com.example.game 不能命中 com.example.game.beta（前缀相同）与
 # com.example.game2（后缀加字符），否则同机装了相似包名的应用就会采到别人家的 SurfaceView
-got=$(awk -v pkg='com.example.game' -f "$parse" "$fixtures/timestats_pkg_boundary.txt")
+got=$(ts_only com.example.game "$fixtures/timestats_pkg_boundary.txt")
 eq '相似包名（前缀/后缀）不命中，只认完整包名' '4010 60 120:60 120.0 0 - -' "$got"
 
-# ---------- select_layer.awk：按帧差挑活跃图层 ----------
+# ---------- timestats_select.awk：按帧差挑活跃图层（合并后的选层口径） ----------
 
-got=$(awk -v prev="$fixtures/timestats_two_layers_prev.txt" -v last=4001 -f "$sel" "$tmp/two.txt")
+got=$(ts_sel "$fixtures/timestats_two_layers.txt" "$fixtures/timestats_two_layers_prev.txt" 4001)
 eq '双图层：选本秒出帧的新图层，而不是累计帧数最多的旧图层' '4002 180 120:180 120.0 0 120 120:60 0 - -' "$got"
 
-got=$(awk -v prev="$fixtures/timestats_two_layers_prev.txt" -v last=4001 -f "$sel" "$tmp/two.txt" | cut -d' ' -f5,8)
+# 合并后选层仍要把本拍全部候选图层写成快照（下一拍的 prev）；没命中时快照为空
+got=$(wc -l < "$tmp/sel.snap" | tr -d ' ')
+eq '选层同时写出本拍候选快照（供下一拍做基线）' '2' "$got"
+ts_sel "$fixtures/timestats_a.txt" '' '' 'com.tencent.tmgp.notexist' >/dev/null
+got=$(wc -c < "$tmp/sel.snap" | tr -d ' ')
+eq '没有候选图层时快照文件为空（不残留上一拍）' '0' "$got"
+
+got=$(ts_sel "$fixtures/timestats_two_layers.txt" "$fixtures/timestats_two_layers_prev.txt" 4001 | cut -d' ' -f5,8)
 eq '上一拍 dropped 随选中图层一起带出（供算增量）' '0 0' "$got"
 
-got=$(awk -v prev="$fixtures/timestats_old_only_prev.txt" -f "$sel" "$tmp/two.txt")
+got=$(ts_sel "$fixtures/timestats_two_layers.txt" "$fixtures/timestats_old_only_prev.txt" "")
 eq '新图层未出现在上一拍：选中它且帧差记 -' '4002 180 120:180 120.0 0 - - - - -' "$got"
 
-got=$(awk -v prev='' -f "$sel" "$tmp/two.txt")
+got=$(ts_sel "$fixtures/timestats_two_layers.txt" '' '')
 eq '首拍无基线：退回累计帧数最多的图层（只为建基线）' '4001 50000 120:50000 121.0 7 - - - - -' "$got"
 
 # 计数器被 -clear 重置（帧数为负差）：按基线待建处理，输出 - 而不是负数
-got=$(awk -v prev="$fixtures/timestats_reset_prev.txt" -f "$sel" "$tmp/two.txt")
+got=$(ts_sel "$fixtures/timestats_two_layers.txt" "$fixtures/timestats_reset_prev.txt" "")
 eq '帧数为负差时不出读数（帧差记 -）' '4002 180 120:180 120.0 0 - - - - -' "$got"
 
 # 老格式快照（上一拍只有四列，没有 dropped）：不能把"字段缺失"读成 0（0 是"确实没丢帧"）
 printf '4002 60 120:60 60.0\n' > "$tmp/prev_old.txt"
-got=$(awk -v prev="$tmp/prev_old.txt" -f "$sel" "$tmp/two.txt" | cut -d' ' -f5,8)
+got=$(ts_sel "$fixtures/timestats_two_layers.txt" "$tmp/prev_old.txt" "" | cut -d' ' -f5,8)
 eq '老格式快照缺 dropped 列时输出 - 而不是 0' '0 -' "$got"
 
-# ---------- fps_delta.awk ----------
-
-calc() { awk -v d="$1" -v t="$2" -v hz="$3" -f "$fpsawk"; }
+# ---------- calc_fps_delta（fpsd.sh 内联，原 fps_delta.awk） ----------
 
 eq '正常一帧不差：118/1000ms' '118 ok 120' "$(calc 118 1000 120)"
 eq '四舍五入到整数（118.75 -> 119）' '119 ok 120' "$(calc 475 4000 120)"
@@ -179,21 +208,34 @@ eq '采样间隔过长丢弃' '' "$(calc 118 5000 120)"
 eq '零帧记为卡顿' '0 stall 120' "$(calc 0 1000 120)"
 eq '异常高值丢弃' '' "$(calc 190 1000 0)"
 eq '边界 400ms 保留' '118 ok 120' "$(calc 47 400 120)"
+# 分桶推 hz：帧数没变的高刷桶不能拿来钳，只有 60Hz 在涨就按 60 算
+eq '分桶推刷新率：帧数没变的高刷桶不参与' '60 ok 60' "$(calc_b 60 1000 '120:1618,60:48' '120:1618,60:108')"
+eq '分桶推刷新率：高刷桶新增帧时钳制到高刷' '120 clamp 120' "$(calc_b 130 1000 '120:100,60:50' '120:200,60:50')"
+eq '分桶推刷新率：分桶为空时按 0 不钳制' '130 ok 0' "$(calc_b 130 1000 '' '')"
 
-# ---------- frame_pct.awk：滑动窗口直方图差分算 P95 ----------
+# ---------- hist_stats.awk：一次算 P95 + 卡顿帧，并裁剪窗口 ----------
 #
 # 直方图是累计值，必须首末两拍相减才是窗口内的分布；直接用末拍算会得到"从开机到现在"
 # 的 P95，看不出这一局的变化。
 
-win() { printf '%s\n' "$@" | awk -f "$pctawk"; }
+# 五列输出原样返回：<帧间隔P95|-> <上屏延迟P95|-> <卡顿帧|-> <新增帧|-> <基准ms|->
+hist5() {
+    printf '%s\n' "$@" > "$tmp/h.in"
+    awk -v id=42 -v max=10 -v out="$tmp/h.out" -f "$histawk" "$tmp/h.in"
+}
+# 只取 P95 两列（同旧 frame_pct.awk 用例的观察面）
+win() {
+    out=$(hist5 "$@")
+    printf '%s %s\n' "${out%% *}" "$(printf '%s' "$out" | cut -d' ' -f2)"
+}
 
 # 帧间隔：16ms 1800 帧 + 33ms 190 帧，95% 落在 33ms 桶；延迟：10ms 1000 + 20ms 900 -> 20ms
 eq '窗口差分：P95 落在正确的桶' '33 20' \
    "$(win '4100 16:800,33:100 10:400,20:500' '4100 16:1700,33:195 10:900,20:950' '4100 16:2600,33:290 10:1400,20:1400')"
 
-eq '窗口不足 3 拍不输出' '' "$(win '4100 16:1 10:1')"
+eq '窗口不足 3 拍时 P95 记 -' '- -' "$(win '4100 16:1 10:1')"
 
-eq '窗口内换过图层不输出（两条累计曲线不可比）' '' \
+eq '窗口内换过图层时 P95 记 -' '- -' \
    "$(win '4100 16:1 10:1' '4100 16:2 10:2' '4200 16:3 10:3')"
 
 eq '计数器被重置（末拍小于首拍）输出 - -' '- -' \
@@ -216,13 +258,35 @@ eq '计数器重置后旧桶整体消失：窗口无效（不是拿新桶算 P95
 eq '窗口内新增分桶不影响差分' '33 10' \
    "$(win '4100 16:800 10:400' '4100 16:1700,33:100 10:900' '4100 16:1700,33:100 10:900')"
 
-# ---------- jank_delta.awk：先差后套阈值 ----------
+# 同一次 awk 同时给出 P95 与卡顿，窗口文件被裁剪到最近 10 行
+got=$(hist5 '42 16:800 10:400' '42 16:1700,33:100 10:900' '42 16:2600,33:290 10:1400')
+eq '一次 awk 同时输出 P95 与卡顿五列' '33 10 190 1090 16.0' "$got"
+set --
+i=0
+while [ "$i" -lt 12 ]; do
+    i=$((i + 1))
+    set -- "$@" "42 16:$((i * 100)) 10:$((i * 100))"
+done
+hist5 "$@" >/dev/null
+eq '窗口裁剪：12 行输入只保留最近 10 行' '10' "$(wc -l < "$tmp/h.out" | tr -d ' ')"
+eq '窗口裁剪：裁掉的是最旧两行' '300' "$(head -n 1 "$tmp/h.out" | cut -d' ' -f2 | cut -d: -f2)"
+
+# ---------- hist_stats.awk：先差后套阈值（同原 jank_delta.awk 口径） ----------
 #
 # 1.7.6–1.7.8 的算法是"累计直方图套阈值、再两拍相减"。阈值来自累计 averageFPS，
 # 一旦漂过桶边界，整桶历史帧会一次性进/出，凭空冒出几十个卡顿帧。下面第一条就是
 # 那个复现场景（30fps 锁帧，两拍各新增 30 帧，avg 29.9 -> 30.1）。
 
-jank() { printf '%s\n' "$@" | awk -v id=42 -f "$jankawk"; }
+# 只取后三列，无法判定时还原成单个 "-"（与旧 jank_delta.awk 输出一致）
+jank() {
+    out=$(hist5 "$@")
+    set -- $out
+    if [ "$3" = "-" ]; then
+        printf '%s\n' '-'
+    else
+        printf '%s %s %s\n' "$3" "$4" "$5"
+    fi
+}
 
 eq 'avg 跨阈值不跳变：30fps 锁帧两拍全正常 -> 0 帧卡顿' '0 30 50.0' \
    "$(jank '42 33:980,50:20 10:1000' '42 33:990,50:40 10:1030')"
@@ -246,21 +310,19 @@ eq '计数器重置后不硬算（输出 -）' '-' "$(jank '42 8:1100 10:1100' '
 eq '这一秒帧数太少时退回窗口基准' '1 2 8.0' \
    "$(jank '42 8:1000 10:1000' '42 8:1100 10:1100' '42 8:1101,100:1 10:1101')"
 
-# ---------- 端到端：三拍快照 -> 选图层 -> 帧差 -> 一次读数 ----------
+# ---------- 端到端：三拍快照 -> 合并解析选层 -> 帧差 -> 一次读数 ----------
 
 # 第一拍（无基线）：4001=50000、4002=60，只能拿累计帧数建基线，不出读数
 # 第二拍：4002 增长到 180 -> 切到新图层，用第 7 列（4002 在上一拍的分桶 120:60）当基线，
 #         这一拍就能出读数，不再白丢一秒
 # 第三拍：4002 增长到 300 -> 与第二拍同图层，出读数 120
 sed 's/^totalFrames = 180$/totalFrames = 60/' "$fixtures/timestats_two_layers.txt" > "$tmp/t1.txt"
-parse_of timestats_two_layers.txt > "$tmp/t2.txt"
 sed 's/^totalFrames = 180$/totalFrames = 300/' "$fixtures/timestats_two_layers.txt" > "$tmp/t3.txt"
-awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$tmp/t1.txt" > "$tmp/t1.parsed"
-awk -v pkg='com.tencent.tmgp.dfm' -f "$parse" "$tmp/t3.txt" > "$tmp/t3.parsed"
 
-pick1=$(awk -v prev='' -f "$sel" "$tmp/t1.parsed")
-pick2=$(awk -v prev="$tmp/t1.parsed" -v last=4001 -f "$sel" "$tmp/t2.txt")
-pick3=$(awk -v prev="$tmp/t2.txt" -v last=4002 -f "$sel" "$tmp/t3.parsed")
+rm -f "$tmp/t1.snap" "$tmp/t2.snap" "$tmp/t3.snap"
+pick1=$(awk -v pkg='com.tencent.tmgp.dfm' -v prev='' -v snapout="$tmp/t1.snap" -f "$tsawk" "$tmp/t1.txt")
+pick2=$(awk -v pkg='com.tencent.tmgp.dfm' -v prev="$tmp/t1.snap" -v last=4001 -v snapout="$tmp/t2.snap" -f "$tsawk" "$fixtures/timestats_two_layers.txt")
+pick3=$(awk -v pkg='com.tencent.tmgp.dfm' -v prev="$tmp/t2.snap" -v last=4002 -v snapout="$tmp/t3.snap" -f "$tsawk" "$tmp/t3.txt")
 
 eq '冷启动：只用累计帧数建基线' '4001' "$(echo "$pick1" | cut -d' ' -f1)"
 eq '图层切换：改选新出帧的图层，帧差仍是 120' '4002 120' "$(echo "$pick2" | cut -d' ' -f1,6)"
@@ -268,14 +330,12 @@ eq '切换后保持同一图层' '4002 120' "$(echo "$pick3" | cut -d' ' -f1,6)"
 eq '第 7 列给出所选图层上一拍的分桶' '120:60' "$(echo "$pick2" | cut -d' ' -f7)"
 
 # 切层那一拍就能出读数：d 用本拍帧差，pb 用第 7 列（同一图层上一拍的分桶）
-got=$(awk -v d="$(echo "$pick2" | cut -d' ' -f6)" -v t=1000 \
-          -v pb="$(echo "$pick2" | cut -d' ' -f7)" -v cb="$(echo "$pick2" | cut -d' ' -f3)" \
-          -f "$fpsawk")
+got=$(calc_b "$(echo "$pick2" | cut -d' ' -f6)" 1000 \
+          "$(echo "$pick2" | cut -d' ' -f7)" "$(echo "$pick2" | cut -d' ' -f3)")
 eq '切层那一拍出读数（不再丢一秒）' '120 ok 120' "$got"
 
-got=$(awk -v d="$(echo "$pick3" | cut -d' ' -f6)" -v t=1000 \
-          -v pb="$(echo "$pick3" | cut -d' ' -f7)" -v cb="$(echo "$pick3" | cut -d' ' -f3)" \
-          -f "$fpsawk")
+got=$(calc_b "$(echo "$pick3" | cut -d' ' -f6)" 1000 \
+          "$(echo "$pick3" | cut -d' ' -f7)" "$(echo "$pick3" | cut -d' ' -f3)")
 eq '端到端读数与刷新率' '120 ok 120' "$got"
 
 # ---------- top_activity.awk ----------
@@ -326,9 +386,8 @@ sim_setup() {
     # 温度的假 /sys/class/thermal：默认给一个 battery 节点（27900 = 27.9℃）。
     # 真机上这个目录有 100+ 个 zone、单位各不相同，单测里必须自己造，否则读数随 CI 机器变。
     mk_zone thermal_zone0 battery 27900
-    cp "$root"/scripts/timestats.awk "$root"/scripts/select_layer.awk \
-       "$root"/scripts/fps_delta.awk "$root"/scripts/top_activity.awk \
-       "$root"/scripts/frame_pct.awk "$root"/scripts/jank_delta.awk "$s/dlt/"
+    cp "$root"/scripts/timestats_select.awk "$root"/scripts/top_activity.awk \
+       "$root"/scripts/hist_stats.awk "$s/dlt/"
     sed -e "s#/data/local/tmp#$s/dlt#g" -e "s#/sdcard#$s/sdcard#g" \
         -e "s#/proc/uptime#$s/clock_s#g" "$root/scripts/fpsd.sh" > "$s/fpsd.sh"
     # 前台判断读 $PROC_ROOT/<pid>/oom_score_adj：默认那个 pid 读不到（回退 dumpsys 分支），
@@ -1796,7 +1855,7 @@ eq '采集统计：锚点跳槽计入 missed' '1' "$got"
 
 # 解析器非 0 退出单独计入 parse_err（旧管道写法只看得到空输出，和"没图层"分不开）
 sim_setup parseerr
-printf 'BEGIN { exit 2 }\n' > "$s/dlt/timestats.awk"
+printf 'BEGIN { exit 2 }\n' > "$s/dlt/timestats_select.awk"
 sim_run parseerr - 99999999999999 1000.000 62
 got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=0 valid=0 missed=0 dump_to=0 dump_err=0 parse_err=60 csv_err=0 nolayer=60 ' || true)
 eq '采集统计：解析器非 0 退出计入 parse_err' '1' "$got"
@@ -1821,9 +1880,8 @@ done
 
 # 设备端按 LF 解析，CRLF 会让 shebang 变成 "/system/bin/sh\r"
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh" \
-         "$root/scripts/timestats.awk" "$root/scripts/select_layer.awk" \
-         "$root/scripts/fps_delta.awk" "$root/scripts/top_activity.awk" \
-         "$root/scripts/frame_pct.awk" "$root/scripts/jank_delta.awk"; do
+         "$root/scripts/timestats_select.awk" "$root/scripts/top_activity.awk" \
+         "$root/scripts/hist_stats.awk"; do
     if grep -q "$(printf '\r')" "$f"; then
         fail=$((fail + 1)); printf 'FAIL  换行检查 %s（存在 CRLF）\n' "$(basename "$f")"
     else
