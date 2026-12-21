@@ -299,6 +299,8 @@ adb shell "dumpsys SurfaceFlinger --timestats -dump | grep -c '^layerName'"   # 
 adb shell "dumpsys SurfaceFlinger --timestats -clear"
 ```
 
+**TimeStats 是系统级共享资源**：脚本里的 `ts_owned` 与 `fpsd.pid` 租约只管本采集进程自己的生命周期，**不是独占锁**。同时开着别的帧率监控 / 性能工具时，本脚本进出游戏时的 `-clear` / `-disable` 可能影响它们，反之亦然（这也是离开游戏时不再 `-clear` 的原因）。1.8.9 起 `fpsd.log` 如实记录 `TimeStats 部分失败：-enable rc=… -clear rc=…` 与 `TimeStats -disable 失败 rc=…`：说明对应 `dumpsys` 命令返回非 0（超时 / 被限流 / 服务异常），脚本不再把失败当成已开启或已关闭；`-disable` 失败会保留持有状态，留到 cleanup 或下次进入再收尾。
+
 不要用 `-maxlayers` 去压体积：它按记录顺序截，真机上给 64 也只留下 15/33 条游戏切片，而我们
 按图层 id 累加帧数，少一条就少算帧，读数会偏低。
 

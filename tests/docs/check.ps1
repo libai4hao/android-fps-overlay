@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（40 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（41 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -65,6 +65,9 @@
         解析/导出/工具链同步；历史页完整率/缺失秒/采集异常/低帧区间；HistorySource 单线程执行器+取消旧任务
     40. 1.8.8：标准/图表档主行带当拍刷新率（极简单数字、hz 无效不拼 0Hz），第二行前缀为 帧P95 ；
         Reading.mainText / metaText 纯函数 + Java 单测，README/architecture/testing 同步
+    41. 1.8.9：CSV 表头核对缓存与双目标独立大小检查（csv_hdr_dl/hist、csv_sz_dl/hist）、发布成败分路径计数
+        （pub_tmp_ok / pub_ext_ok / pub_all_fail）、TimeStats 状态按返回码记账（ts_enable_ok / ts_clear_ok /
+        ts_ready / stats_disable）、文档写明 TimeStats 是共享资源不是独占锁，shell 单测与文档同步
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -735,8 +738,8 @@ Check '不抢焦点防冻结（1.8.4）：OverlayService 导出+DUMP、无读数
 # 离开只 -disable 一次；collect=off 只关一次；cleanup 只在仍持有且 PIDF 指向自己时才关。
 $lifeOk = ($fpsd -match '(?m)^stats_enable\(\)') -and
           ($fpsd -notmatch '(?m)^timeout 5 dumpsys SurfaceFlinger --timestats -enable') -and
-          ($fpsd -match 'ts_owned=1') -and
-          ($fpsd -match '(?s)cleanup\(\) \{.*?cat "\$PIDF".*?ts_owned.*?-disable') -and
+          ($fpsd -match 'ts_owned=\$ts_enable_ok') -and
+          ($fpsd -match '(?s)cleanup\(\) \{.*?cat "\$PIDF".*?ts_owned.*?stats_disable') -and
           ($fpsd -match 'proc_probe_ok=1') -and
           ($fpsd -match 'probe_every=2000') -and
           $shellTest.Contains('离开游戏：退出时 -disable 恰好一次') -and
@@ -788,6 +791,26 @@ $mainOk = ($svc -match 'Reading\.mainText\(s\.fps, s\.hz, appliedMode\)') -and
           ($testing -match 'Reading\.mainText')
 Check '1.8.8 浮层主行 Hz 与第二行 帧P95 前缀' $mainOk `
     "mainText=$($svc -match 'Reading\.mainText') metaText=$($svc -match 'Reading\.metaText') readme=$($readme -match '帧P95 ') arch=$($arch -match '帧P95 ')"
+
+# ---------- 41 1.8.9：采集侧减负与观测修正 ----------
+# 表头核对缓存 + 双目标独立大小检查 + 发布分路径计数 + TimeStats 状态记账；文档说明共享资源非独占锁。
+$obsOk = ($fpsd -match 'csv_hdr_dl') -and ($fpsd -match 'csv_hdr_hist') -and
+         ($fpsd -match 'csv_sz_dl') -and ($fpsd -match 'csv_sz_hist') -and
+         ($fpsd -match 'pub_tmp_ok') -and ($fpsd -match 'pub_ext_ok') -and
+         ($fpsd -match 'pub_all_fail=\$st_pub_allfail') -and
+         ($fpsd -notmatch 'pub_fail') -and
+         ($fpsd -match '(?m)^stats_disable\(\)') -and
+         ($fpsd -match 'ts_enable_ok') -and ($fpsd -match 'ts_clear_ok') -and ($fpsd -match 'ts_ready') -and
+         ($fpsd -match '不是系统资源独占锁') -and
+         $dataFmt.Contains('pub_tmp_ok') -and $dataFmt.Contains('各管各的') -and
+         $arch.Contains('pub_all_fail') -and $arch.Contains('不是独占锁') -and
+         $testing.Contains('1.8.9 采集侧减负与观测修正') -and
+         $shellTest.Contains('发布统计：两路都失败时 valid 只记采样有效，pub_all_fail=7') -and
+         $shellTest.Contains('CSV 表头缓存：常规拍不读首行，分钟级复核发现老表头才留档重建') -and
+         $shellTest.Contains('history CSV 独立检查大小，超过 2MB 同样换号成 -2.csv（1.8.9）') -and
+         $shellTest.Contains('TimeStats 状态：-enable 失败不算持有/就绪，写部分失败日志')
+Check '1.8.9：CSV 表头缓存 / 双目标独立轮转 / 发布分路径计数 / TimeStats 状态记账' $obsOk `
+    "csv缓存=$($fpsd -match 'csv_hdr_dl') 双目标=$($fpsd -match 'csv_sz_hist') pub计数=$($fpsd -match 'pub_all_fail=\$st_pub_allfail') ts状态=$($fpsd -match 'stats_disable') 非独占锁=$($arch -match '不是独占锁')"
 
 Write-Host ''
 if ($failed -gt 0) {

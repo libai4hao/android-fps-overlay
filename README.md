@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 在安卓手机上用一个几乎不挡视线的小数字，实时显示当前游戏的**实际出帧率**。
-数据来自 `SurfaceFlinger --timestats`，不需要 root、不注入游戏进程、不需要抓包或录屏。
+数据来自 `SurfaceFlinger --timestats`，不需要 root、不注入游戏进程、不需要抓包或录屏。`TimeStats` 是系统级共享统计资源，同时运行其他帧率 / 性能监控工具时可能互相影响（详见 [docs/troubleshooting.md](docs/troubleshooting.md)）。
 
 > 起因：手机自带的游戏助手帧率面板要滑出来、占半个屏幕，而且数据口径不明——同一时刻它显示 120，游戏其实只跑 30。于是做了这套「采集 + 极小浮层 + 本地日志」的工具，能显示、也能事后核对。
 

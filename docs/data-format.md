@@ -8,7 +8,9 @@
 
 **双写，不是复制**。1.5.0 起同一行追加两次：一份进 `Download/`（人看、电脑端工具用），一份进 App 的 `files/history/`（App 读它做历史页，不用碰分区存储、不用申请任何存储权限）。两路各自判失败——`Download` 写不了只影响电脑端，历史照常；反之亦然；采集本身永远不受影响。不能写成"写完主文件再 `cp` 一份"：一天 500KB、每秒一次就是 0.5MB/s 的持续写放大。
 
-单文件超过 2MB 就换号成 `fps-YYYYMMDD-2.csv`（再满则 `-3.csv`）接着写。一天重度 4 小时约 560KB，2MB 只是保险丝。大小是**启动后查一次、之后每分钟查一次**（`wc -c` 每秒为两份 CSV 各 fork 一次不值当），所以换号最多晚一分钟、多写几 KB。
+两份 CSV 的大小检查时刻、表头核对缓存**各管各的**（1.8.9）：`Download` 与 `history` 各自记"上次大小检查时刻"（启动后第一次必查，之后每目标每分钟一次）与"已核对过表头的文件名"，先写的那份不会把后一份的检查节拍吃掉。表头只在启动、换日/换路径、新建、轮转、迁移以及每分钟的大小检查这拍读首行核对；常规追加命中缓存，不再每秒对两份文件各 `open`+`read` 一次（FUSE 上这是每拍写入开销的一部分）；读不出来（空）时清掉缓存、下一拍重核，绝不凭猜测迁移。
+
+单文件超过 2MB 就换号成 `fps-YYYYMMDD-2.csv`（再满则 `-3.csv`）接着写。一天重度 4 小时约 560KB，2MB 只是保险丝。大小是**启动后查一次、之后每目标每分钟查一次**（`wc -c` 每秒为两份 CSV 各 fork 一次不值当），所以换号最多晚一分钟、多写几 KB。
 
 保留 30 天：`fpsd_guard.sh` 每小时按 mtime 清理 `files/history/` 与 `Download/DFM-FPS/` 里超过 30 天的 `fps-*.csv*`。
 
@@ -35,10 +37,11 @@
 **`fpsd.log` 的采集健康统计行（1.8.7 起）**：`/data/local/tmp/fpsd.log`（超过 1MB 换号成 `fpsd.log.1`）除 `daemon start` / `publish failed` / `need_clear` / `nolayer` / `collect=off` / 进出游戏 / 切换目标等事件外，每 60 秒（离开游戏时把不足 60 秒的残窗也记一条；空闲期不写）追加一行：
 
 ```
-HH:MM:SS stat <窗口>ms: n=… exp=… valid=… missed=… dump_to=… dump_err=… parse_err=… csv_err=… nolayer=… cycle_max=…ms cycle_avg=…ms dump_avg=…ms parse_avg=…ms calc_avg=…ms write_avg=…ms cpu=…%
+HH:MM:SS stat <窗口>ms: n=… exp=… valid=… pub_tmp_ok=… pub_ext_ok=… pub_all_fail=… missed=… dump_to=… dump_err=… parse_err=… csv_err=… nolayer=… cycle_max=…ms cycle_avg=…ms dump_avg=…ms parse_avg=…ms calc_avg=…ms write_avg=…ms cpu=…%
 ```
 
-- `n` 前台采样拍数；`exp` 本拍有上一拍基线（`prevt > 0`）的拍数；`valid` 实际产出并发布读数的拍数；`nolayer` 没有候选图层的拍数；`missed` 绝对锚点跳过的槽数（单拍耗时逼近或超过 1 秒时会涨）
+- `n` 前台采样拍数；`exp` 本拍有上一拍基线（`prevt > 0`）的拍数；`valid` 采样/计算有效的拍数（1.8.9 起只表示采样与计算成功，不再把两份读数都发布失败也算成"已发布"）；`nolayer` 没有候选图层的拍数；`missed` 绝对锚点跳过的槽数（单拍耗时逼近或超过 1 秒时会涨）
+- `pub_tmp_ok` / `pub_ext_ok`（1.8.9）：上述有效拍里，`/data/local/tmp/fps.txt` 与 `files/fps.txt` 两条发布路径各自成功的次数；`pub_all_fail`：两条路径都失败、浮层这一拍拿不到任何新读数的拍数。`valid` 与它们相互独立：采样成功 1 拍 → `valid +1`，发布按路径分别再计
 - `dump_to` / `dump_err`：`dumpsys SurfaceFlinger --timestats -dump` 超时（timeout 退出码 124）/ 其它非 0 退出次数；`parse_err`：`timestats_select.awk` 非 0 退出次数；`csv_err`：两份 CSV（`Download` / `history`）的 `csv_ensure` 或追加失败次数
 - `cycle_*`：整拍总耗时（循环顶到本拍结束）的最大值与均值；`dump_*` / `parse_*` / `calc_*` / `write_*` 依次为 dump、awk 解析加选层（1.8.7-B 合并）、帧差与 P95/卡顿计算、发布与 CSV 的窗口均值
 - `cpu`：`fpsd` 自身进程树（`/proc/<pid>/stat` 的 utime+stime+cutime+cstime，含已回收子进程）折算的单核百分比；读不到 `/proc` 时为 `-`。口径提醒：`dumpsys cpuinfo` 不计每拍的短命子进程（awk / dumpsys / date），1.8.5 基线复算里父进程列均值 3.055%、awk 子进程列 40/40 为 0.0%，两者不是同一口径

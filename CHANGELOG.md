@@ -2,6 +2,18 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.9（2026-12-21）
+
+**性能专项第四批（1.8.8 外审复核 M1：不改采样语义的采集侧减负与观测修正）**
+
+- **CSV 表头核对缓存**：常规拍不再每秒对两份 CSV 各 `open`+`read` 一次首行；只在启动、换日/换路径、新建、轮转、迁移以及每分钟的大小检查这拍核对，读不出来时清掉缓存、下一拍重核，绝不凭猜测迁移。
+- **两份 CSV 的大小检查各自独立**：修掉 1.8.8 里 Download 与 history 共用 `csv_sz_at`、先写的 Download 刷新时间戳后 history 永远等不到 60 秒的缺陷（history 的 2MB 换号此前从未触发）；改为 `csv_sz_dl` / `csv_sz_hist` 与 `csv_hdr_dl` / `csv_hdr_hist` 各管各的。
+- **发布计数拆分**：`stat` 行的 `valid` 只表示采样/计算有效；`publish()` 分别记录两条读数路径的成败，`stat` 行新增 `pub_tmp_ok` / `pub_ext_ok` / `pub_all_fail`，不再出现"两份读数都没发出去，valid 照涨"。
+- **TimeStats 状态按返回码记账**：`stats_enable` 拆分 `ts_enable_ok` / `ts_clear_ok` / `ts_ready`，`ts_owned` 只在本进程真的 `-enable` 成功时为 1；新增 `stats_disable` 并检查 `-disable` 返回码（失败保留持有、由 cleanup 再试一次并记日志）；`need_clear` 与 nolayer 30 拍回退重试同样检查返回码。文档明确 TimeStats 是系统级共享资源，`ts_owned` 与 PID 租约不是独占锁。
+- **读数选择去掉每拍分配（M3 的读取微优化）**：`OverlayReader` 构造时缓存 `fps.txt` / `pos.txt` / `mode.txt` 的 `File` 对象，`sample()` 直接比较两份 `fps.txt` 的 mtime 决定先试顺序，不再每秒 `new File[]` + `Comparator` + `Arrays.sort`；平局仍 `/data/local/tmp` 优先，行为由读数选择跨端契约 12 例覆盖。
+- **未改动**：FPS 算法、1 秒采样节拍、CSV v4 字段与业务口径；双写与两条发布路径保持原样（取消 Download 实时双写、批量落盘、心跳放宽与低功耗采样等 M2/M4 事项另行评估，见外审复核文档）。
+- **版本与测试**：`versionName` / `SCRIPT_VER` 1.8.9、`versionCode` 45；shell 单测 275 → 296 条（新增表头缓存、history 独立换号、两路发布都失败计数、TimeStats `-enable` / `-clear` / `-disable` 失败分支），Java 505 条、Pester 108 条不变，文档一致性 40 → 41 条；`docs/data-format.md` / `docs/architecture.md` / `docs/testing.md` 同步。
+
 ## 1.8.8（2026-12-21）
 
 **标准 / 图表档显示（功能单列，不混性能批）**

@@ -131,7 +131,11 @@ App 读线程活跃时每 1 秒读一次（1.8.7 起，与采集脚本 1 秒一�
 
 补探是限流的：每段 `stall` 的第一拍一定探，之后 2 秒一次。真卡顿时整秒一次 `dumpsys activity` 会把锁占得更死、反而加重卡顿，而退到桌面这种情形第一拍就能问出来。探针本身失败（限流 / 超时 / 空输出）时维持上一次判断、照原样记录这一拍 —— 宁可留一条可能是真的 `stall`，也不因为拿不到输出就把状态翻成"不在游戏"。
 
-**TimeStats 生命周期（1.8.7-C）**：启动不再无条件 `-enable`，没进过游戏时 TimeStats 保持关闭；只在确认进入游戏、A→B 切换、或首轮前台探测失败回退（`fg=-1→1`）时调用 `stats_enable`（`-enable` + `-clear`，置 `ts_owned=1`）。离开游戏只 `-disable` 一次（AOSP 的 `disable` 不清累计计数）；不在这里 `-clear`：无法确认机器上没有别的工具共用 TimeStats，清零留到下次进入再做。`collect=off` 显式 `-disable` 一次后把 `ts_owned` 清 0，`cleanup()` 不会重复关；`cleanup()` 只在仍持有统计**且** `fpsd.pid` 仍指向本进程时才 `-disable`，防止接管场景里旧进程收到 TERM 误关新进程刚开启的统计。`need_clear` 只做 `-clear`（此刻统计由本进程持有且已开启）。
+**TimeStats 生命周期（1.8.7-C，1.8.9 补状态记账）**：启动不再无条件 `-enable`，没进过游戏时 TimeStats 保持关闭；只在确认进入游戏、A→B 切换、或首轮前台探测失败回退（`fg=-1→1`）时调用 `stats_enable`（`-enable` + `-clear`）。1.8.9 起按 `dumpsys` 返回码分开记状态，不再"命令发出去了就算成功"：`ts_enable_ok`（`-enable` 返回 0）、`ts_clear_ok`（`-clear` 返回 0）、`ts_ready = ts_enable_ok`（统计确认已开启、可用于计算；只作观察，不拦截采样）、`ts_owned = ts_enable_ok`（本进程成功开启过，离开/cleanup 才由本进程负责 `-disable`）。部分失败时写一条 `TimeStats 部分失败：-enable rc=… -clear rc=…`；`-enable` 失败时进入日志写"TimeStats 未就绪"，nolayer 30 拍回退重试也检查返回码。`stats_disable` 成功才把 `ts_owned` 等状态归零并返回 0，失败返回 1 且保留 `ts_owned`：离开时记日志、由 `cleanup()` 或下次进入再收尾，`collect=off` 与 `cleanup()` 同样按返回码处理。
+
+**TimeStats 是系统级共享资源**：`ts_owned` 与 `fpsd.pid` 租约只说明本采集进程自己的生命周期，**不是独占锁**，不能证明没有别的工具在同时使用；别的 FPS 监控工具同时运行时，本脚本的 `-clear` / `-disable` 仍可能影响它们，反之亦然。产品说明与排障文档都按"共享资源、可能互相影响"来写，不宣称独占。
+
+离开游戏只 `-disable` 一次（AOSP 的 `disable` 不清累计计数）；不在这里 `-clear`：无法确认机器上没有别的工具共用 TimeStats，清零留到下次进入再做。`need_clear` 只做 `-clear`（此刻统计由本进程持有且已开启），`-clear` 失败也照样重置基线（下一拍按累计值重建，不会产生负差分）并写日志。`cleanup()` 只在仍持有统计**且** `fpsd.pid` 仍指向本进程时才 `-disable`，防止接管场景里旧进程收到 TERM 误关新进程刚开启的统计。
 
 同样的问题也出现在**切屏**上（对局中切出去回个消息再切回来）：切开那段时间脚本不采样，切回来的第一份读数帧差跨了整个离开时间，算出来必然是假的低帧率与大卡顿。所以切走那一刻补一条 `leave`（只标记时刻与包名），切回后的第一份读数 `note` 记 `resume`、`interval_p95` 写 `-`、`jank` 留空，统计卡顿率时按 note 把这一拍排除（1.7.3 起）。前台探针每 10 秒才 dump 一次，**短切屏可能整段落在两次探针之间**（探不到 `leave`），所以任何间隔超过 3 秒的读数也按 `resume` 处理（1.7.5 起，`stall` 除外——那是"在前台却不出帧"的真凭据）。两处合起来，`stall` 只剩"确实在游戏前台却不出帧"这一种来源。
 
@@ -291,7 +295,9 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 
 1 秒一拍，用**绝对锚点**推进（`tick += 1000`，睡到下一个 tick），不是"每轮补差额（1000 - 本轮耗时）"。补差额会把每轮的 fork/sleep 开销（约 50–60ms）累加进去：实测周期变成 1.06 秒，约 18 秒就越过一个整秒，CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响；某一拍超时就直接跳到下一个整秒，不补拍（补拍会产生重复时间戳）。1.8.2 性能项把热路径的 fork 从每拍约 35 个降到约 19 个（`now_ms` 改内建 `read`、wall clock 每拍一次 `date` 复用、`next_stamp`/卡顿占比/睡眠秒数改 shell 算术、`publish` 用内建 `printf` 写 tmpfs、温度读取改内建 `read`）：真机 PKG110 实测游戏内 `fpsd` 从 112 → 86 jiffies/30s（约 3.7% → 2.9% 单核），空闲从约 1.6% 降到约 0.5%；剩下的主要是 `dumpsys SurfaceFlinger --timestats -dump` 与解析/统计子进程，暂不值当改常驻 awk（先把 P95/卡顿/差分合并进一个常驻进程是大改）。1.8.7-B 又把五个 awk 合并成两个并内联速率计算：`timestats_select.awk` 一次完成解析与选层（省掉中间快照的落盘再读回），`hist_stats.awk` 一次算 P95/卡顿并把窗口裁剪回 `HIST`，`calc_fps_delta` 直接写在 shell 里——每拍少 5 次 fork 与一次中间文件读写。
 
-1.8.7 性能项先把"到底慢在哪"做成常驻观测：`fpsd.sh` 每 60 秒向 `fpsd.log` 写一行 `stat`（字段定义见 `docs/data-format.md`），记录拍数 / 有基线 / 有效读数 / 跳槽 / dump 超时与失败 / 解析失败 / CSV 失败 / 无图层，以及整拍最大耗时、dump / parse / calc / write 分阶段均值与进程树 CPU%。`dumpsys ... -dump` 改为先落 tmpfs（`DUMPT=/data/local/tmp/fpsd-dump.tmp`）再交给 `timestats_select.awk`，以拿到退出码区分超时（124）与失败；`proc_cpu_ticks()` 读 `/proc/<pid>/stat` 的 utime+stime+cutime+cstime（含已回收子进程）折算单核占用百分比。口径提醒：`dumpsys cpuinfo` 不计每拍这些短命子进程，1.8.5 基线复算（40 条样本、跨度 626.6s）里 fpsd 父进程列均值 3.055%、awk 子进程列 40/40 为 0.0%，只能当父进程近似口径；`stat` 行的 `cpu` 与 1.8.2 的 jiffies 测量同口径。观测本身只写日志，不改读数与 CSV 列。
+1.8.7 性能项先把"到底慢在哪"做成常驻观测：`fpsd.sh` 每 60 秒向 `fpsd.log` 写一行 `stat`（字段定义见 `docs/data-format.md`），记录拍数 / 有基线 / 有效读数 / 发布成功（1.8.9 起按 `/data/local/tmp` 与 `external files` 两条路径分开计数：`pub_tmp_ok` / `pub_ext_ok` / `pub_all_fail`）/ 跳槽 / dump 超时与失败 / 解析失败 / CSV 失败 / 无图层，以及整拍最大耗时、dump / parse / calc / write 分阶段均值与进程树 CPU%。`dumpsys ... -dump` 改为先落 tmpfs（`DUMPT=/data/local/tmp/fpsd-dump.tmp`）再交给 `timestats_select.awk`，以拿到退出码区分超时（124）与失败；`proc_cpu_ticks()` 读 `/proc/<pid>/stat` 的 utime+stime+cutime+cstime（含已回收子进程）折算单核占用百分比。口径提醒：`dumpsys cpuinfo` 不计每拍这些短命子进程，1.8.5 基线复算（40 条样本、跨度 626.6s）里 fpsd 父进程列均值 3.055%、awk 子进程列 40/40 为 0.0%，只能当父进程近似口径；`stat` 行的 `cpu` 与 1.8.2 的 jiffies 测量同口径。观测本身只写日志，不改读数与 CSV 列。
+
+1.8.9 性能项只动采集侧 I/O、计数准确性与状态记账，不改 FPS 算法、采样节拍与 CSV v4 字段：两份 CSV 的表头核对改为启动 / 换日 / 新建 / 轮转 / 迁移以及每分钟大小检查这拍读首行，常规拍命中缓存；大小检查时刻按目标独立（修掉 1.8.8 两份共用 `csv_sz_at` 导致 history 的 2MB 换号从未触发的缺陷）；`publish()` 拆成两条发布路径各自成败计数（`pub_tmp_ok` / `pub_ext_ok` / `pub_all_fail`），不再出现两份读数都失败而 `valid` 照涨；TimeStats 生命周期按 `-enable` / `-clear` / `-disable` 返回码记状态。双写与实时发布路径数量暂不变（见 1.8.8 外审复核：取消 Download 实时双写、批量落盘属于行为变更，需单独立项验证）。
 
 帧数差分的时间窗取"两次 dump 各自完成的时刻"，不是这一拍的起点。`dumpsys --timestats -dump` 本身要 150–300ms，拿起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高、撞上刷新率上限被钳制（CSV 里 `clamp`）。
 

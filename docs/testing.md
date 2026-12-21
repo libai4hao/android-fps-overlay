@@ -11,7 +11,7 @@
 | Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界（1.8.5 补首 token 三态）、颜色分档（1.8.2）、主行 Hz / 第二行 `帧P95` 文案（1.8.8）、共享目录回退、pos.txt 与 mode.txt 原子写（含可注入失败：覆盖失败不丢旧值，1.8.2 外审复核）、pos 白名单（1.8.2）、读线程轮询间隔（活跃 1000ms / 空闲 2000ms，1.8.2 引入、1.8.7 调活跃档）、样本驱动刷新判定 `OverlaySample.isNewerThan`（1.8.7）、读数选择 TSV 契约与 `OverlayLifecycle`（1.8.5）、历史切局 / 对局与前台双口径 / 大厅时长按时间跨度 / 导出文件名（含汇总文件名的筛选后缀，1.8.2）、应用内更新的版本比较 / sha256 / 大小格式（1.8.0）/ 包名与版本核对（1.8.2 外审复核）/ 状态机 `UpdateCoordinator`（1.8.5）、Android 17 Shizuku 降级文案与点击提示（1.8.2 外审复核）、窗口几何统一同步与失败退避重试（1.8.4 外审复核）、`SettingsRepository` 读写（1.8.5） |
 | 真机冒烟 | `tools/start-mobile.ps1` 第 5 步、`tools/verify-device.ps1` | 一台手机 | 部署自检（进程、守护、窗口、读数新鲜度 ≤6 秒；读数是 `--` 时按设计不刷新，不判新鲜度）；回归冒烟（心跳前进、`attached`、关闭不复活、恢复） |
 
-Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、主行 Hz 与第二行 `帧P95` 文案、颜色分档、目录回退、首 token 三态与严格数字解析）、`OverlayLayout`（窗口几何与失败退避重试，1.8.4；1.8.5 由 `OverlayWindowController` 调用）、`OverlayReader` / `OverlaySample`（读数文件选择与新鲜度，1.8.5）、`OverlayLifecycle`（add 重试/停止与 guard 恢复策略矩阵，1.8.5）、`OverlayStateStore`（`overlay.state` 格式与原子写，1.8.5）、`PosFile`（原子写 pos.txt 与 mode.txt、可恢复替换、`isValidPos` 白名单）、`HistoryParser` / `HistoryAnalyzer` / `HistoryExporter` / `HistoryStore`（解析 / 切局 / 低帧 / 双口径统计 / 导出文件名，1.8.5 拆分）、`UpdatePolicy`（1.8.0：版本比较 / sha256 校验和 / 大小格式；1.8.2：发布证书指纹、包名与版本核对）、`UpdateCoordinator`（应用内更新状态迁移，1.8.5）、`SettingsRepository`（设置与状态文件读写，1.8.5）与 `ShizukuPolicy`（1.8.2：Android 17 降级文案与点击提示）不 import 任何 `android.*`，单独用 `javac` 编这些文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
+Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、主行 Hz 与第二行 `帧P95` 文案、颜色分档、目录回退、首 token 三态与严格数字解析）、`OverlayLayout`（窗口几何与失败退避重试，1.8.4；1.8.5 由 `OverlayWindowController` 调用）、`OverlayReader` / `OverlaySample`（读数文件选择与新鲜度，1.8.5；1.8.9 起 `OverlayReader.sample()` 缓存固定路径的 `File` 对象并直接比较两份 mtime，不再每拍分配数组与 `Comparator`，行为仍由跨端契约 12 例覆盖）、`OverlayLifecycle`（add 重试/停止与 guard 恢复策略矩阵，1.8.5）、`OverlayStateStore`（`overlay.state` 格式与原子写，1.8.5）、`PosFile`（原子写 pos.txt 与 mode.txt、可恢复替换、`isValidPos` 白名单）、`HistoryParser` / `HistoryAnalyzer` / `HistoryExporter` / `HistoryStore`（解析 / 切局 / 低帧 / 双口径统计 / 导出文件名，1.8.5 拆分）、`UpdatePolicy`（1.8.0：版本比较 / sha256 校验和 / 大小格式；1.8.2：发布证书指纹、包名与版本核对）、`UpdateCoordinator`（应用内更新状态迁移，1.8.5）、`SettingsRepository`（设置与状态文件读写，1.8.5）与 `ShizukuPolicy`（1.8.2：Android 17 降级文案与点击提示）不 import 任何 `android.*`，单独用 `javac` 编这些文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
 
 ## 解析器的契约
 
@@ -68,7 +68,7 @@ stdout 是选中的图层一行（十列）：
 
 本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 26 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
 
-shell 侧（275 条，全部不需要网络）：
+shell 侧（296 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -93,7 +93,7 @@ shell 侧（275 条，全部不需要网络）：
 - CSV 十二列（v4）：跨午夜新建文件第一行是新表头，所有数据行（含 `exit_game`）宽度都是 12、第十列是目标包名、第十一列是单调毫秒数字、第十二列是同一进程一致的 `session`；模拟时钟下 `mono_ms` 随样本单调不减；窗口满 3 拍后 `interval_p95`/`latency_p95` 出数；`dropped` 按同图层累计值差分；`jank` 缺字段时留空；连续 30 拍后 `fpsd-hist.txt` 只有 10 行
 - 文件权限：在 `umask 077` 下新建的 `history/` 与 CSV 仍是 `2775` / `664`——App 与脚本不是同一个 uid，`660` 会让 App 读不到历史（真机 1.7.3 的实际表现是浮层正常、历史页永远空）；**存量** `2770` / `660` 的目录与 CSV 在启动时被 `perm_fix()` 修成 `2775` / `664`（这段逻辑以前只在脚本顶层，除了整跑一遍模拟采集没法单独验证）；权限改不动（目录不存在、只读挂载）时静默返回成功，采集与镜像读数不受影响。Windows 的 Git Bash 把 `chmod` 退化成只读位、`stat` 永远反出 `700` / `600`，这两条在那里打 `SKIP`（仍计入通过数），CI（Linux）与真机照旧真跑
 - 历史双写（`files/history/`）：与 Download 同表头、行宽十二列、第十列是当前 `TARGET_PKG`；`history` 目录建不出来时 Download 照常出数、采集不停（两路各自判失败）
-- 单文件 2MB 换号：超限文件（保留当前表头）被改名成 `-2.csv`，新文件从十二列表头重新开始
+- 单文件 2MB 换号：超限文件（保留当前表头）被改名成 `-2.csv`，新文件从十二列表头重新开始；1.8.9 起两份 CSV 的大小检查时刻独立，Download 与 history 同时超限时**两份都**换号（1.8.8 共用 `csv_sz_at` 时 history 永远不会触发）
 - 相似包名：`com.example.game.beta` / `com.example.game2` 不得命中 `com.example.game`（图层解析与前台判断各一条）；前台被相似包名占住时不采样、浮层读到 `--`
 - 换游戏：部署时把 `TARGET_PKG=` 换成 `com.example.other`（`start-mobile.ps1 -Package` 做的就是这一行替换），采集照常出读数、CSV 第十列跟着换；换图层时前台探针会被提前到下一拍（`fg_checked_at=0`），不用等 10 秒的周期
 - 多包名（1.6.2）：`TARGET_PKG` 写成两个包时，第二个包名在解析层也能命中、相似包名（`...dfm.beta`）仍不算；前台是列表里的第二个包时照常出读数且 CSV 的 `pkg` 列写它；前台换成列表外的应用（桌面）时不采样
@@ -104,7 +104,7 @@ shell 侧（275 条，全部不需要网络）：
 - 停止采集（1.7.9）：`collect.txt` 写 `off` 后，采集侧第一拍就把 `fps.txt` 清成 `-- 0`、`SurfaceFlinger --timestats -disable` 恰好一次、一拍 `-dump` 都没有、日志留一条 `collect=off`，并且**首拍就退出**（不是跑满 30 拍）；文件不存在或写成别的值时照常采集
 - 游戏没起不再空转（1.7.9）：`pidof` 能用但一个 pid 都不给时，全程不出现 `dumpsys activity activities`，浮层仍是 `--`（以前每 10 秒 dump 一次）；`pidof` 查到进程但读不到 `oom_score_adj` 时照旧回退 dumpsys（模拟里走的就是这条）
 - 多 pid 前台（1.7.11）：`pidof` 给两个 pid、第一个 `oom_score_adj=455`、第二个 `0` 时必须判在前台（不出 dumpsys activity、照常出读数）；两个 pid 都读不到 `oom_score_adj` 时仍回退 dumpsys
-- 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志
+- 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志；1.8.9 起 `stat` 行 `valid` 仍记采样/计算有效（7），`pub_tmp_ok=7 / pub_ext_ok=0 / pub_all_fail=0` 如实分路径计数；两条发布路径都失败（假 `mv` 同时拒绝 `/data/local/tmp/fps.txt` 与 external `fps.txt` 的原子替换）时 `valid=7` 但 `pub_tmp_ok=0 / pub_ext_ok=0 / pub_all_fail=7`
 - 跨午夜（假 `date` 按模拟时钟出日期）：00:00 之后新建的 CSV 第一行必须是表头
 - 守护脚本（假 `pgrep` / `pidof` / `sleep`，`pgrep` 按真实存活情况输出）：心跳新鲜、两份输出都旧 → 不重启；心跳超过 120 秒 → 重启；被 `SIGSTOP` 挂住的重复进程要先 `CONT` 才能杀掉；忽略 `TERM` 的旧进程必须被回读发现、记 `TERM 未生效`、补 `KILL`，最后只剩日志里那个保留实例；找采集进程用锚定匹配，部署命令那种命令行里带同一路径的进程不算采集进程
 - 双读数一致性：两份 `fps.txt` 内容相反、mtime 不同时，guard 必须挑出与 App `OverlayReader.sample()` 相同的那份（新的那份有效就照样唤醒；旧的 `--` 不能挡住新的帧率）
@@ -119,7 +119,8 @@ shell 侧（275 条，全部不需要网络）：
 - 冻结/缺失的三个"不该动"：读数是 `--`、读数文件是空的、`pos.txt` 是 `off`，都不唤醒也不 `am start`
 - 子 shell 假象：造一个"父进程 + 它 fork 的子进程"都在匹配列表里（真的父子关系），guard 不得记"发现 2 个"，也不得杀掉父进程
 - 读数选择跨端契约（1.8.5）：`tests/shell/run.sh` 抽出 `fpsd_guard.sh` 的 `file_mtime` / `file_age` / `reading_active`，逐行跑 `tests/contracts/reading_selection.tsv`（12 个用例，夹具行数单独断言），与 Java `OverlayReader` 用同一份夹具；覆盖最新文件过期/为空/非法行时回退旧文件、精确 `--` 立即空闲、mtime 平局 tmp 优先、前导点/负数/双点等非法 token
-- 采集健康统计（1.8.7-A）：抽出 `proc_cpu_ticks()` 用假 `/proc/<pid>/stat` 验证 utime+stime+cutime+cstime 累加（comm 里带 `) ` 也能从最后一个 `) ` 之后切分）、读不到文件或字段非数字时判失败（日志 `cpu=-`）；62 拍模拟只落一个 60 秒窗口且 `stat` 行字段/计数完整（`n=60 exp=59 valid=59`，模拟时钟只在 sleep 前进所以各段耗时 0ms）；假 timeout 返回 124 计入 `dump_to` 而不算 `dump_err`（该拍空快照同时计 `nolayer=1`）；`timestats_select.awk` 非 0 退出计入 `parse_err`；CSV 两路不可写各计一次 `csv_err`；脚本被挂住 4 秒后锚点跳槽计入 `missed`；离开游戏时不足 60 秒的残窗也结算一条 `stat`（`stat 8000ms: n=9 exp=8 valid=7`）
+- 采集健康统计（1.8.7-A，1.8.9 补发布计数）：抽出 `proc_cpu_ticks()` 用假 `/proc/<pid>/stat` 验证 utime+stime+cutime+cstime 累加（comm 里带 `) ` 也能从最后一个 `) ` 之后切分）、读不到文件或字段非数字时判失败（日志 `cpu=-`）；62 拍模拟只落一个 60 秒窗口且 `stat` 行字段/计数完整（`n=60 exp=59 valid=59 pub_tmp_ok=59 pub_ext_ok=59 pub_all_fail=0`，模拟时钟只在 sleep 前进所以各段耗时 0ms）；假 timeout 返回 124 计入 `dump_to` 而不算 `dump_err`（该拍空快照同时计 `nolayer=1`）；`timestats_select.awk` 非 0 退出计入 `parse_err`；CSV 两路不可写各计一次 `csv_err`；脚本被挂住 4 秒后锚点跳槽计入 `missed`；离开游戏时不足 60 秒的残窗也结算一条 `stat`（`stat 8000ms: n=9 exp=8 valid=7`）
+- 1.8.9 采集侧减负与观测修正：`csv_ensure` 表头核对缓存（首次/换日新路径新建或核对，常规拍命中缓存不读首行，外部改成老表头要等分钟级大小检查复核后才留档重建）；TimeStats 状态按返回码记账（抽出 `stats_enable` 验证 enable/clear 都成功才全 1、`-enable` 失败不算持有/就绪、`-clear` 失败仍就绪；主循环里 `-enable` 失败写"部分失败"日志且离开与 cleanup 都不 `-disable`、nolayer 30 拍回退重试失败也记日志；`-clear` 失败照常出读数、离开正常 `-disable`；`-disable` 失败保留持有、cleanup 再试一次并写日志）
 - `sh -n` 语法检查；五个设备端文件不得含 CRLF
 
 Pester 侧（108 条）：
@@ -259,6 +260,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 38. 不抢焦点防冻结（1.8.4 / 1.8.5）：`AndroidManifest.xml` 的 `OverlayService` 必须 `exported="true"` 且挂 `android.permission.DUMP`；`OverlayService.java` 必须有 `setCompactWindow` / `syncWindowLayout` / `ensureWindowSynced`，`OverlayService.java` + `OverlayWindowController.java` 必须有 `layout.wantPos` / `layout.wantCompact` / `lp.width = 1`，不再出现 `applyPos` 与 `root.setVisibility(View.GONE)`；窗口几何统一在纯状态类 `OverlayLayout`（`geometry()` + `markFailed()` 退避重试），`Tests.java` 覆盖位置/紧凑更新失败后的重试恢复；`fpsd_guard.sh` 必须走 `am start-foreground-service` / `start_overlay_service`，直接拉 `MainActivity` 的命令只允许保留在「进程缺失且不在对局」那一处兜底，对局中（`reading_active`）绝不出现；`start-mobile.ps1` 调用 `Resolve-OverlayServiceStart`（`tools/lib/AndroidDevice.ps1`），只有服务启动失败信息含 `not exported` / `Permission Denial` 等旧版本特征时才退回静默 Activity，其它失败保留「不退回静默 Activity」提示；`verify-device.ps1` 的 `Wake-App` 在 `am start-foreground-service` 输出为空或报错（冻结态 `am` 非 0 退出，重试后为空串）时都回退静默 Activity 解冻
 39. 1.8.7-C：TimeStats 生命周期（启动不无条件 `-enable`、进入/切换/首轮探测失败回退才走 `stats_enable`、离开与 `collect=off` 只 `-disable` 一次、`cleanup()` 校验 `fpsd.pid` 属自己且持有统计、空闲 `/proc` 快路径 2s 探测与回退 10s）；CSV v4（`mono_ms`/`session` 写入、解析、长整型、导出补列、`HistoryCsv.ps1` 带出）；历史完整率（缺失秒 / 零帧 / 恢复 / 采集重启 / 设备重启 / 改时，列表与详情展示完整率、采集异常、低帧区间）；`HistorySource` 单线程执行器 + `cancel(true)` + 请求代号丢弃过期结果
 40. 1.8.8：标准/图表档主行带当拍刷新率（极简仍是单数字、`hz` 无效不拼 `0Hz`），第二行前缀为 `帧P95 `；文案由 `Reading.mainText` / `Reading.metaText` 生成并有 Java 单测，README / architecture / testing / 设置页说明同步
+41. 1.8.9：CSV 表头核对缓存与双目标独立大小检查（`csv_hdr_dl`/`csv_hdr_hist`、`csv_sz_dl`/`csv_sz_hist`）、发布成败分路径计数（`pub_tmp_ok` / `pub_ext_ok` / `pub_all_fail`）、TimeStats 状态按返回码记账（`ts_enable_ok` / `ts_clear_ok` / `ts_ready` / `stats_disable`）；`architecture.md` / `data-format.md` 写明 TimeStats 是共享资源不是独占锁与 `stat` 行新字段；shell 单测覆盖表头缓存、history 独立换号、两路发布都失败计数、`-enable` / `-clear` / `-disable` 失败分支
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

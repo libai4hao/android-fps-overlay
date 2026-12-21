@@ -453,9 +453,10 @@ if [ "$1" = "SurfaceFlinger" ]; then
     # 1.8.7-C：假 TimeStats 默认关闭（与真机启动时常关一致），只有 -enable 后才吐图层、
     # -disable 后立即停；这样任何"没开统计就采样"的回归都会直接表现为 dump 为空。
     case "$*" in
-        *-enable*) : > "$SIMROOT/ts_on"; exit 0 ;;
-        *-disable*) rm -f "$SIMROOT/ts_on"; exit 0 ;;
-        *-clear*) exit 0 ;;
+        # TS_ENABLE_FAIL / TS_CLEAR_FAIL / TS_DISABLE_FAIL：模拟 dumpsys 对应命令返回非 0（1.8.9 状态记账）
+        *-enable*) [ -n "${TS_ENABLE_FAIL:-}" ] && exit 1; : > "$SIMROOT/ts_on"; exit 0 ;;
+        *-disable*) [ -n "${TS_DISABLE_FAIL:-}" ] && exit 1; rm -f "$SIMROOT/ts_on"; exit 0 ;;
+        *-clear*) [ -n "${TS_CLEAR_FAIL:-}" ] && exit 1; exit 0 ;;
         *-dump*) [ -f "$SIMROOT/ts_on" ] || exit 0 ;;
     esac
     case "$*" in
@@ -588,6 +589,8 @@ eq '帧间隔/上屏延迟 P95 从滑动窗口算出' '>=3' "$got"
 # 这一拍不出版：8s 窗口、9 拍采样、8 拍有基线、7 拍出数）
 got=$(grep ' stat 8000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=9 exp=8 valid=7 ' || true)
 eq '采集统计：离开游戏时结算残窗（不足 60 秒也落一行）' '1' "$got"
+got=$(grep ' stat 8000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' valid=7 pub_tmp_ok=7 pub_ext_ok=7 pub_all_fail=0 ' || true)
+eq '发布统计：正常两路发布成功时 valid 与 pub_tmp_ok / pub_ext_ok 同步增长' '1' "$got"
 
 # 退出后长时间空闲（模拟 3 分钟）：exit_game 是切局标记，离开时一条就够，
 # 旧版每分钟写一条，几小时堆出几千行空记录。
@@ -673,6 +676,7 @@ eq '空闲探测提速：启动后首次进入游戏照常出读数' '>=3' "$got
 
 # 1.8.7-C：cleanup 只在 PIDF 仍指向自己且本进程持有 TimeStats 时才 -disable。
 # 接管场景下新进程已把 PIDF 改写成自己并开启统计，旧进程收到 TERM 时绝不能代为关闭。
+tsd_fn=$(sed -n '/^stats_disable()/,/^}/p' "$root/scripts/fpsd.sh")
 cleanup_fn=$(sed -n '/^cleanup()/,/^}/p' "$root/scripts/fpsd.sh")
 cleanup_case() {
     d=$(mktemp -d)
@@ -688,10 +692,11 @@ echo "$*" >> "$CLROOT/calls"
 FAKE
     chmod +x "$d/bin/timeout" "$d/bin/dumpsys"
     ( cd "$d" && CLROOT="$d" PATH="$d/bin:$PATH" OWNED="$2" MODE="$1" sh -c '
+'"$tsd_fn"'
 '"$cleanup_fn"'
 PIDF="$CLROOT/dlt/fpsd.pid"
 if [ "$MODE" = "self" ]; then echo $$ > "$PIDF"; else echo 999999 > "$PIDF"; fi
-ts_owned="$OWNED"
+ts_owned="$OWNED"; SLOG=/dev/null
 cleanup
 [ -f "$PIDF" ] && echo pid=keep || echo pid=gone
 if [ -f "$CLROOT/calls" ]; then echo "disable=$(grep -c "timestats -disable" "$CLROOT/calls")"; else echo disable=0; fi
@@ -701,6 +706,73 @@ if [ -f "$CLROOT/calls" ]; then echo "disable=$(grep -c "timestats -disable" "$C
 eq 'cleanup：PID 属自己且持有统计时 -disable 一次并删 pid' 'pid=gone disable=1 ' "$(cleanup_case self 1)"
 eq 'cleanup：pid 已被新进程接管时不误关 TimeStats、不动 pid' 'pid=keep disable=0 ' "$(cleanup_case other 1)"
 eq 'cleanup：未持有统计时只删自己的 pid、不 -disable' 'pid=gone disable=0 ' "$(cleanup_case self 0)"
+
+# 1.8.9：TimeStats 开启/清零按 dumpsys 的返回码记账，不再"命令发出去了就算持有"。
+# 参数：$1 = -enable 退出码，$2 = -clear 退出码；输出 enable_ok clear_ok ready owned exit_cleared 日志行数
+te_fn=$(sed -n '/^stats_enable()/,/^}/p' "$root/scripts/fpsd.sh")
+ts_rc_case() {
+    d=$(mktemp -d); mkdir -p "$d/bin"
+    cat > "$d/bin/timeout" <<'FAKE'
+#!/bin/sh
+shift
+exec "$@"
+FAKE
+    cat > "$d/bin/dumpsys" <<'FAKE'
+#!/bin/sh
+case "$*" in
+    *-enable*) exit "$ENABLE_RC" ;;
+    *-clear*) exit "$CLEAR_RC" ;;
+esac
+exit 0
+FAKE
+    chmod +x "$d/bin/timeout" "$d/bin/dumpsys"
+    ( cd "$d" && ENABLE_RC="$1" CLEAR_RC="$2" SLOG="$d/slog" PATH="$d/bin:$PATH" sh -c '
+'"$te_fn"'
+ts_owned=0; ts_enable_ok=0; ts_clear_ok=0; ts_ready=0; exit_cleared=1; idle_published=1
+: > "$SLOG"
+stats_enable
+printf "%s %s %s %s %s " "$ts_enable_ok" "$ts_clear_ok" "$ts_ready" "$ts_owned" "$exit_cleared"
+grep -c "TimeStats 部分失败" "$SLOG" || true' ) 2>/dev/null
+    rm -rf "$d"
+}
+eq 'TimeStats 状态：enable/clear 都成功才全 1，并重置 exit_cleared' '1 1 1 1 0 0' "$(ts_rc_case 0 0)"
+eq 'TimeStats 状态：-enable 失败不算持有/就绪，写部分失败日志' '0 1 0 0 0 1' "$(ts_rc_case 1 0)"
+eq 'TimeStats 状态：-clear 失败仍可就绪并持有（开启成功），单独记日志' '1 0 1 1 0 1' "$(ts_rc_case 0 1)"
+
+# -enable 失败：进入、离开、cleanup 都不应替别的使用者 -disable；第 30 拍 nolayer 回退重试也要看返回码
+sim_setup tsenablefail
+TS_ENABLE_FAIL=1 sim_run tsenablefail 1008000 1008000 1000.000 12
+got=$(grep -c 'TimeStats 部分失败：-enable rc=1' "$s/dlt/fpsd.log")
+eq 'TimeStats：-enable 失败写部分失败日志' '1' "$got"
+got=$(grep -c 'timestats -disable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq 'TimeStats：-enable 失败时离开与 cleanup 都不 -disable' '0' "$got"
+sim_setup tsenablefail2
+TS_ENABLE_FAIL=1 sim_run tsenablefail2 - 99999999999999 1000.000 32
+got=$(grep -c '重新 -enable 失败 rc=1' "$s/dlt/fpsd.log")
+[ "$got" -ge 1 ] && got='>=1'
+eq 'TimeStats：nolayer 回退重试 -enable 失败也记账' '>=1' "$got"
+# -clear 失败：统计仍可用（-enable 成功），照常采样；离开时按持有者正常 -disable
+sim_setup tsclearfail
+TS_CLEAR_FAIL=1 sim_run tsclearfail 1008000 1008000 1000.000 12
+got=$(grep -c 'TimeStats 部分失败：-enable rc=0（ok=1） -clear rc=1（ok=0）' "$s/dlt/fpsd.log")
+eq 'TimeStats：-clear 失败单独记账' '1' "$got"
+got=$(grep -c ',ok,' "$sim_csv")
+[ "$got" -ge 5 ] && got='>=5'
+eq 'TimeStats：-clear 失败时仍照常出读数' '>=5' "$got"
+got=$(grep -c 'timestats -disable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq 'TimeStats：-clear 失败但 -enable 成功，离开仍正常 -disable' '1' "$got"
+
+# -disable 失败：离开时保留持有状态（exit_cleared 仍置位，空闲期不每拍重试），由 cleanup 再试一次并记日志
+sim_setup tsdisablefail
+TS_DISABLE_FAIL=1 sim_run tsdisablefail 1008000 1008000
+got=$(grep -c 'timestats -disable' "$s/dumpsys_calls" 2>/dev/null | tr -d ' ')
+eq 'TimeStats：-disable 失败后 cleanup 再试一次（共两次）' '2' "$got"
+got=$(grep -c -- '-disable 失败 rc=1' "$s/dlt/fpsd.log")
+eq 'TimeStats：离开时 -disable 失败写日志并保留持有' '1' "$got"
+got=$(grep -c -- '-disable 失败（cleanup, rc=1）' "$s/dlt/fpsd.log")
+eq 'TimeStats：cleanup 重试 -disable 失败也写日志' '1' "$got"
+got=$([ -f "$s/ts_on" ] && echo on || echo off)
+eq 'TimeStats：-disable 两次都失败时统计状态不被谎报为已关' 'on' "$got"
 
 # 游戏没起时 pidof 一条都不给：直接判"不在游戏"，不能再回退 dumpsys activity，
 # 否则手机醒着的整段时间每 10 秒 dump 一次（1.7.9 修，与文档"不在桌面空转"对齐）。
@@ -769,6 +841,42 @@ csv_ensure "$t/history/fps-20261212.csv" >/dev/null
 stat -c "%a" "$t/history" "$t/history/fps-20261212.csv" | tr "\n" " "
 rm -rf "$t"')
 perm_eq 'CSV 目录与文件的权限放开给 App（2775 / 664）' '2775 664 ' "$got"
+
+# 1.8.9：表头核对缓存。首次遇到文件、换日/换路径、新建、轮转、迁移以及每分钟的大小检查
+# 这拍才读首行；常规拍命中缓存直接追加，不再每秒对两份 CSV 各 open+read 一次。
+# 外部把当天文件首行换成老表头时，缓存期内不凭猜测迁移，分钟级复核发现后才留档重建。
+got=$(sh -c '
+'"$csv_fn"'
+CSV_HEADER="a,b,c"; CSV_MAX=2097152; SLOG=/dev/null
+t=$(mktemp -d); LOGDIR="$t/dl"; HISTDIR="$t/hist"; mkdir -p "$LOGDIR" "$HISTDIR"
+f="$LOGDIR/fps-20261221.csv"; now=1000000
+csv_ensure "$f" || echo E1
+now=1001000
+printf "OLD,H\n" > "$f"
+csv_ensure "$f" || echo E2
+r1=$(head -1 "$f")
+now=1060000
+csv_ensure "$f" || echo E3
+r2=$(head -1 "$f"); r3=$(head -1 "$t/dl/fps-20261221-v1.csv" 2>/dev/null)
+printf "%s|%s|%s" "$r1" "$r2" "$r3"
+rm -rf "$t"')
+eq 'CSV 表头缓存：常规拍不读首行，分钟级复核发现老表头才留档重建' 'OLD,H|a,b,c|OLD,H' "$got"
+
+# 换日（路径变了）缓存自然失效：新一天的文件不存在就新建表头；已存在老表头则照旧迁移
+got=$(sh -c '
+'"$csv_fn"'
+CSV_HEADER="a,b,c"; CSV_MAX=2097152; SLOG=/dev/null
+t=$(mktemp -d); LOGDIR="$t/dl"; HISTDIR="$t/hist"; mkdir -p "$LOGDIR" "$HISTDIR"
+now=1000000
+csv_ensure "$LOGDIR/fps-20261221.csv" >/dev/null
+now=1001000
+csv_ensure "$LOGDIR/fps-20261222.csv" || echo E1
+printf "OLD,H\n" > "$LOGDIR/fps-20261223.csv"
+now=1002000
+csv_ensure "$LOGDIR/fps-20261223.csv" || echo E2
+printf "%s|%s|%s" "$(head -1 "$LOGDIR/fps-20261222.csv")" "$(head -1 "$LOGDIR/fps-20261223.csv")" "$(head -1 "$LOGDIR/fps-20261223-v1.csv" 2>/dev/null)"
+rm -rf "$t"')
+eq 'CSV 表头缓存：换日新路径重新核对/新建，老表头照样迁移' 'a,b,c|a,b,c|OLD,H' "$got"
 
 # 存量文件的启动修复：1.7.3 之前写下的目录是 2770、CSV 是 660，App 至今读不到。
 # 这段以前只写在脚本顶层（除了整跑一遍模拟采集没有别的验证手段），现在提取成 perm_fix()。
@@ -1201,6 +1309,23 @@ eq '超过 2MB 的历史文件被换号成 -2.csv' '1' "$got"
 got=$(head -1 "$s/sdcard/Download/DFM-FPS/fps-$today.csv" 2>/dev/null)
 eq '换号后新文件从十二列表头重新开始' "$V4_HEADER" "$got"
 
+# 1.8.9：两份 CSV 的大小检查时刻各管各的。1.8.8 两份共用 csv_sz_at，先跑的 Download 刷新后
+# history 永远等不到 60 秒 → history 的 2MB 换号从来没触发过。两份都超限时必须同时换号。
+sim_setup rotatehist
+hf="$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/history/fps-$today.csv"
+mkdir -p "$s/sdcard/Download/DFM-FPS" "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/history"
+for rf in "$s/sdcard/Download/DFM-FPS/fps-$today.csv" "$hf"; do
+    printf '%s\n' "$V4_HEADER" > "$rf"
+    head -c 2100000 /dev/zero | tr '\0' 'x' >> "$rf"
+done
+sim_run rotatehist - 99999999999999 1000.000 4
+got=$(ls "$s/sdcard/Download/DFM-FPS/fps-$today-2.csv" 2>/dev/null | wc -l | tr -d ' ')
+eq 'Download CSV 超过 2MB 换号成 -2.csv' '1' "$got"
+got=$(ls "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/history/fps-$today-2.csv" 2>/dev/null | wc -l | tr -d ' ')
+eq 'history CSV 独立检查大小，超过 2MB 同样换号成 -2.csv（1.8.9）' '1' "$got"
+got=$(head -1 "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/history/fps-$today.csv" 2>/dev/null)
+eq 'history 换号后新文件也带十二列表头' "$V4_HEADER" "$got"
+
 # 单实例自检只认命令行对得上的 pid：/data/local/tmp 里的 pid 文件能跨重启活下来，
 # 重启后同一个 pid 很可能是别的进程（guard 自己、部署用的 adb shell）。旧实现直接
 # kill -9，杀的是无关进程；心跳文件缺失时还会被当成"已有采集进程"直接让位退出。
@@ -1258,6 +1383,26 @@ eq '发布失败时备用文件拿到本拍读数，而不是上一轮的 999' '
 got=$(grep -c 'publish failed' "$s/dlt/fpsd.log")
 [ "$got" -ge 1 ] && got='>=1'
 eq '发布失败写进 fpsd.log' '>=1' "$got"
+# 1.8.9：发布失败不再混进 valid——采样/计算有效的 7 拍照记 valid，但 external 路径如实记 0 次成功
+got=$(grep ' stat 8000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' valid=7 pub_tmp_ok=7 pub_ext_ok=0 pub_all_fail=0 ' || true)
+eq '发布统计：external 失败时 valid 照记采样有效，pub_ext_ok=0、pub_all_fail=0' '1' "$got"
+
+# 1.8.9：两条发布路径都失败（tmpfs 与 external 的原子替换都失败）：
+# valid 只表示这一拍采样/计算有效，pub_all_fail 如实记录浮层这一拍拿不到任何新读数
+sim_setup puballfail
+mkdir -p "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
+cat > "$s/bin/mv" <<'FAKE'
+#!/bin/sh
+for a in "$@"; do last=$a; done
+case "$last" in
+    */fps.txt) echo "mv: denied" >&2; exit 1 ;;
+esac
+exec /bin/mv "$@"
+FAKE
+chmod +x "$s/bin/mv"
+sim_run puballfail 1008000 1008000
+got=$(grep ' stat 8000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' valid=7 pub_tmp_ok=0 pub_ext_ok=0 pub_all_fail=7 ' || true)
+eq '发布统计：两路都失败时 valid 只记采样有效，pub_all_fail=7' '1' "$got"
 
 # ---------- 跨午夜：新一天的第一条数据必须自己补表头 ----------
 #
@@ -1950,7 +2095,7 @@ got=$(grep ' stat ' "$s/dlt/fpsd.log" 2>/dev/null | wc -l | tr -d ' ')
 eq '采集统计：62 拍只输出一个 60 秒窗口' '1' "$got"
 stat_line=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | sed 's/^[0-9:]* //')
 eq '采集统计：stat 行字段与计数完整' \
-    'stat 60000ms: n=60 exp=59 valid=59 missed=0 dump_to=0 dump_err=0 parse_err=0 csv_err=0 nolayer=0 cycle_max=0ms cycle_avg=0.0ms dump_avg=0.0ms parse_avg=0.0ms calc_avg=0.0ms write_avg=0.0ms cpu=-' \
+    'stat 60000ms: n=60 exp=59 valid=59 pub_tmp_ok=59 pub_ext_ok=59 pub_all_fail=0 missed=0 dump_to=0 dump_err=0 parse_err=0 csv_err=0 nolayer=0 cycle_max=0ms cycle_avg=0.0ms dump_avg=0.0ms parse_avg=0.0ms calc_avg=0.0ms write_avg=0.0ms cpu=-' \
     "$stat_line"
 
 # dump 超时（timeout 退出码 124）单独计入 dump_to，不算 dump_err；这一拍空快照计 nolayer=1、
@@ -1968,20 +2113,20 @@ exec "$@"
 FAKE
 chmod +x "$s/bin/timeout"
 sim_run dumpto - 99999999999999 1000.000 62
-got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=58 valid=58 missed=0 dump_to=1 dump_err=0 parse_err=0 csv_err=0 nolayer=1 ' || true)
+got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=58 valid=58 pub_tmp_ok=58 pub_ext_ok=58 pub_all_fail=0 missed=0 dump_to=1 dump_err=0 parse_err=0 csv_err=0 nolayer=1 ' || true)
 eq '采集统计：dump 超时按退出码 124 单独计数，不计 dump_err' '1' "$got"
 
 # 脚本被挂住 4 秒后，锚点跳过的槽数计入 missed（1.8.7 定位"每拍耗时是否逼近 1 秒"）
 sim_setup statmiss
 sim_run statmiss - 99999999999999 1000.000 62 - com.tencent.tmgp.dfm - 1006000
-got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=57 exp=56 valid=56 missed=3 ' || true)
+got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=57 exp=56 valid=56 pub_tmp_ok=56 pub_ext_ok=56 pub_all_fail=0 missed=3 ' || true)
 eq '采集统计：锚点跳槽计入 missed' '1' "$got"
 
 # 解析器非 0 退出单独计入 parse_err（旧管道写法只看得到空输出，和"没图层"分不开）
 sim_setup parseerr
 printf 'BEGIN { exit 2 }\n' > "$s/dlt/timestats_select.awk"
 sim_run parseerr - 99999999999999 1000.000 62
-got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=0 valid=0 missed=0 dump_to=0 dump_err=0 parse_err=60 csv_err=0 nolayer=60 ' || true)
+got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=0 valid=0 pub_tmp_ok=0 pub_ext_ok=0 pub_all_fail=0 missed=0 dump_to=0 dump_err=0 parse_err=60 csv_err=0 nolayer=60 ' || true)
 eq '采集统计：解析器非 0 退出计入 parse_err' '1' "$got"
 
 # CSV 两路（Download / history）各写失败一次，csv_err 计 2（父路径是普通文件，mkdir 必失败，root 也拦得住）

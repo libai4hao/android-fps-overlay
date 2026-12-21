@@ -3,8 +3,6 @@ package com.libai4hao.fpsoverlay;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
-import java.util.Arrays;
-import java.util.Comparator;
 
 /**
  * 浮层读数来源（1.8.5 从 OverlayService 拆出的 Reader）：
@@ -18,12 +16,19 @@ final class OverlayReader {
 
     private final File dir;
     private final File tmpFps;
+    private final File extFps;
+    private final File posFile;
+    private final File modeFile;
     private final long staleMs;
 
     OverlayReader(File dir, File tmpFps, long staleMs) {
         this.dir = dir;
         this.tmpFps = tmpFps;
         this.staleMs = staleMs;
+        // 1.8.9：文件名固定的三份读数文件在构造时建好 File 对象，读线程每秒 sample 时不再重复 new。
+        this.extFps = new File(dir, "fps.txt");
+        this.posFile = new File(dir, "pos.txt");
+        this.modeFile = new File(dir, "mode.txt");
     }
 
     /** 读文件首行；读不到或空白返回 null。 */
@@ -47,37 +52,37 @@ final class OverlayReader {
     }
 
     /**
-     * 两个候选读数文件：/data/local/tmp 那份权限 0644，绕开部分 ROM 对 external files 的 FUSE 限制；
-     * external files 是历史路径，采集脚本先写它再镜像过去。
-     * 顺序即平局优先级：mtime 相同时 /data/local/tmp 在前（与 guard `-ge` 一致）。
+     * 读线程里跑：不碰 UI，也不打日志（由 Service 按样本变化打日志）。
+     * 1.8.9：候选顺序不再每次 new File[] + Comparator + Arrays.sort（读线程每秒一次，无谓的对象分配），
+     * 直接比较两份 mtime 决定先试谁；平局仍 /data/local/tmp 在前（与 guard `-ge` 一致，
+     * 契约用例 tie_tmp_dash_ext_active）。
      */
-    private File[] fpsCandidates() {
-        return new File[] { tmpFps, new File(dir, "fps.txt") };
-    }
-
-    /** 读线程里跑：不碰 UI，也不打日志（由 Service 按样本变化打日志） */
     OverlaySample sample(long mono, long wall) {
-        String pos = readFirstLine(new File(dir, "pos.txt"));
-        String mode = Reading.displayMode(readFirstLine(new File(dir, "mode.txt")));
-        File[] cands = fpsCandidates();
+        String pos = readFirstLine(posFile);
+        String mode = Reading.displayMode(readFirstLine(modeFile));
         // 按更新时间从新到旧试。镜像写 /data/local/tmp 失败时，那份会停在旧内容上，
         // 只判"存在且可读"会一直读到过期读数、把浮层藏掉，而更新鲜的那份就在旁边。
-        // Arrays.sort 是稳定排序：平局保持 [tmp, external] 顺序（契约用例 tie_tmp_dash_ext_active）。
-        Arrays.sort(cands, new Comparator<File>() {
-            @Override
-            public int compare(File a, File b) {
-                return Long.compare(b.lastModified(), a.lastModified());
-            }
-        });
-
-        long newestAge = wall - cands[0].lastModified();
-        if (newestAge > staleMs) {
-            return new OverlaySample(mono, pos, -1, 0, null, null, null, null, mode, null, newestAge, 0,
-                    "读数过期（最新 " + cands[0].getPath() + " 已 " + newestAge + "ms 未更新）");
+        long tmpMod = tmpFps.lastModified();
+        long extMod = extFps.lastModified();
+        File first;
+        File second;
+        long firstMod;
+        long secondMod;
+        if (tmpMod >= extMod) {
+            first = tmpFps; second = extFps; firstMod = tmpMod; secondMod = extMod;
+        } else {
+            first = extFps; second = tmpFps; firstMod = extMod; secondMod = tmpMod;
         }
 
-        for (File f : cands) {
-            long mod = f.lastModified();
+        long newestAge = wall - firstMod;
+        if (newestAge > staleMs) {
+            return new OverlaySample(mono, pos, -1, 0, null, null, null, null, mode, null, newestAge, 0,
+                    "读数过期（最新 " + first.getPath() + " 已 " + newestAge + "ms 未更新）");
+        }
+
+        for (int i = 0; i < 2; i++) {
+            File f = i == 0 ? first : second;
+            long mod = i == 0 ? firstMod : secondMod;
             long age = wall - mod;
             if (age > staleMs) break;              // 后面的只会更旧，不用再看
             String line = readFirstLine(f);

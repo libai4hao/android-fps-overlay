@@ -37,15 +37,17 @@
 # 日志由守护侧的状态去重（note()）与每轮 LOG_MAX 轮转控制，避免长期运行顶满
 # /data/local/tmp。
 # 1.8.7 起每 60 秒（或离开游戏时的残窗）额外写一行 `HH:MM:SS stat <窗口>ms: n=… exp=… valid=…
-# missed=… dump_to=… dump_err=… parse_err=… csv_err=… nolayer=… cycle_max=…ms cycle_avg=…
-# dump_avg=…ms parse_avg=…ms calc_avg=…ms write_avg=…ms cpu=…%`，用于定位采集侧耗时与失败来源；
-# 只写日志，不改读数与 CSV 的内容。
+# pub_tmp_ok=… pub_ext_ok=… pub_all_fail=… missed=… dump_to=… dump_err=… parse_err=… csv_err=…
+# nolayer=… cycle_max=…ms cycle_avg=…ms dump_avg=…ms parse_avg=…ms calc_avg=…ms write_avg=…ms
+# cpu=…%`，用于定位采集侧耗时与失败来源：valid 是采样/计算有效的拍数（1.8.9 起不再把两份
+# 读数都发布失败也当成“已发布”），pub_* 是这些拍里两条发布路径各自的成败。只写日志，不改
+# 读数与 CSV 的内容。
 
 # ======== 配置 ========
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.8
+SCRIPT_VER=1.8.9
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
@@ -152,23 +154,30 @@ DUMPT=/data/local/tmp/fpsd-dump.tmp
 # Android/data 是常见形态；files/ 被系统重建后也可能只读），用它直接把同一行写进镜像——
 # 以前只有"cp $TMP"一条路，$TMP 写不出来就两份一起断，浮层彻底没有读数，日志里还只看到 CSV 报错。
 publish() {
-  pub_fail=0
+  # 1.8.9：两条发布路径各自记录成败（pub_tmp_ok / pub_ext_ok），调用方据此统计
+  # pub_tmp_ok / pub_ext_ok / pub_all_fail；下面用两者是否都为 1 做发布失败日志限流。
+  pub_tmp_ok=0
+  pub_ext_ok=0
 
   # /data/local/tmp（0644，App 优先读这份，绕开部分 ROM 对 external files 的 FUSE 限制）。
   # 内容直接用内建 printf 写 tmpfs（原来 cp $TMP 每拍一次 fork）；$TMP 没写出来时同样走这条，
   # 镜像照样供数。只有调用方没给内容时才回退 cp。
   if [ -n "${1:-}" ]; then
-    printf '%s\n' "$1" > "$TMP2" 2>/dev/null || pub_fail=1
+    if printf '%s\n' "$1" > "$TMP2" 2>/dev/null &&
+       chmod 644 "$TMP2" 2>/dev/null &&
+       mv -f "$TMP2" "$OUT2" 2>/dev/null; then
+      pub_tmp_ok=1
+    else
+      rm -f "$TMP2" 2>/dev/null
+    fi
   else
-    cp -f "$TMP" "$TMP2" 2>/dev/null || pub_fail=1
-  fi
-  if [ "$pub_fail" = "0" ] &&
-     chmod 644 "$TMP2" 2>/dev/null &&
-     mv -f "$TMP2" "$OUT2" 2>/dev/null; then
-    :
-  else
-    pub_fail=1
-    rm -f "$TMP2" 2>/dev/null
+    if cp -f "$TMP" "$TMP2" 2>/dev/null &&
+       chmod 644 "$TMP2" 2>/dev/null &&
+       mv -f "$TMP2" "$OUT2" 2>/dev/null; then
+      pub_tmp_ok=1
+    else
+      rm -f "$TMP2" 2>/dev/null
+    fi
   fi
 
   # external files（历史路径）：写不进去只影响这一份。
@@ -176,17 +185,18 @@ publish() {
   # 上 /sdcard/Android/data 走的是 unix 权限（不看包名），660 会让 App 读不到这份读数。
   if mv -f "$TMP" "$OUT" 2>/dev/null; then
     chmod 664 "$OUT" 2>/dev/null
-  else
-    pub_fail=1
+    pub_ext_ok=1
   fi
 
   # 发布失败时就到此为止：不复制、不刷新任何旧文件的时间戳，让 App 按 6 秒新鲜度自己隐藏，
   # 而不是把上一轮的读数当成这一秒的。日志限到一分钟一条，别把 fpsd.log 灌满。
-  if [ "$pub_fail" = "0" ]; then
+  if [ "$pub_tmp_ok" = "1" ] && [ "$pub_ext_ok" = "1" ]; then
     pubfail_at=0
-  elif [ "$pubfail_at" = "0" ] || [ $((now - pubfail_at)) -ge 60000 ]; then
-    pubfail_at=$now
-    echo "$(date +%T) publish failed: $OUT / $OUT2" >> "$SLOG"
+  else
+    if [ "$pubfail_at" = "0" ] || [ $((now - pubfail_at)) -ge 60000 ]; then
+      pubfail_at=$now
+      echo "$(date +%T) publish failed: $OUT / $OUT2" >> "$SLOG"
+    fi
   fi
 }
 
@@ -390,7 +400,7 @@ stat_flush() {
   _a=$((st_parse_sum * 10 / _sn)); a_parse="$((_a / 10)).$((_a % 10))"
   _a=$((st_calc_sum * 10 / _sn)); a_calc="$((_a / 10)).$((_a % 10))"
   _a=$((st_write_sum * 10 / _sn)); a_write="$((_a / 10)).$((_a % 10))"
-  echo "$wall_hms stat ${_el}ms: n=$st_n exp=$st_exp valid=$st_valid missed=$st_missed dump_to=$st_dumpto dump_err=$st_dumperr parse_err=$st_parseerr csv_err=$st_csv_err nolayer=$st_nolayer cycle_max=${st_cyc_max}ms cycle_avg=${a_cyc}ms dump_avg=${a_dump}ms parse_avg=${a_parse}ms calc_avg=${a_calc}ms write_avg=${a_write}ms cpu=$st_cpu" >> "$SLOG"
+  echo "$wall_hms stat ${_el}ms: n=$st_n exp=$st_exp valid=$st_valid pub_tmp_ok=$st_pub_tmp pub_ext_ok=$st_pub_ext pub_all_fail=$st_pub_allfail missed=$st_missed dump_to=$st_dumpto dump_err=$st_dumperr parse_err=$st_parseerr csv_err=$st_csv_err nolayer=$st_nolayer cycle_max=${st_cyc_max}ms cycle_avg=${a_cyc}ms dump_avg=${a_dump}ms parse_avg=${a_parse}ms calc_avg=${a_calc}ms write_avg=${a_write}ms cpu=$st_cpu" >> "$SLOG"
   st_at=0
 }
 
@@ -580,13 +590,50 @@ next_stamp() {
 
 # 进入/切换目标游戏时开启并清零 TimeStats。1.8.7-C：启动不再无条件 -enable，
 # 只有这里（进入、A→B 切换、首轮探测失败回退）才开，空闲期保持关闭。
-# ts_owned=1 表示统计由本进程持有：离开或 cleanup 只在本进程仍持有且租约（PIDF）属自己时才 -disable。
+#
+# 1.8.9：拆分状态，不再把“命令发出去了”当成成功——
+#   ts_enable_ok  最近一次 -enable 返回 0（本进程确实把统计打开）
+#   ts_clear_ok   最近一次 -clear 返回 0（累计记录清掉了）
+#   ts_ready      = ts_enable_ok：统计确认已开启、可以用于计算（观察值，不拦截采样：
+#                 有的 ROM 上 -enable 即使返回非 0，统计也可能本来就被别人开着）
+#   ts_owned      = ts_enable_ok：本进程成功开启过，离开/cleanup 才由本进程负责 -disable；
+#                 开启失败说明没改变系统状态，不能替别的使用者去关。
+# 注意：SurfaceFlinger TimeStats 是系统级共享统计资源。ts_owned 与 PIDF 租约只能说明本进程
+# 自己的采集生命周期，**不是系统资源独占锁**：别的 FPS 工具同时在跑时，本脚本的 -clear /
+# -disable 仍可能影响它们，反之亦然。产品说明与排障文档都按这个事实写。
 stats_enable() {
   exit_cleared=0
   idle_published=0
+  ts_enable_ok=0
+  ts_clear_ok=0
+  ts_ready=0
   timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+  _ts_rc=$?
+  if [ "$_ts_rc" = "0" ]; then ts_enable_ok=1; fi
   timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
-  ts_owned=1
+  _ts_rc2=$?
+  if [ "$_ts_rc2" = "0" ]; then ts_clear_ok=1; fi
+  ts_owned=$ts_enable_ok
+  ts_ready=$ts_enable_ok
+  if [ "$ts_enable_ok" != "1" ] || [ "$ts_clear_ok" != "1" ]; then
+    echo "$(date +%T) TimeStats 部分失败：-enable rc=$_ts_rc（ok=$ts_enable_ok） -clear rc=$_ts_rc2（ok=$ts_clear_ok）" >> "$SLOG"
+  fi
+  return 0
+}
+
+# 关闭 TimeStats（离开游戏 / collect=off / cleanup 共用）。成功返回 0 并把本地状态归零；
+# 失败返回 1 且保留 ts_owned，让 cleanup 或下次进入时还有机会收尾。
+stats_disable() {
+  timeout 5 dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
+  ts_disable_rc=$?
+  if [ "$ts_disable_rc" = "0" ]; then
+    ts_owned=0
+    ts_enable_ok=0
+    ts_clear_ok=0
+    ts_ready=0
+    return 0
+  fi
+  return 1
 }
 
 # 换到另一款目标游戏（A → B，中间没经过桌面）：这不是"切屏回来"，而是新的一局。
@@ -612,9 +659,20 @@ CSV_HEADER="time,fps,hz,sf_avg,note,dropped,jank,interval_p95,latency_p95,pkg,mo
 # 单文件上限：一天重度 4 小时约 560KB，2MB 只是保险丝。撞上了就换号接着写，
 # 别让单文件无限长大（App 解析和 Excel 打开都受不了）。
 CSV_MAX=2097152
-# 上次做大小检查的时刻（ms）。启动后第一次必查，之后每分钟一次：`wc -c` 是一次 fork，
-# 而 csv_ensure 每秒要为两份 CSV 各走一趟。2MB 是保险丝不是配额，晚一分钟只多写几 KB。
+# 大小检查与表头核对的缓存（1.8.9：按目标分开，不再共用一份时间戳）。
+#   csv_sz_dl / csv_sz_hist：Download / history 各自上一次大小检查（含表头复核）的 ms 时刻，
+#       0 = 还没查过；启动后第一次必查，之后每目标每分钟一次（`wc -c` 是 fork，2MB 是保险丝
+#       不是配额，晚一分钟只多写几 KB）。1.8.8 及以前两份共用一个 csv_sz_at：先进来的
+#       Download 把时间戳刷新后，紧接着的 history 永远等不到 60 秒，它的 2MB 换号从未触发。
+#   csv_hdr_dl / csv_hdr_hist：该目标已经核对过表头的文件路径（缓存）。表头只在启动、换日
+#       （路径变了）、新建、轮转、迁移以及每分钟的大小检查这拍读首行核对；常规追加直接命中
+#       缓存，不再每秒对两份 CSV 各 open+read 一次（FUSE 上这正是每拍写入开销的一部分）。
+#   csv_sz_at：给没有目标的直接调用（单测）留的旧变量，语义与 1.8.7 相同。
 csv_sz_at=0
+csv_sz_dl=0
+csv_sz_hist=0
+csv_hdr_dl=""
+csv_hdr_hist=""
 
 # 给一个 CSV 目标做三件事：超 2MB 换号、老表头留档、缺表头补上。
 # 可以写就把实际路径放进 csv_target 并返回 0；不能写（改名失败）返回 1，这一拍跳过它。
@@ -630,40 +688,64 @@ csv_ensure() {
       return 1
     fi
   fi
-  # 大小检查：启动后第一次 + 之后每分钟一次（见 csv_sz_at 的说明）。
+  # 认领目标槽位：只有落在 LOGDIR / HISTDIR 下的路径才有独立缓存；直接调用（单测）保持旧行为。
+  csv_slot=""
+  if [ -n "${LOGDIR:-}" ]; then
+    case "$csv_f" in "$LOGDIR"/*) csv_slot=dl ;; esac
+  fi
+  if [ -z "$csv_slot" ] && [ -n "${HISTDIR:-}" ]; then
+    case "$csv_f" in "$HISTDIR"/*) csv_slot=hist ;; esac
+  fi
+  csv_chk_at=0
+  csv_seen=""
+  case "$csv_slot" in
+    dl) csv_chk_at=${csv_sz_dl:-0}; csv_seen=${csv_hdr_dl:-} ;;
+    hist) csv_chk_at=${csv_sz_hist:-0}; csv_seen=${csv_hdr_hist:-} ;;
+    *) csv_chk_at=${csv_sz_at:-0} ;;
+  esac
+  # 大小检查：启动后第一次 + 之后每目标每分钟一次。
   # 独立调用（没有主循环的 now）时不缓存，每次都查，免得测试里拿到过期的判断。
   csv_now=${now:-0}
-  if [ -s "$csv_f" ] && { [ "$csv_sz_at" = "0" ] || [ "$csv_now" = "0" ] ||
-      [ $((csv_now - csv_sz_at)) -ge 60000 ]; }; then
+  csv_due=0
+  if [ -s "$csv_f" ] && { [ "$csv_chk_at" = "0" ] || [ "$csv_now" = "0" ] ||
+      [ $((csv_now - csv_chk_at)) -ge 60000 ]; }; then
+    csv_due=1
     csv_sz=$(wc -c < "$csv_f" 2>/dev/null)
     case "$csv_sz" in ''|*[!0-9]*) csv_sz=0 ;; esac
     if [ "$csv_sz" -ge "$CSV_MAX" ] && ! csv_rotate; then
       echo "$(date +%T) csv 轮转失败（$csv_f），本拍不写" >> "$SLOG"
       return 1
     fi
-    [ "$csv_now" != "0" ] && csv_sz_at=$csv_now
+    [ "$csv_now" != "0" ] && csv_chk_at=$csv_now
   fi
   if [ -s "$csv_f" ]; then
     # 升到 1.5 的第一天：文件里还是九列表头。直接在后面追加十列的行，同一个文件就出现
     # 两种宽度，Excel/pandas 会错位。把旧文件改名留档（-v1.csv），新文件从头写十列。
     # 表头读不出来（FUSE 偶发读失败）时不能动：否则会把当天正常的数据当成老格式搬走。
-    # 用 shell 内建的 read 读第一行：`head -n 1` 同样是每拍两次 fork，而这条检查必须每拍做
-    # （漏一拍就可能往九列文件里追加十列的行）。
-    csv_h=""
-    IFS= read -r csv_h < "$csv_f" 2>/dev/null || :
-    if [ -n "$csv_h" ] && [ "$csv_h" != "$CSV_HEADER" ]; then
-      # 同一天可能迁移不止一次（中途跑过老脚本、文件被恢复），留档名被占用时顺延，
-      # 不能 mv -f 直接覆盖——那份是当天更早一段唯一的数据。
-      csv_arch="${csv_f%.csv}-v1.csv"
-      csv_n=2
-      while [ -e "$csv_arch" ]; do
-        csv_arch="${csv_f%.csv}-v1-$csv_n.csv"
-        csv_n=$((csv_n + 1))
-      done
-      # 改名失败就什么都别做：接着写会让两种宽度混进同一个文件，而写表头会截断旧数据
-      if ! mv -f "$csv_f" "$csv_arch" 2>/dev/null; then
-        echo "$(date +%T) csv 迁移失败（$csv_arch），本拍不写" >> "$SLOG"
-        return 1
+    # 1.8.9：常规拍凭缓存跳过这次读；只有缓存对不上（首次/换日/轮转/迁移后）或到了每分钟
+    # 大小检查这拍才真读首行——读不出来（空）就清掉缓存，下一拍重核，绝不凭猜测迁移。
+    if [ "$csv_seen" != "$csv_f" ] || [ "$csv_due" = "1" ]; then
+      csv_h=""
+      IFS= read -r csv_h < "$csv_f" 2>/dev/null || :
+      if [ -n "$csv_h" ] && [ "$csv_h" != "$CSV_HEADER" ]; then
+        # 同一天可能迁移不止一次（中途跑过老脚本、文件被恢复），留档名被占用时顺延，
+        # 不能 mv -f 直接覆盖——那份是当天更早一段唯一的数据。
+        csv_arch="${csv_f%.csv}-v1.csv"
+        csv_n=2
+        while [ -e "$csv_arch" ]; do
+          csv_arch="${csv_f%.csv}-v1-$csv_n.csv"
+          csv_n=$((csv_n + 1))
+        done
+        # 改名失败就什么都别做：接着写会让两种宽度混进同一个文件，而写表头会截断旧数据
+        if ! mv -f "$csv_f" "$csv_arch" 2>/dev/null; then
+          echo "$(date +%T) csv 迁移失败（$csv_arch），本拍不写" >> "$SLOG"
+          return 1
+        fi
+        csv_seen=""
+      elif [ -n "$csv_h" ]; then
+        csv_seen=$csv_f
+      else
+        csv_seen=""
       fi
     fi
   fi
@@ -674,7 +756,16 @@ csv_ensure() {
     # 只在新建时做一次，日常追加不改权限，不占每拍的时间。
     chmod 2775 "$csv_dir" 2>/dev/null
     chmod 664 "$csv_f" 2>/dev/null
+    csv_seen=$csv_f
+    # 刚写出来的文件只有一行表头，不必下一拍立刻再 wc；把大小检查计时的起点挪到现在。
+    [ "$csv_now" != "0" ] && csv_chk_at=$csv_now
   fi
+  # 回写本目标的缓存（别的目标不受影响）
+  case "$csv_slot" in
+    dl) csv_sz_dl=$csv_chk_at; csv_hdr_dl=$csv_seen ;;
+    hist) csv_sz_hist=$csv_chk_at; csv_hdr_hist=$csv_seen ;;
+    *) csv_sz_at=$csv_chk_at ;;
+  esac
   csv_target=$csv_f
   return 0
 }
@@ -702,6 +793,8 @@ csv_write_fail() {
 # 双写：Download（人看）与 history（App 看）各写一次，互不阻塞。
 # 一边写不了（只读挂载、空间满、目录还没就绪）只影响那一边，采集本身永远不受影响。
 # 1.8.7：失败次数累加进当前统计窗口的 st_csv_err（可能在窗口之外被 leave/exit_game 调用，按 0 起算）。
+# 1.8.9：两份 CSV 的表头核对缓存、大小检查时刻各自独立（见 csv_ensure 上方的说明），
+# 调用顺序不再影响后一份的 2MB 轮转检查。
 csv_append() {
   # v4：末尾两列统一由这里追加，调用方只传前 10 列（含 leave/exit_game/switch 边界行），
   # 保证所有数据行都是 12 列：
@@ -808,7 +901,12 @@ need_clear=0
 exit_cleared=0
 # 本进程是否持有已开启的 TimeStats（1.8.7-C）：启动不无条件开启，进入/回退时置 1，
 # 离开/停止/cleanup 关闭后置 0；cleanup 还要求 PIDF 仍指向本进程，避免接管场景误关新进程的统计。
+# 1.8.9 起 ts_owned / ts_ready 由 stats_enable 的 -enable 返回码决定，不再是“执行过就置 1”。
 ts_owned=0
+ts_enable_ok=0
+ts_clear_ok=0
+ts_ready=0
+ts_disable_rc=0
 # /proc/<pid>/oom_score_adj 快路径是否确认可读（probe_fg 读到数字型 adj 时置 1）。
 # 仅它为 1 且 PIDOF_OK=1 时，空闲探测才从 10s 提速到 2s；回退 dumpsys activity 时保持 10s。
 proc_probe_ok=0
@@ -839,7 +937,7 @@ pubfail_at=0
 # 1.8.7-A 采集统计窗口：st_at=0 表示当前没有打开的窗口；首个前台采样拍初始化，
 # 循环顶（满 60 秒或已离开游戏）由 stat_flush 落一行并清零，空闲期不产生日志。
 st_at=0
-st_n=0; st_exp=0; st_valid=0; st_missed=0; st_dumpto=0; st_dumperr=0; st_parseerr=0; st_csv_err=0; st_nolayer=0
+st_n=0; st_exp=0; st_valid=0; st_pub_tmp=0; st_pub_ext=0; st_pub_allfail=0; st_missed=0; st_dumpto=0; st_dumperr=0; st_parseerr=0; st_csv_err=0; st_nolayer=0
 st_cyc_max=0; st_cyc_sum=0; st_dump_sum=0; st_parse_sum=0; st_calc_sum=0; st_write_sum=0
 st_cpu0=""
 
@@ -883,8 +981,10 @@ cleanup() {
   # 接管/重启场景下新进程可能已改写 PIDF 并开启统计，旧进程收到 TERM 时不能代为 -disable。
   if [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ]; then
     if [ "$ts_owned" = "1" ]; then
-      timeout 5 dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
-      ts_owned=0
+      # 1.8.9：-disable 失败时保留 ts_owned（进程反正要退了），并留一条日志便于排障。
+      if ! stats_disable; then
+        echo "$(date +%T) TimeStats -disable 失败（cleanup, rc=$ts_disable_rc）" >> "$SLOG"
+      fi
     fi
     rm -f "$PIDF" 2>/dev/null
   fi
@@ -926,10 +1026,12 @@ while true; do
     if [ "$(cat "$COLLECT" 2>/dev/null)" = "off" ]; then
       printf -- "-- 0\n" > "$TMP" 2>/dev/null
       publish "-- 0"
-      echo "$(date +%T) collect=off，停止采集并关闭 TimeStats" >> "$SLOG"
-      timeout 5 dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
-      # 已显式关闭，cleanup 不再重复 -disable（保证 collect=off 只关一次）
-      ts_owned=0
+      # 1.8.9：-disable 也要看返回码；失败时保留 ts_owned，下面的 exit 会走 cleanup 再试一次。
+      if stats_disable; then
+        echo "$(date +%T) collect=off，停止采集并关闭 TimeStats" >> "$SLOG"
+      else
+        echo "$(date +%T) collect=off，停止采集；TimeStats -disable 失败 rc=$ts_disable_rc（cleanup 再试一次）" >> "$SLOG"
+      fi
       exit 0
     fi
   fi
@@ -958,7 +1060,11 @@ while true; do
         # 压到"这一局自己碰过的图层"。进入时基线本来就要重建（prevt=0），清不丢读数。
         cur_pkg=${fg_pkg:-$PKG_DEFAULT}
         stats_enable
-        echo "$(date +%T) 进入 ${fg_pkg:-$PKG_DEFAULT}，开启并清理 TimeStats 累计记录（-enable/-clear）" >> "$SLOG"
+        if [ "$ts_ready" = "1" ]; then
+          echo "$(date +%T) 进入 ${fg_pkg:-$PKG_DEFAULT}，开启并清理 TimeStats 累计记录（-enable/-clear）" >> "$SLOG"
+        else
+          echo "$(date +%T) 进入 ${fg_pkg:-$PKG_DEFAULT}，TimeStats 未就绪（-enable 失败，详见上一行），仍按前台试采样" >> "$SLOG"
+        fi
       elif [ "$fg" = "1" ] && [ "$cur_pkg" != "${fg_pkg:-$PKG_DEFAULT}" ]; then
         # A → B 直接切换（两个都是目标包名）：前台一直是"在游戏里"，走不到上面的进入分支。
         # 不处理的话，历史侧只按 exit_game / 断档切局，两款游戏会被合成一局、包名记成先玩的那个。
@@ -979,7 +1085,11 @@ while true; do
         # 启动已不再无条件 -enable，这里必须显式开启+清零，否则首轮空转、要等 30 拍 nolayer 才重开。
         # cur_pkg 保持为空：之后探测恢复时直接认下真实包名，不误记成一次 A→B 切换。
         stats_enable
-        echo "$(date +%T) 首轮前台探测失败，按前台试采样并开启 TimeStats（-enable/-clear）" >> "$SLOG"
+        if [ "$ts_ready" = "1" ]; then
+          echo "$(date +%T) 首轮前台探测失败，按前台试采样并开启 TimeStats（-enable/-clear）" >> "$SLOG"
+        else
+          echo "$(date +%T) 首轮前台探测失败，按前台试采样；TimeStats 未就绪（-enable 失败，详见上一行）" >> "$SLOG"
+        fi
       fi
       fg_checked_at=$((now - 7000))
     fi
@@ -1008,9 +1118,12 @@ while true; do
     if [ "$exit_cleared" = "0" ]; then
       exit_cleared=1
       if [ "$ts_owned" = "1" ]; then
-        timeout 5 dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
-        ts_owned=0
-        echo "$(date +%T) 已退出 ${last_pkg:-${fg_pkg:-$PKG_DEFAULT}}，关闭 TimeStats（-disable；累计记录留到下次进入再清）" >> "$SLOG"
+        # 1.8.9：-disable 失败时保留 ts_owned（退出后由 cleanup 或下次进入收尾），并记日志。
+        if stats_disable; then
+          echo "$(date +%T) 已退出 ${last_pkg:-${fg_pkg:-$PKG_DEFAULT}}，关闭 TimeStats（-disable；累计记录留到下次进入再清）" >> "$SLOG"
+        else
+          echo "$(date +%T) 已退出 ${last_pkg:-${fg_pkg:-$PKG_DEFAULT}}，TimeStats -disable 失败 rc=$ts_disable_rc（留到 cleanup 再试）" >> "$SLOG"
+        fi
       fi
     fi
     sleep 2
@@ -1024,7 +1137,15 @@ while true; do
   if [ "$need_clear" = "1" ]; then
     echo "$(date +%T) need_clear：连续零帧，重建基线" >> "$SLOG"
     # 统计此刻由本进程持有且处于开启状态，只需清零累计计数（无需再 -enable）。
+    # 1.8.9：检查 -clear 的返回状态；失败也照样重置基线（下一拍按累计值重建，不会负差分）。
     timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
+    _ts_rc=$?
+    if [ "$_ts_rc" = "0" ]; then
+      ts_clear_ok=1
+    else
+      ts_clear_ok=0
+      echo "$(date +%T) need_clear：TimeStats -clear 失败 rc=$_ts_rc，仍重建基线" >> "$SLOG"
+    fi
     need_clear=0
     reset_baseline
   fi
@@ -1037,7 +1158,7 @@ while true; do
   # 1.8.7-A 统计窗口起点：进入前台采样路径的第一个拍开窗（记拍数、CPU 基线、各阶段耗时）。
   if [ "$st_at" = "0" ]; then
     st_at=$now
-    st_n=0; st_exp=0; st_valid=0; st_missed=0; st_dumpto=0; st_dumperr=0; st_parseerr=0; st_csv_err=0; st_nolayer=0
+    st_n=0; st_exp=0; st_valid=0; st_pub_tmp=0; st_pub_ext=0; st_pub_allfail=0; st_missed=0; st_dumpto=0; st_dumperr=0; st_parseerr=0; st_csv_err=0; st_nolayer=0
     st_cyc_max=0; st_cyc_sum=0; st_dump_sum=0; st_parse_sum=0; st_calc_sum=0; st_write_sum=0
     proc_cpu_ticks; st_cpu0=$proc_ticks
   fi
@@ -1193,7 +1314,14 @@ while true; do
       now_ms; pub_start=$ms_now
       printf -- "%s %s %s %s %s %s\n" "$fpsv" "$hzv" "$ip95" "$jpct" "$TEMP_VAL" "$TEMP_SRC" > "$TMP"
       publish "$fpsv $hzv $ip95 $jpct $TEMP_VAL $TEMP_SRC"
+      # 1.8.9：valid 只表示“采样/计算有效”；两条发布路径的成败分别计数，不再出现
+      # “两份读数都没发出去，valid 却照涨”的虚高指标。
       st_valid=$((st_valid + 1))
+      if [ "$pub_tmp_ok" = "1" ]; then st_pub_tmp=$((st_pub_tmp + 1)); fi
+      if [ "$pub_ext_ok" = "1" ]; then st_pub_ext=$((st_pub_ext + 1)); fi
+      if [ "$pub_tmp_ok" != "1" ] && [ "$pub_ext_ok" != "1" ]; then
+        st_pub_allfail=$((st_pub_allfail + 1))
+      fi
 
       next_stamp "$wall_hms"
       csv_append "$stamp_now,$fpsv,$hzv,$avg,$csv_note,$dcol,$jcol,$ip95,$lp95,${fg_pkg:-$PKG_DEFAULT}"
@@ -1223,6 +1351,12 @@ while true; do
     if [ $((nolayer % 30)) -eq 0 ]; then
       echo "$(date +%T) 前台是 ${fg_pkg:-$PKG_DEFAULT} 但 timestats 里没有它的 SurfaceView（已连续 ${nolayer} 拍），重新 -enable" >> "$SLOG"
       timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+      _ts_rc=$?
+      if [ "$_ts_rc" = "0" ]; then
+        ts_enable_ok=1; ts_owned=1; ts_ready=1
+      else
+        echo "$(date +%T) 重新 -enable 失败 rc=$_ts_rc" >> "$SLOG"
+      fi
     fi
   fi
 
