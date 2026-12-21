@@ -34,5 +34,20 @@ final class OverlaySample {
                 && eq(mode, o.mode);
     }
 
+    /**
+     * 1.8.7 样本驱动刷新：这份样本是否值得立刻唤醒主线程。
+     * 除了展示字段变化，还要认"读数文件 mtime 换了"——数值稳定时（满帧、jank 恒 0）
+     * 图表档靠新 stamp 推点，只比 sameAs 会把折线冻住。隐藏原因只看"有无"：
+     * 过期原因的文案里带 age，每拍都不同，不能当成新事件。
+     */
+    boolean isNewerThan(OverlaySample o) {
+        if (o == null) return true;
+        if (stamp != o.stamp) return true;
+        boolean sameShown = fps == o.fps && hz == o.hz && eq(pos, o.pos) && eq(path, o.path)
+                && eq(ft, o.ft) && eq(jank, o.jank) && eq(temp, o.temp) && eq(tempSrc, o.tempSrc)
+                && eq(mode, o.mode);
+        return !sameShown || (why == null) != (o.why == null);
+    }
+
     private static boolean eq(String a, String b) { return a == null ? b == null : a.equals(b); }
 }

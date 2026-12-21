@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | awk/sh 单测 | `tests/shell/run.sh` | awk、sh | 图层匹配与选层、帧差、过滤与钳制、前台 Activity 解析、采集主循环（假 dumpsys/假时钟：退出游戏、发布失败、跨午夜）、守护判活（假 pgrep）、读数选择跨端契约（与 Java 共用 TSV）、脚本语法与换行 |
 | Pester 单测 | `tests/powershell/Common.Tests.ps1` | PowerShell + Pester 5/6 | 设备列表解析与选择、日志行解析、统计口径、SDK/JDK 探测、GitHub 发布直链 / sha256 文本 / 悬浮窗 appops 输出（1.8.0）、Shizuku 依赖清单与 libs/README 对照 / 缺件与哈希自检（1.8.2 外审复核）、`Resolve-OverlayServiceStart` 启动失败分类（1.8.5） |
-| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界（1.8.5 补首 token 三态）、颜色分档（1.8.2）、共享目录回退、pos.txt 与 mode.txt 原子写（含可注入失败：覆盖失败不丢旧值，1.8.2 外审复核）、pos 白名单（1.8.2）、读线程轮询间隔（活跃 500ms / 空闲 2000ms，1.8.2 性能项）、读数选择 TSV 契约与 `OverlayLifecycle`（1.8.5）、历史切局 / 对局与前台双口径 / 大厅时长按时间跨度 / 导出文件名（含汇总文件名的筛选后缀，1.8.2）、应用内更新的版本比较 / sha256 / 大小格式（1.8.0）/ 包名与版本核对（1.8.2 外审复核）/ 状态机 `UpdateCoordinator`（1.8.5）、Android 17 Shizuku 降级文案与点击提示（1.8.2 外审复核）、窗口几何统一同步与失败退避重试（1.8.4 外审复核）、`SettingsRepository` 读写（1.8.5） |
+| Java 单测 | `tests/java/` | JDK（不需要 `android.jar`） | 帧时间/卡顿/温度列的解析边界（1.8.5 补首 token 三态）、颜色分档（1.8.2）、共享目录回退、pos.txt 与 mode.txt 原子写（含可注入失败：覆盖失败不丢旧值，1.8.2 外审复核）、pos 白名单（1.8.2）、读线程轮询间隔（活跃 1000ms / 空闲 2000ms，1.8.2 引入、1.8.7 调活跃档）、样本驱动刷新判定 `OverlaySample.isNewerThan`（1.8.7）、读数选择 TSV 契约与 `OverlayLifecycle`（1.8.5）、历史切局 / 对局与前台双口径 / 大厅时长按时间跨度 / 导出文件名（含汇总文件名的筛选后缀，1.8.2）、应用内更新的版本比较 / sha256 / 大小格式（1.8.0）/ 包名与版本核对（1.8.2 外审复核）/ 状态机 `UpdateCoordinator`（1.8.5）、Android 17 Shizuku 降级文案与点击提示（1.8.2 外审复核）、窗口几何统一同步与失败退避重试（1.8.4 外审复核）、`SettingsRepository` 读写（1.8.5） |
 | 真机冒烟 | `tools/start-mobile.ps1` 第 5 步、`tools/verify-device.ps1` | 一台手机 | 部署自检（进程、守护、窗口、读数新鲜度 ≤6 秒；读数是 `--` 时按设计不刷新，不判新鲜度）；回归冒烟（心跳前进、`attached`、关闭不复活、恢复） |
 
 Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、颜色分档、目录回退、首 token 三态与严格数字解析）、`OverlayLayout`（窗口几何与失败退避重试，1.8.4；1.8.5 由 `OverlayWindowController` 调用）、`OverlayReader` / `OverlaySample`（读数文件选择与新鲜度，1.8.5）、`OverlayLifecycle`（add 重试/停止与 guard 恢复策略矩阵，1.8.5）、`OverlayStateStore`（`overlay.state` 格式与原子写，1.8.5）、`PosFile`（原子写 pos.txt 与 mode.txt、可恢复替换、`isValidPos` 白名单）、`HistoryParser` / `HistoryAnalyzer` / `HistoryExporter` / `HistoryStore`（解析 / 切局 / 低帧 / 双口径统计 / 导出文件名，1.8.5 拆分）、`UpdatePolicy`（1.8.0：版本比较 / sha256 校验和 / 大小格式；1.8.2：发布证书指纹、包名与版本核对）、`UpdateCoordinator`（应用内更新状态迁移，1.8.5）、`SettingsRepository`（设置与状态文件读写，1.8.5）与 `ShizukuPolicy`（1.8.2：Android 17 降级文案与点击提示）不 import 任何 `android.*`，单独用 `javac` 编这些文件就能跑，所以既不需要 Gradle，也不需要设备。Activity/Service 里的窗口、线程、生命周期仍由真机冒烟覆盖——用 Robolectric 去模拟 WindowManager 与 ROM 冻结行为，投入大、得到的还是近似结果。
@@ -51,7 +51,7 @@ Java 侧只测"纯函数"：`Reading`（帧时间 / 卡顿占比 / 温度列、�
 
 ## 覆盖的用例
 
-shell 侧（241 条，全部不需要网络）：
+shell 侧（251 条，全部不需要网络）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -100,6 +100,7 @@ shell 侧（241 条，全部不需要网络）：
 - 冻结/缺失的三个"不该动"：读数是 `--`、读数文件是空的、`pos.txt` 是 `off`，都不唤醒也不 `am start`
 - 子 shell 假象：造一个"父进程 + 它 fork 的子进程"都在匹配列表里（真的父子关系），guard 不得记"发现 2 个"，也不得杀掉父进程
 - 读数选择跨端契约（1.8.5）：`tests/shell/run.sh` 抽出 `fpsd_guard.sh` 的 `file_mtime` / `file_age` / `reading_active`，逐行跑 `tests/contracts/reading_selection.tsv`（12 个用例，夹具行数单独断言），与 Java `OverlayReader` 用同一份夹具；覆盖最新文件过期/为空/非法行时回退旧文件、精确 `--` 立即空闲、mtime 平局 tmp 优先、前导点/负数/双点等非法 token
+- 采集健康统计（1.8.7-A）：抽出 `proc_cpu_ticks()` 用假 `/proc/<pid>/stat` 验证 utime+stime+cutime+cstime 累加（comm 里带 `) ` 也能从最后一个 `) ` 之后切分）、读不到文件或字段非数字时判失败（日志 `cpu=-`）；62 拍模拟只落一个 60 秒窗口且 `stat` 行字段/计数完整（`n=60 exp=59 valid=59`，模拟时钟只在 sleep 前进所以各段耗时 0ms）；假 timeout 返回 124 计入 `dump_to` 而不算 `dump_err`（该拍空快照同时计 `nolayer=1`）；`timestats.awk` 非 0 退出计入 `parse_err`；CSV 两路不可写各计一次 `csv_err`；脚本被挂住 4 秒后锚点跳槽计入 `missed`；离开游戏时不足 60 秒的残窗也结算一条 `stat`（`stat 8000ms: n=9 exp=8 valid=7`）
 - `sh -n` 语法检查；八个设备端文件不得含 CRLF
 
 Pester 侧（107 条）：
@@ -119,14 +120,15 @@ Pester 侧（107 条）：
 - `Resolve-OverlayServiceStart`（1.8.5）：正常启动 → `none`；`not exported` / `Permission Denial` / `SecurityException` / `Requires permission` → `silent_activity` 且标记 `OldService`；`Not found; no service started`、空输出、非零退出、普通 Error/Exception → `fail`（不拉界面）；多行输出压成单行 `Trimmed`
 - 应用内更新 / 一键安装的纯函数（1.8.0）：GitHub 发布直链（`latest` 与指定标签两种形态；仓库名带 `..`、不是 `owner/repo`、标签或资产名想拼路径都抛错）；sha256 侧车文本取首 token、大写转小写，太短 / 非十六进制 / 空 / `$null` 一律空串（调用方据此拒装）；`appops get … SYSTEM_ALERT_WINDOW` 输出只认 `allow`（`deny` / `ignore` / `No operations.` / 空 都不算授权）
 
-Java 侧（462 条，不需要设备与 `android.jar`）：
+Java 侧（468 条，不需要设备与 `android.jar`）：
 
 - 读数首 token 与选择契约（1.8.5）：`Reading.readingTokenState` 区分有效（整数/小数/前后空白与 Tab）、空闲（精确 `--`）与非法（空/文本/`--foo`/负数/`.5`/`5.`/`1.2.3`/`NaN`）；`OverlayReader` 读取 `tests/contracts/reading_selection.tsv` 全部 12 个用例并与 guard 结果一致
 - `OverlayLifecycle`（1.8.5）：无权限时持续等待、可重试时返回 RETRY、达到上限返回 STOP_SELF；`pos=off` 关闭而正常位置不关闭；guard 恢复矩阵覆盖服务健康/状态未知/用户停止/权限拒绝/不在对局/退避窗口/无焦点拉起/进程缺失/进程冻结与 `pos=off`
 - `OverlayStateStore`（1.8.5）：`format` 输出 `beat/attached/retry/stopping/pos` 五字段并走 `PosFile.replace` 原子替换；`HistoryNaming.dateOf` 只认 `fps-YYYYMMDD*.csv`
 - `SettingsRepository`（1.8.5）：pos/mode/collect/scriptver/overlay.beat/日志末尾/历史统计读写与缺失走默认值；`UpdateCoordinator`（1.8.5）：点击语义（检查/取消/下载/安装/忙时无动作）、检查成功/失败迁移、缓存同步保留 FOUND 与 BLOCKED 终态、授权返回刷新提示
 - `OverlayLayout`（1.8.4 外审复核）：六档位置的 gravity / dp 偏移与旧 `applyPos` 一致（未知值退 `top_left`）；同位置 / 同紧凑态重复设置不触发同步；位置更新失败保留期望几何，按 500ms→1000→2000→4000 封顶退避重试，恢复后新位置最终生效；新位置到来立即重置退避；紧凑/展开更新失败同样保留期望态并重试
-- `Reading.readIntervalMs`（1.8.2 性能项）：有读数（`fps ≥ 0`，含 `0` 卡死读数）返回 500ms，空闲（`fps = -1`，即 `--` / 读数过期 / 无文件）返回 2000ms——读线程据此退避，`overlay.state` 心跳仍每 2 秒写一次
+- `Reading.readIntervalMs`（1.8.2 引入、1.8.7 性能项调活跃档）：有读数（`fps ≥ 0`，含 `0` 卡死读数）返回 1000ms，空闲（`fps = -1`，即 `--` / 读数过期 / 无文件）返回 2000ms——读线程据此退避，`overlay.state` 心跳仍每 2 秒写一次
+- `OverlaySample.isNewerThan`（1.8.7 样本驱动刷新）：首份样本、读数文件 mtime（`stamp`）变化、fps 等展示字段变化、活跃 ↔ 空闲切换都算新事件（图表档靠新 `stamp` 推点，只比 `sameAs` 会把折线冻住）；空闲原因文案里带 `age`（如 `已 7100ms` → `已 8100ms`）且其它字段不变时不算新事件，避免空闲期每拍白唤醒主线程
 - `Reading.overlayBeat`（1.8.2）：overlay.state 实际是单行空格分隔 `beat=… attached=… retry=… stopping=… pos=…`，单行 / 只有 `beat=N` / 前导空白都能取到；缺 `beat=`、`xbeat=99`（非整 token）、`beat=` 空值、`beat=abc`、`null` 一律返回 -1。真机验证发现旧实现按整行 `substring(5)` 解析会被 ` attached=1…` 噎住，设置页「浮层服务」永远显示未运行
 
 - `Reading.fpsColor`（1.8.2）：按 `fps ÷ hz` 分档——60Hz 满帧 60 是绿、54 是 90% 绿、53 是黄、42（70%）是黄、41 是红；120Hz 满帧绿、108（90%）绿、107 黄、90 黄（不是绿）、84（70%）黄、83 红；90Hz 的 81 是绿；`hz ≤ 0` 时回退绝对阈值 110 / 80 / 79

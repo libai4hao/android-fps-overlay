@@ -23,6 +23,7 @@
 | `/data/local/tmp/fpsd-hist.txt` | 直方图滑动窗口：最近 10 拍各一行 `<图层id> <p2p> <d2p>`，用来算 P95；换层/退后台时清空 |
 | `/data/local/tmp/fpsd.pid` | 当前采集进程 pid，启动时自检"是否已有实例在跑" |
 | `/data/local/tmp/fpsd-wall.tmp` | 1.8.2 性能项：每拍一次 `date '+%s %H:%M:%S %Y%m%d'` 的输出暂存，供 shell 内建 `read` 读入后分别写心跳、CSV 行首时间与文件名（内部临时文件，可随时删除） |
+| `/data/local/tmp/fpsd-dump.tmp` | 1.8.7：每拍 `dumpsys SurfaceFlinger --timestats -dump` 的原始输出先落这份 tmpfs 文件再交给 `timestats.awk`，用来拿到退出码区分超时（124）与失败（内部临时文件，可随时删除） |
 | `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层（**只隐藏浮层，采集照常**） |
 | `/sdcard/Android/data/<app>/files/collect.txt` | 采集开关（1.7.9 起）：`off` 时采集脚本先写一次 `-- 0`、`SurfaceFlinger --timestats -disable` 再退出，看护脚本也不再拉起；`on` 或文件不存在都按"照常采集"。与 `pos.txt` 独立，互不影响 |
 | `/sdcard/Android/data/<app>/files/target.txt` | 目标包名（1.7.9 起），一行，可用空格分隔多个包；采集脚本启动时读它覆盖脚本里的 `TARGET_PKG=` 默认值。电脑端 `start-mobile.ps1 -Package` 与 App 的 Shizuku 启动写同一份 |
@@ -30,6 +31,17 @@
 | `/sdcard/Android/data/<app>/files/overlay.state` | App 的服务健康状态：`beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`，读线程每 2 秒覆盖写一次；看护脚本据此区分"进程在"和"Service 在跑" |
 
 两份读数各自从本拍内容发布，互不依赖。发布失败时不写任何文件（也就不会刷新旧文件的时间戳），失败信息只进 `fpsd.log` 的 `publish failed` 行。
+
+**`fpsd.log` 的采集健康统计行（1.8.7 起）**：`/data/local/tmp/fpsd.log`（超过 1MB 换号成 `fpsd.log.1`）除 `daemon start` / `publish failed` / `need_clear` / `nolayer` / `collect=off` / 进出游戏 / 切换目标等事件外，每 60 秒（离开游戏时把不足 60 秒的残窗也记一条；空闲期不写）追加一行：
+
+```
+HH:MM:SS stat <窗口>ms: n=… exp=… valid=… missed=… dump_to=… dump_err=… parse_err=… csv_err=… nolayer=… cycle_max=…ms cycle_avg=…ms dump_avg=…ms parse_avg=…ms calc_avg=…ms write_avg=…ms cpu=…%
+```
+
+- `n` 前台采样拍数；`exp` 本拍有上一拍基线（`prevt > 0`）的拍数；`valid` 实际产出并发布读数的拍数；`nolayer` 没有候选图层的拍数；`missed` 绝对锚点跳过的槽数（单拍耗时逼近或超过 1 秒时会涨）
+- `dump_to` / `dump_err`：`dumpsys SurfaceFlinger --timestats -dump` 超时（timeout 退出码 124）/ 其它非 0 退出次数；`parse_err`：`timestats.awk` 非 0 退出次数；`csv_err`：两份 CSV（`Download` / `history`）的 `csv_ensure` 或追加失败次数
+- `cycle_*`：整拍总耗时（循环顶到本拍结束）的最大值与均值；`dump_*` / `parse_*` / `calc_*` / `write_*` 依次为 dump、awk 解析、选层与计算（含 P95/卡顿）、发布与 CSV 的窗口均值
+- `cpu`：`fpsd` 自身进程树（`/proc/<pid>/stat` 的 utime+stime+cutime+cstime，含已回收子进程）折算的单核百分比；读不到 `/proc` 时为 `-`。口径提醒：`dumpsys cpuinfo` 不计每拍的短命子进程（awk / dumpsys / date），1.8.5 基线复算里父进程列均值 3.055%、awk 子进程列 40/40 为 0.0%，两者不是同一口径
 
 读数的内容是 `<fps> <hz> <帧间隔P95> <卡顿%> <温度℃> <温度来源>`：
 

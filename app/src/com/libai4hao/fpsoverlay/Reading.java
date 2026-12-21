@@ -77,11 +77,13 @@ final class Reading {
     }
 
     /**
-     * 读线程轮询间隔（1.8.2 性能项）：有读数（fps >= 0）时 500ms 一读，保持现有实时性；
+     * 读线程轮询间隔：有读数（fps >= 0）时 1000ms 一读，与采集脚本 1 秒一拍对齐（1.8.7 性能项：
+     * 原来 500ms 一拍，每拍要读 pos/mode/两份候选 mtime/fps，2 倍于数据实际更新频率；
+     * 新读数到达时读线程会主动唤醒主线程即时刷新，不再靠更密的轮询改善延迟）；
      * 空闲（"--" / 读数过期 / 两份都不可用）时退避到 2000ms——采集脚本自己这一支也是 2 秒
-     * 一拍，500ms 轮询只是每秒多 8 次 FUSE stat/open。纯函数方便单测（tests/java）。
+     * 一拍。纯函数方便单测（tests/java）。
      */
-    static final long READ_ACTIVE_MS = 500;
+    static final long READ_ACTIVE_MS = 1000;
     static final long READ_IDLE_MS = 2000;
 
     static long readIntervalMs(int fps) {

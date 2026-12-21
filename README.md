@@ -26,7 +26,7 @@
 
 ## 显示形态
 
-三档在设置页「浮层显示」里选，也可以直接改 `files/mode.txt`（`minimal` / `standard` / `chart`）。游戏在跑时改完浮层 1 秒内自己切过去（读线程与 UI 各 500ms 一拍，最坏跨两拍；不在游戏时读线程空闲退避到 2 秒，浮层本来就隐藏），不用重启 App；1.6.x 写过的 `compact` 会被当成 `standard`，读不到或其它无法识别的值回落 `minimal`。
+三档在设置页「浮层显示」里选，也可以直接改 `files/mode.txt`（`minimal` / `standard` / `chart`）。游戏在跑时改完浮层约 1 秒内自己切过去（读线程活跃 1 秒一拍，新样本到达即时刷新浮层；不在游戏时读线程空闲退避到 2 秒，浮层本来就隐藏），不用重启 App；1.6.x 写过的 `compact` 会被当成 `standard`，读不到或其它无法识别的值回落 `minimal`。
 
 | 档位 | 浮层内容 | 适合什么时候用 |
 | --- | --- | --- |
@@ -52,9 +52,9 @@ dumpsys SurfaceFlinger --timestats -dump        （每秒一次）
         ▼
    fpsd.sh（在 adb shell 里跑，uid 2000）
         ├─ 写 fps.txt：external files + /data/local/tmp（0644），内容 "<fps> <hz> <帧间隔P95> <卡顿%> <温度℃> <温度来源>"
-        │      └─► Overlay App 活跃时每 500ms（空闲退避 2 秒）按更新时间择优读，按档位显示（极简 / 标准 / 图表）
+        │      └─► Overlay App 活跃时每 1 秒（空闲退避 2 秒）按更新时间择优读，新样本到达即时刷新，按档位显示（极简 / 标准 / 图表）
         ├─ 写 fpsd.beat：采集心跳，给守卫判活（不经过上面的落盘）
-        ├─ 写 fpsd.log：采集与守卫共用的运行日志，超过 1MB 就挪成 fpsd.log.1（只留一份）
+        ├─ 写 fpsd.log：采集与守卫共用的运行日志（每 60 秒一行 `stat` 记录采集拍数、失败计数与耗时），超过 1MB 就挪成 fpsd.log.1（只留一份）
         └─ 追加 CSV（双写）：Download/DFM-FPS/ 与 App 的 files/history/ 各一份（每秒一行）
 
 Shizuku（可选，1.6.0）：App 把 assets 里的脚本释放到 files/scripts/，

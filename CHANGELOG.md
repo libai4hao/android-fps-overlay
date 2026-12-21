@@ -2,6 +2,14 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.7（2026-12-21）
+
+**性能专项第一批（1.8.7-A：采集侧观测与轮询节奏；读数、CSV 列与判定逻辑不变）**
+
+- **采集脚本每 60 秒记一行健康统计**：`fpsd.log` 新增 `HH:MM:SS stat <窗口>ms: n=… exp=… valid=… missed=… dump_to=… dump_err=… parse_err=… csv_err=… nolayer=… cycle_max=…ms cycle_avg=…ms dump_avg=…ms parse_avg=…ms calc_avg=…ms write_avg=…ms cpu=…%`（离开游戏时不足 60 秒的残窗也结算一条；空闲期不写）。`dumpsys SurfaceFlinger --timestats -dump` 改为先落 tmpfs（`/data/local/tmp/fpsd-dump.tmp`）再解析，按退出码区分超时（124 → `dump_to`）、dump 自身失败（`dump_err`）与解析器非 0 退出（`parse_err`）；两份 CSV 写失败计入 `csv_err`；`missed` 数锚点跳过的槽位。`cpu` 取 `/proc/<pid>/stat` 的 utime+stime+cutime+cstime（含已回收子进程）折算单核百分比，读不到写 `-`。口径说明：`dumpsys cpuinfo` 不计每拍的短命子进程，1.8.5 基线复算里 fpsd 父进程列均值 3.055%、awk 子进程列 40/40 为 0.0%，只能当父进程近似值；`stat` 行的 `cpu` 与 1.8.2 真机 jiffies 测量同口径。
+- **App 读线程活跃轮询 500ms → 1000ms，刷新改为样本驱动**：与采集脚本 1 秒一拍对齐，活跃时 FUSE 读次数减半；主线程健康 tick 也从 500ms 放宽到 1000ms，只做过期检查、窗口几何退避重试与心跳日志（每 60 秒一条）。读线程读到新的一拍（读数文件 mtime 变）或展示内容变化时立即 `post` 给主线程刷新，读数上屏延迟仍约 1 拍；空闲原因文案里的 `age` 变化不算新事件，空闲期不重复唤醒（`OverlaySample.isNewerThan`）。窗口几何失败重试仍按 500ms 起翻倍，由 1 秒健康 tick 触发（实际重试粒度 1 秒）。`Reading.readIntervalMs` 活跃档改为 `1000`，`overlay.state` 仍每 2 秒写一次。
+- **测试与文档**：shell 241 → 251 条、Java 462 → 468 条（新增 `OverlaySample.isNewerThan` 与 1 秒活跃间隔用例）、Pester 107 条、文档一致性 38 条；`docs/architecture.md` / `docs/testing.md` / `docs/data-format.md` / `README.md` 同步。
+
 ## 1.8.6（2026-12-21）
 
 **大厅口径与对局切分（同日真机反馈）**

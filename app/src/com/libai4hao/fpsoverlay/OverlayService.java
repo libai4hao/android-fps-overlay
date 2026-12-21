@@ -31,9 +31,12 @@ public class OverlayService extends Service {
 
     /** 超过这个时长没更新，视为采集侧断了，隐藏浮层 */
     private static final long STALE_MS = 6000;
-    // 读线程轮询间隔见 Reading.readIntervalMs：活跃 500ms，空闲退避 2000ms
-    /** UI tick 间隔；与读线程的节奏无关，各自跑各自的 */
-    private static final long TICK_MS = 500;
+    // 读线程轮询间隔见 Reading.readIntervalMs：活跃 1000ms，空闲退避 2000ms
+    /**
+     * 健康检查 tick 间隔（1.8.7 性能项：原 500ms）。只做过期检查、窗口几何退避重试与心跳日志；
+     * 新样本到达时读线程会 post {@link #applyNow} 即时刷新，不再靠更密的 tick 拉数据。
+     */
+    private static final long TICK_MS = 1000;
     /** 没拿到悬浮窗权限时 addView 必然失败，按这个间隔重试，授权后自动出现 */
     private static final long ADD_RETRY_MS = 3000;
     private static final int ADD_RETRY_MAX = 40;
@@ -86,10 +89,12 @@ public class OverlayService extends Service {
     private int beats = 0;
     /** 读线程产出的最新样本；主线程只读它（模型见 OverlaySample） */
     private volatile OverlaySample sample;
+    /** 读线程最近一次已通知主线程刷新的样本，只在读线程读写（1.8.7 样本驱动刷新） */
+    private OverlaySample notified;
     /** 上一次已经刷到 UI 上的样本（内容相同就不重复 setText） */
     private OverlaySample applied;
     /**
-     * 最近一次收到位置/关闭命令的时刻。读线程每 500ms 读一次 pos.txt，主线程可能在命令生效
+     * 最近一次收到位置/关闭命令的时刻。读线程按 {@link Reading#readIntervalMs} 轮询 pos.txt，主线程可能在命令生效
      * 之后才消费到"命令之前读出来的"那份样本——里面是旧位置，usePos 会拿它把刚设好的位置
      * 又切回去（真机上表现为"选了右下角，一秒钟后自己跳回左上角"）。比这个时刻更早产出的
      * 样本直接丢弃。
@@ -104,31 +109,52 @@ public class OverlayService extends Service {
     private Thread reader;
     private long bornAt = 0;
 
+    /**
+     * 主线程消费最新样本：过期（读线程停摆超过 STALE_MS）就隐藏，否则交给 apply()。
+     * 由健康 tick 与读线程的即时刷新 {@link #applyNow} 共用，都在主线程执行。
+     */
+    private void applyLatest(long now) {
+        // 主线程只读内存里的样本：不做任何文件 IO，FUSE 再慢也卡不住 UI
+        OverlaySample s = sample;
+        if (s == null) {
+            if (!stalled && now - bornAt > STALE_MS) {
+                stalled = true;
+                showIdle("读线程 " + (now - bornAt) + "ms 还没产出样本");
+            }
+        } else if (now - s.at > STALE_MS) {
+            if (!stalled) {
+                stalled = true;
+                showIdle("读线程已 " + (now - s.at) + "ms 没产出样本（读文件可能卡住）");
+            }
+        } else {
+            if (stalled) { stalled = false; applied = null; }   // 恢复后强制重刷一次
+            apply(s);
+        }
+    }
+
+    /** 读线程拿到新样本时 post 到主线程的即时刷新；不进定时链，tick 仍是唯一心跳与过期检查 */
+    private final Runnable applyNow = new Runnable() {
+        @Override
+        public void run() {
+            if (stopping) return;
+            try {
+                applyLatest(SystemClock.elapsedRealtime());   // 与 sample.at / bornAt 同口径，见 cmdAt
+            } catch (Throwable t) {
+                Log.w(TAG, "即时刷新失败", t);
+            }
+        }
+    };
+
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
             try {
-                // 主线程只读内存里的样本：不做任何文件 IO，FUSE 再慢也卡不住 UI
-                OverlaySample s = sample;
                 long now = SystemClock.elapsedRealtime();   // 与 sample.at / bornAt 同口径，见 cmdAt
-                if (s == null) {
-                    if (!stalled && now - bornAt > STALE_MS) {
-                        stalled = true;
-                        showIdle("读线程 " + (now - bornAt) + "ms 还没产出样本");
-                    }
-                } else if (now - s.at > STALE_MS) {
-                    if (!stalled) {
-                        stalled = true;
-                        showIdle("读线程已 " + (now - s.at) + "ms 没产出样本（读文件可能卡住）");
-                    }
-                } else {
-                    if (stalled) { stalled = false; applied = null; }   // 恢复后强制重刷一次
-                    apply(s);
-                }
+                applyLatest(now);
                 // 位置/尺寸统一同步：上次 updateViewLayout 失败的话，按退避到点后在这里重试。
                 // 必须放在 apply(s) 之外：内容没变时 apply 会因 sameAs 早退，失败的重试不能被它挡掉。
                 ensureWindowSynced(now);
-                // 每 30 秒留一条心跳：真机排查时能立刻判断 handler 是否还活着
+                // 每 60 秒留一条心跳：真机排查时能立刻判断 handler 是否还活着
                 if (++beats % 60 == 0) Log.d(TAG, "心跳 " + beats + " attached=" + isAttached());
             } catch (Throwable t) {
                 Log.w(TAG, "tick 失败", t);
@@ -171,7 +197,7 @@ public class OverlayService extends Service {
     public IBinder onBind(Intent i) { return null; }
 
     /**
-     * 位置/关闭走显式命令，不再依赖"每 500ms 读 pos.txt"这一条路：
+     * 位置/关闭走显式命令，不再依赖"轮询 pos.txt"这一条路：
      * 真机上发现文件轮询在个别 ROM 上会停摆（进程没冻结、handler 却不再回调），
      * 关浮层就成了"点了没反应"。
      */
@@ -246,10 +272,18 @@ public class OverlayService extends Service {
                     }
                     long interval = Reading.READ_IDLE_MS;
                     try {
-                        sample = src.sample(SystemClock.elapsedRealtime(), System.currentTimeMillis());
+                        OverlaySample s = src.sample(SystemClock.elapsedRealtime(), System.currentTimeMillis());
+                        sample = s;
+                        // 1.8.7 样本驱动刷新：新的一拍（mtime 变了）或展示内容变化时立刻唤醒主线程，
+                        // 主线程的 1s tick 只做过期检查/重试兜底。空闲样本文案每拍带 age，不算新事件。
+                        if (s != null && s.isNewerThan(notified)) {
+                            notified = s;
+                            if (!stopping) h.post(applyNow);
+                        }
                         // 1.8.2 性能项：空闲（不在游戏 / 读数过期）时退避到 2 秒一轮，与脚本的
-                        // "-- 0" 节拍一致；活跃时仍 500ms。从桌面切回游戏最多多等 2 秒出数。
-                        interval = Reading.readIntervalMs(sample != null ? sample.fps : -1);
+                        // "-- 0" 节拍一致；活跃时 1 秒一拍（1.8.7 起，与脚本 1 秒一拍对齐）。
+                        // 从桌面切回游戏最多多等 2 秒出数。
+                        interval = Reading.readIntervalMs(s != null ? s.fps : -1);
                     } catch (Throwable t2) {
                         Log.w(TAG, "读线程异常", t2);
                     }
@@ -369,7 +403,7 @@ public class OverlayService extends Service {
         syncWindowLayout();
         return false;
     }
-    /** 读数/位置文件所在目录；算一次就存着——读线程每 500ms 要用好几回，别每次都走 binder */
+    /** 读数/位置文件所在目录；算一次就存着——读线程每拍要用好几回，别每次都走 binder */
     private volatile File filesDir;
 
     /**
@@ -423,7 +457,7 @@ public class OverlayService extends Service {
         }
         // 折线按"拍"推进，必须放在 sameAs 早退之前：数值稳定时（满帧、jank 恒 0、
         // 温度 5 拍才变）sameAs 会一直相等，推点若只在数值变化时做，时间轴就是冻的。
-        // 一份 fps.txt = 一拍，用 mtime 去重，500ms 的读线程不会把同一点推两次。
+        // 一份 fps.txt = 一拍，用 mtime 去重，1 秒一拍的读线程不会把同一点推两次。
         if (s.fps >= 0 && Reading.MODE_CHART.equals(appliedMode) && win != null && win.spark() != null
                 && s.stamp != 0 && s.stamp != lastPushStamp) {
             // 中间空过 3 拍以上（退出游戏、切去别的前台）就当成新的一段：上一局的尾巴

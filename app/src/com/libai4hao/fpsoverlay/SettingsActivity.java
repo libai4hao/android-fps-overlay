@@ -879,8 +879,8 @@ public class SettingsActivity extends Activity {
     }
 
     /**
-     * 写 mode.txt 就算生效：浮层的读线程与 pos.txt 走同一条通路，1 秒内自己会看到
-     * （读线程与 UI 各 500ms 一拍，最坏跨两拍），不需要额外命令通道，也不会因为
+     * 写 mode.txt 就算生效：浮层的读线程与 pos.txt 走同一条通路，约 1 秒内自己会看到
+     * （读线程活跃 1 秒一拍，新样本到达即时刷新浮层），不需要额外命令通道，也不会因为
      * 服务没在跑而报错（文件留着，下次起来照样是图表）。
      */
     private void writeMode(String mode) {

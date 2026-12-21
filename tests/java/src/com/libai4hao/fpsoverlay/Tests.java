@@ -36,6 +36,7 @@ public final class Tests {
             fpsColor();
             overlayBeat();
             readInterval();
+            overlaySampleNewer();
             readingContract();
             overlayLayout();
             historyParse();
@@ -345,11 +346,31 @@ public final class Tests {
         eq("fpsColor/hz_negative_fallback", "#FF8A80", Reading.fpsColor(60, -1));
     }
 
-    /** 读线程轮询间隔（1.8.2 性能项）：有读数 500ms；空闲（fps=-1，即 -- / 过期）退避 2000ms */
+    /** 读线程轮询间隔（1.8.7 性能项）：有读数 1000ms（与采集 1 秒一拍对齐）；空闲（fps=-1）退避 2000ms */
     private static void readInterval() {
-        eq("readInterval/active", 500L, Reading.readIntervalMs(60));
-        eq("readInterval/zero_is_active", 500L, Reading.readIntervalMs(0));
+        eq("readInterval/active", 1000L, Reading.readIntervalMs(60));
+        eq("readInterval/zero_is_active", 1000L, Reading.readIntervalMs(0));
         eq("readInterval/idle", 2000L, Reading.readIntervalMs(-1));
+    }
+
+    /** 1.8.7 样本驱动刷新：新 stamp 或展示字段变化才唤醒主线程；空闲文案里带 age 不算新事件 */
+    private static void overlaySampleNewer() {
+        OverlaySample a = new OverlaySample(100, "top_left", 60, 60, "16.0", "0.0", "41", "BAT",
+                "minimal", "/tmp/fps.txt", 50, 1000, null);
+        ok("overlaySample/new_vs_null", a.isNewerThan(null));
+        ok("overlaySample/same_not_newer", !a.isNewerThan(a));
+        OverlaySample newStamp = new OverlaySample(200, "top_left", 60, 60, "16.0", "0.0", "41", "BAT",
+                "minimal", "/tmp/fps.txt", 30, 2000, null);
+        ok("overlaySample/new_stamp_is_newer", newStamp.isNewerThan(a));   // 图表档靠新 stamp 推点
+        OverlaySample fpsChanged = new OverlaySample(300, "top_left", 59, 60, "16.0", "0.0", "41", "BAT",
+                "minimal", "/tmp/fps.txt", 30, 2000, null);
+        ok("overlaySample/fps_changed_is_newer", fpsChanged.isNewerThan(a));
+        OverlaySample idle1 = new OverlaySample(400, "top_left", -1, 0, null, null, null, null,
+                "minimal", "", 0, 0, "读数过期（最新 /tmp/fps.txt 已 7100ms 未更新）");
+        OverlaySample idle2 = new OverlaySample(500, "top_left", -1, 0, null, null, null, null,
+                "minimal", "", 0, 0, "读数过期（最新 /tmp/fps.txt 已 8100ms 未更新）");
+        ok("overlaySample/idle_age_text_not_newer", !idle2.isNewerThan(idle1));
+        ok("overlaySample/active_to_idle_newer", idle1.isNewerThan(a));
     }
 
     /**

@@ -492,6 +492,11 @@ got=$(grep -c ',16,20,com.tencent.tmgp.dfm$' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '帧间隔/上屏延迟 P95 从滑动窗口算出' '>=3' "$got"
 
+# 1.8.7-A：离开游戏时结算不足 60 秒的残窗（1000s 进游戏；1008s 帧数冻结触发 stall 补探发现已离开，
+# 这一拍不出版：8s 窗口、9 拍采样、8 拍有基线、7 拍出数）
+got=$(grep ' stat 8000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=9 exp=8 valid=7 ' || true)
+eq '采集统计：离开游戏时结算残窗（不足 60 秒也落一行）' '1' "$got"
+
 # 退出后长时间空闲（模拟 3 分钟）：exit_game 是切局标记，离开时一条就够，
 # 旧版每分钟写一条，几小时堆出几千行空记录。
 sim_setup longidle
@@ -1724,6 +1729,87 @@ while IFS=$(printf '\t') read -r cname tmp_age tmp_line ext_age ext_line expect 
     eq "跨端读数契约：$cname" "$expect" "$got"
 done < "$contract_tsv"
 eq '跨端读数契约夹具行数' '12' "$contract_no"
+
+# ---------- 1.8.7-A 采集侧耗时/健康统计 ----------
+# proc_cpu_ticks：从 /proc/<pid>/stat 最后一个 ") " 之后数 utime/stime/cutime/cstime（字段 14–17）。
+# 用假 PROC_ROOT + 当前 shell 的 $$/stat 造数，不依赖跑测试的机器。
+pc_fn=$(sed -n '/^proc_cpu_ticks()/,/^}/p' "$root/scripts/fpsd.sh")
+got=$(sh -c '
+'"$pc_fn"'
+t=$(mktemp -d); mkdir -p "$t/$$"
+echo "1234 (fpsd (x)) S 1 1 1 0 -1 4194304 0 0 0 0 15 25 5 10 20 0 1 0 100 0 0 0" > "$t/$$/stat"
+PROC_ROOT="$t"
+proc_cpu_ticks; rc=$?
+echo "$proc_ticks rc=$rc"
+rm -rf "$t"')
+eq '采集统计：进程树 CPU jiffies 累加 utime/stime/cutime/cstime' '55 rc=0' "$got"
+got=$(sh -c '
+'"$pc_fn"'
+PROC_ROOT=/nonexistent_dir_xyz
+proc_cpu_ticks; rc=$?
+echo "[$proc_ticks] rc=$rc"')
+eq '采集统计：读不到 /proc/<pid>/stat 时 CPU 记空（日志写 -）' '[] rc=1' "$got"
+got=$(sh -c '
+'"$pc_fn"'
+t=$(mktemp -d); mkdir -p "$t/$$"
+echo "1234 (sh) S 1 1 1 0 -1 4194304 0 0 0 0 xx 25 5 10" > "$t/$$/stat"
+PROC_ROOT="$t"
+proc_cpu_ticks; rc=$?
+echo "[$proc_ticks] rc=$rc"
+rm -rf "$t"')
+eq '采集统计：stat 字段非数字时判失败' '[] rc=1' "$got"
+
+# 60 秒窗口：62 拍模拟时间只落一行 stat，字段完整、计数与假时钟节拍对得上
+# （第 1 拍建基线 exp/valid 从第 2 拍起算，共 59；模拟时钟只在 sleep 时前进，各段耗时 0ms）
+sim_setup statwin
+sim_run statwin - 99999999999999 1000.000 62
+got=$(grep ' stat ' "$s/dlt/fpsd.log" 2>/dev/null | wc -l | tr -d ' ')
+eq '采集统计：62 拍只输出一个 60 秒窗口' '1' "$got"
+stat_line=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | sed 's/^[0-9:]* //')
+eq '采集统计：stat 行字段与计数完整' \
+    'stat 60000ms: n=60 exp=59 valid=59 missed=0 dump_to=0 dump_err=0 parse_err=0 csv_err=0 nolayer=0 cycle_max=0ms cycle_avg=0.0ms dump_avg=0.0ms parse_avg=0.0ms calc_avg=0.0ms write_avg=0.0ms cpu=-' \
+    "$stat_line"
+
+# dump 超时（timeout 退出码 124）单独计入 dump_to，不算 dump_err；这一拍空快照计 nolayer=1、
+# 基线被重置，所以后续 exp/valid 各少 1
+sim_setup dumpto
+cat > "$s/bin/timeout" <<'FAKE'
+#!/bin/sh
+shift
+case "$*" in
+    *"SurfaceFlinger --timestats -dump"*)
+        if [ ! -f "$SIMROOT/to_done" ]; then : > "$SIMROOT/to_done"; exit 124; fi
+        ;;
+esac
+exec "$@"
+FAKE
+chmod +x "$s/bin/timeout"
+sim_run dumpto - 99999999999999 1000.000 62
+got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=58 valid=58 missed=0 dump_to=1 dump_err=0 parse_err=0 csv_err=0 nolayer=1 ' || true)
+eq '采集统计：dump 超时按退出码 124 单独计数，不计 dump_err' '1' "$got"
+
+# 脚本被挂住 4 秒后，锚点跳过的槽数计入 missed（1.8.7 定位"每拍耗时是否逼近 1 秒"）
+sim_setup statmiss
+sim_run statmiss - 99999999999999 1000.000 62 - com.tencent.tmgp.dfm - 1006000
+got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=57 exp=56 valid=56 missed=3 ' || true)
+eq '采集统计：锚点跳槽计入 missed' '1' "$got"
+
+# 解析器非 0 退出单独计入 parse_err（旧管道写法只看得到空输出，和"没图层"分不开）
+sim_setup parseerr
+printf 'BEGIN { exit 2 }\n' > "$s/dlt/timestats.awk"
+sim_run parseerr - 99999999999999 1000.000 62
+got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=0 valid=0 missed=0 dump_to=0 dump_err=0 parse_err=60 csv_err=0 nolayer=60 ' || true)
+eq '采集统计：解析器非 0 退出计入 parse_err' '1' "$got"
+
+# CSV 两路（Download / history）各写失败一次，csv_err 计 2（父路径是普通文件，mkdir 必失败，root 也拦得住）
+csv_ap_fn=$(sed -n '/^csv_ensure()/,/^}/p' "$root/scripts/fpsd.sh"; sed -n '/^csv_append()/,/^}/p' "$root/scripts/fpsd.sh")
+got=$(sh -c '
+'"$csv_ap_fn"'
+CSV_HEADER="time,fps,hz"; CSV_MAX=2097152; SLOG=/dev/null; csv_sz_at=0; now=0
+LOGDIR=/dev/null/x; HISTDIR=/dev/null/y; wall_day=20261221; st_csv_err=0
+csv_append "row"
+echo "$st_csv_err"')
+eq '采集统计：CSV 两路写入失败各计一次 csv_err' '2' "$got"
 
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do
     if sh -n "$f" 2>/dev/null; then

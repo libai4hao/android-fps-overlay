@@ -7,12 +7,12 @@ package com.libai4hao.fpsoverlay;
  * updateViewLayout；位置更新失败时 curPos 已经改成新值，后续同位置样本被相等判断挡掉，
  * 窗口就永远停在旧位置。现在两类几何合成一个 desired 状态统一同步：
  *   期望几何变化 → due(now) 为真 → OverlayService.syncWindowLayout() 调 updateViewLayout
- *   成功 markSynced()；失败 markFailed(now) 保留期望几何并按 500ms→4s 退避重试，直到生效。
+ *   成功 markSynced()；失败 markFailed(now) 保留期望几何并按 500ms→4s 退避，由健康 tick 重试直到生效。
  * Android 侧只负责把 Geometry 填进 LayoutParams 与 View 外观并调 WindowManager。
  */
 final class OverlayLayout {
 
-    /** 失败重试退避：首次 500ms，每次翻倍，封顶 4000ms（与主线程 tick 500ms 对齐） */
+    /** 失败重试退避：首次 500ms，每次翻倍，封顶 4000ms（由主线程 1s 健康 tick 触发重试） */
     static final long RETRY_BASE_MS = 500;
     static final long RETRY_MAX_MS = 4000;
 

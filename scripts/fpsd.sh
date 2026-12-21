@@ -35,12 +35,16 @@
 # `need_clear` / `nolayer`（缺图层或需重新 -enable）、`collect=off`、（退出游戏）`leave` 等；
 # 日志由守护侧的状态去重（note()）与每轮 LOG_MAX 轮转控制，避免长期运行顶满
 # /data/local/tmp。
+# 1.8.7 起每 60 秒（或离开游戏时的残窗）额外写一行 `HH:MM:SS stat <窗口>ms: n=… exp=… valid=…
+# missed=… dump_to=… dump_err=… parse_err=… csv_err=… nolayer=… cycle_max=…ms cycle_avg=…
+# dump_avg=…ms parse_avg=…ms calc_avg=…ms write_avg=…ms cpu=…%`，用于定位采集侧耗时与失败来源；
+# 只写日志，不改读数与 CSV 的内容。
 
 # ======== 配置 ========
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.6
+SCRIPT_VER=1.8.7
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
@@ -134,6 +138,10 @@ COLLECT="$D/collect.txt"
 # 上一拍的解析结果（每个图层一行），用来算帧差、挑这一秒在出帧的图层
 SNAP=/data/local/tmp/fpsd-snap.txt
 SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
+# 1.8.7：dump 先落 tmpfs 再交给 timestats.awk，才能拿到 dumpsys/timeout 的退出码——
+# 124 = 超时（真机偶发 timestats 锁被占满），其它非 0 = dump 自身失败；都记进 fpsd.log
+# 的 stat 行。tmpfs 上多写一份 1MB 文件只是内存拷贝，不碰 flash。
+DUMPT=/data/local/tmp/fpsd-dump.tmp
 
 # 落盘：两份文件都从本拍的 $TMP 发布，各自独立判失败。
 # 不能像旧版那样拿已经发布的 $OUT 复制出备用文件：$OUT 替换失败时那份还是上一轮的内容，
@@ -278,6 +286,57 @@ wall_now() {
   wall_hms=$(date +%T 2>/dev/null)
   wall_day=$(date +%Y%m%d 2>/dev/null)
   return 0
+}
+
+# 进程树累计 CPU 时间（jiffies）：/proc/<pid>/stat 的 utime + stime + cutime + cstime。
+# cutime/cstime 是已回收子进程的时间，fpsd 每拍的 awk / dumpsys / date 都在里面；
+# 用内建 read 与参数展开，不 fork。结果放全局 proc_ticks（成功为整数，失败为空串，返回 1）。
+# /proc/<pid>/stat 第 2 字段 comm 可能带空格和右括号，所以从最后一个 ") " 之后切分。
+proc_cpu_ticks() {
+  proc_ticks=""
+  _pstat=""
+  # 模拟时钟/测试夹具里的文件可能没有换行，read 在 EOF 返回非 0 但值已读到，不靠退出码判断
+  IFS= read -r _pstat < "$PROC_ROOT/$$/stat" 2>/dev/null || :
+  case "$_pstat" in
+    *") "*) ;;
+    *) return 1 ;;
+  esac
+  _pstat=${_pstat##*) }
+  set -- $_pstat
+  # 切完从 state（第 3 字段）起数：utime 是第 12 项（字段 14 − 2），后面依次 stime/cutime/cstime
+  [ "$#" -ge 15 ] || return 1
+  shift 11
+  proc_ticks=0
+  for _v in "$1" "$2" "$3" "$4"; do
+    case "$_v" in
+      ''|*[!0-9]*) proc_ticks=""; return 1 ;;
+    esac
+    proc_ticks=$((proc_ticks + _v))
+  done
+  return 0
+}
+
+# 1.8.7-A 采集侧健康统计：把当前窗口（首个前台采样拍起）写一行进 fpsd.log，然后清零等下一窗。
+# $1 = 窗口结束时刻（ms_now）。窗口不足 60 秒时只会在离开游戏时的残窗被调用。
+# 字段含义见顶部说明；cpu 按单核百分比（USER_HZ=100，Android 固定）折算，读不到 /proc 写 "-"。
+stat_flush() {
+  _el=$(($1 - st_at)); [ "$_el" -gt 0 ] || _el=1
+  proc_cpu_ticks; st_cpu1=$proc_ticks
+  if [ -n "$st_cpu0" ] && [ -n "$st_cpu1" ] && [ "$st_cpu1" -ge "$st_cpu0" ]; then
+    # 百分比 ×10：dticks 是 1/100 秒，毫秒窗口下 percent = dticks * 1000 / el
+    _x10=$(( (st_cpu1 - st_cpu0) * 10000 / _el ))
+    st_cpu="$((_x10 / 10)).$((_x10 % 10))%"
+  else
+    st_cpu="-"
+  fi
+  _sn=$st_n; [ "$_sn" -gt 0 ] || _sn=1
+  _a=$((st_cyc_sum * 10 / _sn)); a_cyc="$((_a / 10)).$((_a % 10))"
+  _a=$((st_dump_sum * 10 / _sn)); a_dump="$((_a / 10)).$((_a % 10))"
+  _a=$((st_parse_sum * 10 / _sn)); a_parse="$((_a / 10)).$((_a % 10))"
+  _a=$((st_calc_sum * 10 / _sn)); a_calc="$((_a / 10)).$((_a % 10))"
+  _a=$((st_write_sum * 10 / _sn)); a_write="$((_a / 10)).$((_a % 10))"
+  echo "$wall_hms stat ${_el}ms: n=$st_n exp=$st_exp valid=$st_valid missed=$st_missed dump_to=$st_dumpto dump_err=$st_dumperr parse_err=$st_parseerr csv_err=$st_csv_err nolayer=$st_nolayer cycle_max=${st_cyc_max}ms cycle_avg=${a_cyc}ms dump_avg=${a_dump}ms parse_avg=${a_parse}ms calc_avg=${a_calc}ms write_avg=${a_write}ms cpu=$st_cpu" >> "$SLOG"
+  st_at=0
 }
 
 # 温度：白名单节点只找一次（缓存路径），之后每拍最多读一个文件。
@@ -579,13 +638,18 @@ csv_write_fail() {
 
 # 双写：Download（人看）与 history（App 看）各写一次，互不阻塞。
 # 一边写不了（只读挂载、空间满、目录还没就绪）只影响那一边，采集本身永远不受影响。
+# 1.8.7：失败次数累加进当前统计窗口的 st_csv_err（可能在窗口之外被 leave/exit_game 调用，按 0 起算）。
 csv_append() {
   # 日期复用本拍 wall_now 的 wall_day（原来 csv_path/hist_path 各调一次 date + 命令替换）
   if csv_ensure "$LOGDIR/fps-$wall_day.csv"; then
-    printf '%s\n' "$1" >> "$csv_target" 2>/dev/null || csv_write_fail "Download"
+    printf '%s\n' "$1" >> "$csv_target" 2>/dev/null || { csv_write_fail "Download"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
+  else
+    st_csv_err=$(( ${st_csv_err:-0} + 1 ))
   fi
   if csv_ensure "$HISTDIR/fps-$wall_day.csv"; then
-    printf '%s\n' "$1" >> "$csv_target" 2>/dev/null || csv_write_fail "history"
+    printf '%s\n' "$1" >> "$csv_target" 2>/dev/null || { csv_write_fail "history"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
+  else
+    st_csv_err=$(( ${st_csv_err:-0} + 1 ))
   fi
   return 0
 }
@@ -687,6 +751,12 @@ cur_pkg=""
 just_resumed=0
 # 上一次记 publish failed 的时刻（毫秒），用来限流日志
 pubfail_at=0
+# 1.8.7-A 采集统计窗口：st_at=0 表示当前没有打开的窗口；首个前台采样拍初始化，
+# 循环顶（满 60 秒或已离开游戏）由 stat_flush 落一行并清零，空闲期不产生日志。
+st_at=0
+st_n=0; st_exp=0; st_valid=0; st_missed=0; st_dumpto=0; st_dumperr=0; st_parseerr=0; st_csv_err=0; st_nolayer=0
+st_cyc_max=0; st_cyc_sum=0; st_dump_sum=0; st_parse_sum=0; st_calc_sum=0; st_write_sum=0
+st_cpu0=""
 
 # 单实例自检：guard 去重偶尔会慢半拍（真机 2026-12-10 出现过两个进程并存半小时、
 # CSV 里 139 个重复时间戳）。pid 文件里的实例还活着且心跳在 10 秒内，说明它循环正常，
@@ -745,6 +815,12 @@ rm -f "$SNAP"
 while true; do
   now_ms; now=$ms_now
   wall_now
+
+  # 1.8.7-A 统计窗口结算：满 60 秒滚动输出一行；离开游戏（fg 不再是 1）时把不足 60 秒的
+  # 残窗也结算掉，不让上一局的计数拖到下一局。wall_hms 用来标日志行首时间。
+  if [ "$st_at" != "0" ] && { [ $((now - st_at)) -ge 60000 ] || [ "$fg" != "1" ]; }; then
+    stat_flush "$now"
+  fi
 
   # 心跳先写：这一拍活着的证据，与发布成败无关（内容复用 wall_now 的 epoch 秒，不再单独 fork date）
   printf '%s\n' "$wall_epoch" > "$BEAT" 2>/dev/null
@@ -851,11 +927,37 @@ while true; do
   # timestats.awk 报出所有候选图层的累计值，select_layer.awk 用上一拍快照的差值挑出
   # 这一秒还在出帧的那个：累计帧数最多的图层可能是已经停止出帧的旧实例（Activity 重建、
   # ROM 保留旧统计），按总量挑会一直锁死在它上面。
-  snap=$(timeout 5 dumpsys SurfaceFlinger --timestats -dump 2>/dev/null |
-         awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE")
+  #
+  # 1.8.7-A 统计窗口起点：进入前台采样路径的第一个拍开窗（记拍数、CPU 基线、各阶段耗时）。
+  if [ "$st_at" = "0" ]; then
+    st_at=$now
+    st_n=0; st_exp=0; st_valid=0; st_missed=0; st_dumpto=0; st_dumperr=0; st_parseerr=0; st_csv_err=0; st_nolayer=0
+    st_cyc_max=0; st_cyc_sum=0; st_dump_sum=0; st_parse_sum=0; st_calc_sum=0; st_write_sum=0
+    proc_cpu_ticks; st_cpu0=$proc_ticks
+  fi
+  st_n=$((st_n + 1))
+  st_t0=$now
+  [ "$prevt" -gt 0 ] && st_exp=$((st_exp + 1))
+
+  # 1.8.7：dump 落 tmpfs 文件再解析。原来管道写法拿不到 dumpsys/timeout 的退出码，
+  # 解析器失败也会被当成"这一拍没图层"；现在分别计入 dump_to / dump_err / parse_err。
+  now_ms; td0=$ms_now
+  : > "$DUMPT" 2>/dev/null
+  timeout 5 dumpsys SurfaceFlinger --timestats -dump > "$DUMPT" 2>/dev/null
+  drc=$?
   # 差分用"取完快照"的时刻，而不是这一拍的起点：dump 本身要 150–300ms，
   # 用起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高（clamp 的主因）
   now_ms; dump_at=$ms_now
+  if [ "$drc" = "124" ]; then st_dumpto=$((st_dumpto + 1))
+  elif [ "$drc" != "0" ]; then st_dumperr=$((st_dumperr + 1))
+  fi
+  snap=$(awk -v pkg="$TARGET_PKG" -f "$AWK_PARSE" "$DUMPT")
+  prc=$?
+  if [ "$prc" != "0" ]; then st_parseerr=$((st_parseerr + 1)); fi
+  now_ms; parse_end=$ms_now
+  st_dump_sum=$((st_dump_sum + dump_at - td0))
+  st_parse_sum=$((st_parse_sum + parse_end - dump_at))
+  pub_start=0
 
   # id / 总帧数 / 刷新率分桶 / 合并 averageFPS / droppedFrames / 与上一拍的帧差 /
   # 该图层上一拍的分桶 / 该图层上一拍的 dropped / 本拍两条直方图
@@ -987,8 +1089,10 @@ while true; do
       # 少了这一列浮层就会把 SoC 温度写成电池温度。老脚本只有五列，App 缺列按 BAT 处理，
       # 老 App 读新脚本则直接忽略第 6 列，两个方向都不崩。
       # 不能用 1000/fps 代替 P95：那是"平均帧时间"，卡顿会被平均值抹平。
+      now_ms; pub_start=$ms_now
       printf -- "%s %s %s %s %s %s\n" "$fpsv" "$hzv" "$ip95" "$jpct" "$TEMP_VAL" "$TEMP_SRC" > "$TMP"
       publish "$fpsv $hzv $ip95 $jpct $TEMP_VAL $TEMP_SRC"
+      st_valid=$((st_valid + 1))
 
       next_stamp "$wall_hms"
       csv_append "$stamp_now,$fpsv,$hzv,$avg,$csv_note,$dcol,$jcol,$ip95,$lp95,${fg_pkg:-$PKG_DEFAULT}"
@@ -1014,6 +1118,7 @@ while true; do
     # 前台是游戏却一个候选图层都没有：TimeStats 被关、包名不对、或游戏换了渲染方式。
     # 以前这里完全静默，浮层只是"不显示"，看不出卡在哪。30 拍记一条并顺手再开一次。
     nolayer=$((nolayer + 1))
+    st_nolayer=$((st_nolayer + 1))
     if [ $((nolayer % 30)) -eq 0 ]; then
       echo "$(date +%T) 前台是 ${fg_pkg:-$PKG_DEFAULT} 但 timestats 里没有它的 SurfaceView（已连续 ${nolayer} 拍），重新 -enable" >> "$SLOG"
       timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
@@ -1023,12 +1128,25 @@ while true; do
   # 连续 3 秒零帧：可能锁在不出帧的图层上，或计数器冻结，下一轮重建基线
   if [ "$zeros" -ge 3 ]; then need_clear=1; zeros=0; fi
 
+  # 1.8.7-A 本拍耗时结算：tick 从循环顶到这里的总耗时，以及与上一拍间隔跳过的锚点数。
+  # calc = 解析结束到发布前（选层/帧差/P95/卡顿），write = 发布 + CSV + 收尾。
+  now_ms; tick_end=$ms_now
+  if [ "$pub_start" = "0" ]; then
+    st_calc_sum=$((st_calc_sum + tick_end - parse_end))
+  else
+    st_calc_sum=$((st_calc_sum + pub_start - parse_end))
+    st_write_sum=$((st_write_sum + tick_end - pub_start))
+  fi
+  _cyc=$((tick_end - st_t0))
+  [ "$_cyc" -gt "$st_cyc_max" ] && st_cyc_max=$_cyc
+  st_cyc_sum=$((st_cyc_sum + _cyc))
+
   # 固定 1 秒节拍用绝对锚点推进，而不是"每轮补差额"：补差额会把每轮的 fork/sleep
   # 开销（约 50–60ms）累加进去，实测周期变成 1.06 秒，约 18 秒就越过一个整秒，
   # CSV 里表现为规律性缺一条。锚点法不受单轮开销影响，落过的整秒直接跳过、不补拍。
   tick=$((tick + 1000))
   now_ms; cur=$ms_now
-  while [ "$tick" -le "$cur" ]; do tick=$((tick + 1000)); done
+  while [ "$tick" -le "$cur" ]; do tick=$((tick + 1000)); st_missed=$((st_missed + 1)); done
   # 睡眠秒数用整数算术算到 0.01 秒，不再每拍 fork 一个 awk
   _d=$((tick - cur))
   _cs=$(( (_d + 5) / 10 ))
