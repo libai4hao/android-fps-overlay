@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（39 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（40 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -63,6 +63,8 @@
     39. 1.8.7-C：TimeStats 生命周期（启动不无条件 -enable、进入/回退才 stats_enable、离开/collect=off/cleanup
         只在持有时 -disable 且 cleanup 校验 PID 租约、空闲 /proc 快路径 2s 探测）；CSV v4（mono_ms/session）
         解析/导出/工具链同步；历史页完整率/缺失秒/采集异常/低帧区间；HistorySource 单线程执行器+取消旧任务
+    40. 1.8.8：标准/图表档主行带当拍刷新率（极简单数字、hz 无效不拼 0Hz），第二行前缀为 帧P95 ；
+        Reading.mainText / metaText 纯函数 + Java 单测，README/architecture/testing 同步
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -774,6 +776,18 @@ $loaderOk = ($histSourceSrc -match 'newSingleThreadExecutor') -and
 Check '1.8.7-C：TimeStats 生命周期 / CSV v4 / 历史完整率 / HistorySource 单线程' `
     ($lifeOk -and $v4Ok -and $compOk -and $loaderOk) `
     "生命周期=$lifeOk CSVv4=$v4Ok 完整率=$compOk 单线程=$loaderOk"
+
+# ---------- 40 1.8.8：标准/图表档主行带 Hz，第二行前缀 帧P95 ----------
+$mainOk = ($svc -match 'Reading\.mainText\(s\.fps, s\.hz, appliedMode\)') -and
+          ($svc -match 'Reading\.metaText\(s\.ft, s\.jank, s\.temp, s\.tempSrc\)') -and
+          ($javaTestSrc.Contains('displayText/main_minimal')) -and
+          ($javaTestSrc.Contains('displayText/main_standard')) -and
+          ($javaTestSrc.Contains('displayText/meta_full')) -and
+          ($readme -match '118 120Hz') -and ($readme -match '帧P95 ') -and
+          ($arch -match '118 120Hz') -and ($arch -match '帧P95 ') -and
+          ($testing -match 'Reading\.mainText')
+Check '1.8.8 浮层主行 Hz 与第二行 帧P95 前缀' $mainOk `
+    "mainText=$($svc -match 'Reading\.mainText') metaText=$($svc -match 'Reading\.metaText') readme=$($readme -match '帧P95 ') arch=$($arch -match '帧P95 ')"
 
 Write-Host ''
 if ($failed -gt 0) {

@@ -13,7 +13,7 @@ final class Reading {
 
     /** 显示形态：只给帧率数字 */
     static final String MODE_MINIMAL = "minimal";
-    /** 显示形态：帧率 + 第二行（帧间隔 / 卡顿 / 温度） */
+    /** 显示形态：帧率 + 刷新率 + 第二行（帧P95 / 卡顿 / 温度） */
     static final String MODE_STANDARD = "standard";
     /** 显示形态：标准 + 最近 40 拍折线 */
     static final String MODE_CHART = "chart";
@@ -101,6 +101,38 @@ final class Reading {
         if (MODE_CHART.equals(m)) return MODE_CHART;
         if (MODE_STANDARD.equals(m) || "compact".equals(m)) return MODE_STANDARD;
         return MODE_MINIMAL;
+    }
+
+    /**
+     * 浮层主行文字（1.8.8）：极简档保持只有帧率数字；标准/图表档在帧率后标当拍刷新率
+     * （如 "118 120Hz"），不用翻日志就能区分满帧与屏幕档位。hz 无效（<=0）时只显示数字，
+     * 不拼出 "0Hz"。
+     */
+    static String mainText(int fps, int hz, String mode) {
+        boolean withHz = (MODE_STANDARD.equals(mode) || MODE_CHART.equals(mode)) && hz > 0;
+        return withHz ? fps + " " + hz + "Hz" : String.valueOf(fps);
+    }
+
+    /**
+     * 浮层第二行（1.8.8 起把"帧"前缀改成"帧P95 "）：能算出哪项显示哪项，用 " · " 连接。
+     * "帧P95" 明确是帧间隔 P95 而不是网络延时；"卡" 是这一秒卡顿帧占比；温度非电池来源时
+     * 带 SoC / CPU 前缀。纯函数，Service 只负责 setText，文案可直接在 JVM 单测里断言。
+     */
+    static String metaText(String ft, String jank, String temp, String tempSrc) {
+        StringBuilder meta = new StringBuilder();
+        if (ft != null) meta.append("帧P95 ").append(ft).append("ms");
+        if (jank != null) {
+            if (meta.length() > 0) meta.append(" · ");
+            meta.append('卡').append(jank).append('%');
+        }
+        if (temp != null) {
+            if (meta.length() > 0) meta.append(" · ");
+            if ("SOC".equals(tempSrc)) meta.append("SoC");
+            else if ("CPU".equals(tempSrc)) meta.append("CPU");
+            else meta.append("电池");
+            meta.append(temp).append('℃');
+        }
+        return meta.toString();
     }
 
     /**

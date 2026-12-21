@@ -226,8 +226,8 @@ public class SettingsActivity extends Activity {
         // 不挂在浮层上的手势里：窗口带 FLAG_NOT_TOUCHABLE，改成可点就会吃掉游戏触摸，
         // 而"不拦截触摸"是这套浮层的硬约束（见 docs/architecture.md §6）。
         body.addView(section("浮层显示"));
-        TextView mdesc = tv("极简只有一个帧率数字（默认）；标准多一行帧间隔 / 卡顿 / 温度；"
-                + "图表再加最近 40 拍的折线。", 12, C_DIM, false);
+        TextView mdesc = tv("极简只有一个帧率数字（默认）；标准主行在帧率旁标刷新率（如 118 120Hz），"
+                + "第二行是帧P95 / 卡顿 / 温度；图表再加最近 40 拍的折线。", 12, C_DIM, false);
         mdesc.setPadding(0, 0, 0, dp(8));
         body.addView(mdesc);
         modeRow = new LinearLayout(this);

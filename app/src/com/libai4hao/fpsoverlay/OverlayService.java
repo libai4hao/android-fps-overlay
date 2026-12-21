@@ -496,7 +496,9 @@ public class OverlayService extends Service {
         if (shown == null || !shown) Log.i(TAG, "开始显示读数 " + s.fps + " from " + s.path);
         shown = true;
         setCompactWindow(false);
-        win.tvFps().setText(String.valueOf(s.fps));
+        // 1.8.8：标准/图表档主行带当拍刷新率（如 "118 120Hz"），极简档仍只有一个数字；
+        // 文案拼装放在纯函数 Reading.mainText / metaText 里，可在 JVM 单测直接断言。
+        win.tvFps().setText(Reading.mainText(s.fps, s.hz, appliedMode));
         // 颜色按 fps/hz 比例分档（与折线 FrameSparklineView 同一套 0.90 / 0.70 阈值）：
         // 绝对阈值 110/80 会让 60Hz 或锁 60 帧的游戏在满帧时也显示黄/红。
         win.tvFps().setTextColor(Color.parseColor(Reading.fpsColor(s.fps, s.hz)));
@@ -505,27 +507,12 @@ public class OverlayService extends Service {
             if (win.tvMeta() != null) win.tvMeta().setVisibility(View.GONE);
             return;
         }
-        // 第二行按"能算出哪项显示哪项"拼。三项都加前缀，因为浮层离游戏 HUD 很近：
-        // 单写 "16.7ms" 会被当成游戏里的网络延时（两者量级接近、都在两位数），
-        // 前缀是"帧"——帧间隔 P95，和网络无关。卡顿同理，标"卡"。
-        StringBuilder meta = new StringBuilder();
-        if (s.ft != null) meta.append('帧').append(s.ft).append("ms");
-        if (s.jank != null) {
-            if (meta.length() > 0) meta.append(" · ");
-            meta.append('卡').append(s.jank).append('%');
-        }
-        if (s.temp != null) {
-            if (meta.length() > 0) meta.append(" · ");
-            // 来源只在"不是电池"时标出来：电池温度是这一栏的默认含义（1.6 起一直是电池），
-            // 每拍都写"电池"只是白占宽度；而没有电池节点的 ROM 上退到 SoC / CPU 时，
-            // 不标来源就是把 45℃ 的 SoC 冒充成电池温度——前两行是"帧""卡"前缀，这里同样加前缀。
-            if ("SOC".equals(s.tempSrc)) meta.append("SoC");
-            else if ("CPU".equals(s.tempSrc)) meta.append("CPU");
-            else meta.append("电池");
-            meta.append(s.temp).append('℃');
-        }
+        // 第二行按"能算出哪项显示哪项"拼（1.8.8 起前缀为 "帧P95 "）。三项都加前缀，
+        // 因为浮层离游戏 HUD 很近：单写 "16.7ms" 会被当成游戏里的网络延时，前缀标明
+        // 这是帧间隔 P95，和网络无关；卡顿标"卡"；温度非电池来源时标 SoC / CPU。
+        String meta = Reading.metaText(s.ft, s.jank, s.temp, s.tempSrc);
         if (meta.length() > 0) {
-            win.tvMeta().setText(meta.toString());
+            win.tvMeta().setText(meta);
             win.tvMeta().setVisibility(View.VISIBLE);
         } else {
             win.tvMeta().setVisibility(View.GONE);

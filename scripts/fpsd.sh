@@ -45,7 +45,7 @@
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.7
+SCRIPT_VER=1.8.8
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm

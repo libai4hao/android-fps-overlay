@@ -34,6 +34,7 @@ public final class Tests {
             posFileReplace();
             posWhitelist();
             fpsColor();
+            overlayDisplayText();
             overlayBeat();
             readInterval();
             overlaySampleNewer();
@@ -345,6 +346,20 @@ public final class Tests {
         eq("fpsColor/hz0_fallback_warn", "#FFD166", Reading.fpsColor(80, 0));
         eq("fpsColor/hz0_fallback_bad", "#FF8A80", Reading.fpsColor(79, 0));
         eq("fpsColor/hz_negative_fallback", "#FF8A80", Reading.fpsColor(60, -1));
+    }
+
+    /** 1.8.8 主行/第二行文案：极简不拼 Hz、标准/图表带 Hz、hz 无效不拼 0Hz；帧间隔前缀改为 帧P95 */
+    private static void overlayDisplayText() {
+        eq("displayText/main_minimal", "118", Reading.mainText(118, 120, Reading.MODE_MINIMAL));
+        eq("displayText/main_standard", "118 120Hz", Reading.mainText(118, 120, Reading.MODE_STANDARD));
+        eq("displayText/main_chart", "120 120Hz", Reading.mainText(120, 120, Reading.MODE_CHART));
+        eq("displayText/main_hz0_no_suffix", "60", Reading.mainText(60, 0, Reading.MODE_STANDARD));
+        eq("displayText/main_hz_negative", "60", Reading.mainText(60, -1, Reading.MODE_CHART));
+        eq("displayText/meta_full", "帧P95 16.7ms · 卡0.0% · 电池33℃",
+                Reading.metaText("16.7", "0.0", "33", "BAT"));
+        eq("displayText/meta_soc", "帧P95 21.0ms · SoC45℃", Reading.metaText("21.0", null, "45", "SOC"));
+        eq("displayText/meta_cpu_no_ft", "卡1.2% · CPU50℃", Reading.metaText(null, "1.2", "50", "CPU"));
+        eq("displayText/meta_empty", "", Reading.metaText(null, null, null, null));
     }
 
     /** 读线程轮询间隔（1.8.7 性能项）：有读数 1000ms（与采集 1 秒一拍对齐）；空闲（fps=-1）退避 2000ms */
