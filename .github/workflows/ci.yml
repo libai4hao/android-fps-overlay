@@ -17,15 +17,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: 安装 shellcheck
-        run: sudo apt-get update -qq && sudo apt-get install -y shellcheck
+      - name: 安装 shellcheck / mksh / original-awk
+        # mksh + original-awk：Android 的 /system/bin/sh 与 awk 同款，tests/shell/run.sh 里的
+        # mksh 稳态进程数用例只在装了 mksh 时执行（bash 自带内建 printf，测不出外部 printf 回归）
+        run: sudo apt-get update -qq && sudo apt-get install -y shellcheck mksh original-awk
 
       - name: 静态检查
         run: |
           shellcheck -s sh -S warning scripts/fpsd.sh scripts/fpsd_guard.sh
           shellcheck -s bash -S warning tests/shell/run.sh
 
-      - name: 单元测试（awk / sh）
+      - name: 单元测试（awk / sh / mksh 每拍外部进程数）
         run: bash tests/shell/run.sh
 
   pester:

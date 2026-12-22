@@ -7,6 +7,8 @@
 #      用 /proc/uptime 的毫秒时间算速率
 #   2) 结果写给浮层 App（共享文件），同时每秒追加一行 CSV 便于事后复盘
 #
+# 1.8.10：采集热路径减负（不改采样语义）——mksh 内建 echo / rename 代替外部 printf / mv，
+# umask 022 免每拍 chmod，awk 预过滤非图层行，dump 直接进 awk 管道（不再落 /data 文件）。
 # 产物：
 #   /sdcard/Android/data/<APP_PKG>/files/fps.txt   "<fps> <hz> <帧间隔P95> <卡顿%> <温度℃> <温度来源>"，
 #                                                  游戏不在前台时 "-- 0"；各项算不出来时写 "-"，
@@ -47,7 +49,7 @@
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.9
+SCRIPT_VER=1.8.10
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
@@ -141,14 +143,23 @@ COLLECT="$D/collect.txt"
 # 上一拍的解析结果（每个图层一行），用来算帧差、挑这一秒在出帧的图层
 SNAP=/data/local/tmp/fpsd-snap.txt
 SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
-# 1.8.7：dump 先落 tmpfs 再交给 timestats_select.awk，才能拿到 dumpsys/timeout 的退出码——
-# 124 = 超时（真机偶发 timestats 锁被占满），其它非 0 = dump 自身失败；都记进 fpsd.log
-# 的 stat 行。tmpfs 上多写一份 1MB 文件只是内存拷贝，不碰 flash。
-DUMPT=/data/local/tmp/fpsd-dump.tmp
+# 1.8.10：dump 不再落 /data/local/tmp 文件（/data 是 f2fs 不是 tmpfs），由主循环直接管道进
+# timestats_select.awk；dumpsys/timeout 的退出码与结束时刻用 `__end <rc> <uptime秒>` 标记行带出。
+#
+# 1.8.10 热路径约定：Android 的 /system/bin/sh 是 mksh，没有内建 printf（每调一次都 fork
+# /system/bin/printf），echo、rename、read 才是内建。显式 umask 022 让新建文件直接是 0644，
+# 不再每拍 chmod；mvf 优先用 mksh 内建 rename（rename(2) 原子覆盖），其它 sh 回退 mv -f。
+# 注意：mksh / dash 的 echo 会解释反斜杠转义，这里写出的内容只允许数字、逗号、包名与 `--` 等安全字符。
+umask 022 2>/dev/null
+if [ -n "${KSH_VERSION:-}" ] && [ "$(command -v rename)" = "rename" ]; then
+  mvf() { rename "$1" "$2"; }
+else
+  mvf() { mv -f "$1" "$2"; }
+fi
 
-# 落盘：两份文件都从本拍的 $TMP 发布，各自独立判失败。
-# 不能像旧版那样拿已经发布的 $OUT 复制出备用文件：$OUT 替换失败时那份还是上一轮的内容，
-# 复制过去顺手刷新了 mtime，App 按新鲜度挑文件，就会把旧读数当成这一秒的读数一直显示。
+# 落盘：两份文件都由本拍内容各自独立发布，互不依赖（有 $1 时直接写，不经 $TMP 中间文件；
+# 只有调用方没给内容时才回退到 $TMP）。不能拿已经发布的 $OUT 复制出备用文件：$OUT 替换失败时
+# 那份还是上一轮的内容，复制过去顺手刷新了 mtime，App 按新鲜度挑文件，就会把旧读数当成这一秒的读数。
 #
 # $1（可选）= 这一行的内容。external 那份写不进去时（Android 11+ 上 shell 进不去别的 App 的
 # Android/data 是常见形态；files/ 被系统重建后也可能只读），用它直接把同一行写进镜像——
@@ -160,32 +171,39 @@ publish() {
   pub_ext_ok=0
 
   # /data/local/tmp（0644，App 优先读这份，绕开部分 ROM 对 external files 的 FUSE 限制）。
-  # 内容直接用内建 printf 写 tmpfs（原来 cp $TMP 每拍一次 fork）；$TMP 没写出来时同样走这条，
-  # 镜像照样供数。只有调用方没给内容时才回退 cp。
+  # 1.8.10：内建 echo 写临时文件（umask 022 下新建即 0644，不用逐拍 chmod），内建 rename 原子替换。
   if [ -n "${1:-}" ]; then
-    if printf '%s\n' "$1" > "$TMP2" 2>/dev/null &&
-       chmod 644 "$TMP2" 2>/dev/null &&
-       mv -f "$TMP2" "$OUT2" 2>/dev/null; then
+    if echo "$1" > "$TMP2" 2>/dev/null &&
+       mvf "$TMP2" "$OUT2" 2>/dev/null; then
       pub_tmp_ok=1
     else
       rm -f "$TMP2" 2>/dev/null
     fi
   else
     if cp -f "$TMP" "$TMP2" 2>/dev/null &&
-       chmod 644 "$TMP2" 2>/dev/null &&
-       mv -f "$TMP2" "$OUT2" 2>/dev/null; then
+       mvf "$TMP2" "$OUT2" 2>/dev/null; then
       pub_tmp_ok=1
     else
       rm -f "$TMP2" 2>/dev/null
     fi
   fi
 
-  # external files（历史路径）：写不进去只影响这一份。
-  # 权限必须给到 664：脚本是 shell（uid 2000），App 是另一个 uid，而在 ColorOS / Android 17
+  # external files（历史路径）：1.8.10 起原地覆盖（不再 rename 覆盖，少一次 FUSE 目录项操作），
+  # 只在新建时 chmod 664——脚本是 shell（uid 2000），App 是另一个 uid，而在 ColorOS / Android 17
   # 上 /sdcard/Android/data 走的是 unix 权限（不看包名），660 会让 App 读不到这份读数。
-  if mv -f "$TMP" "$OUT" 2>/dev/null; then
-    chmod 664 "$OUT" 2>/dev/null
-    pub_ext_ok=1
+  # 读方撞上截断窗口时 OverlayReader 会换读 tmpfs 那份（先写的镜像），写不进去只影响这一份。
+  if [ -n "${1:-}" ]; then
+    _out_new=0
+    [ -e "$OUT" ] || _out_new=1
+    if echo "$1" > "$OUT" 2>/dev/null; then
+      [ "$_out_new" = "1" ] && chmod 664 "$OUT" 2>/dev/null
+      pub_ext_ok=1
+    fi
+  else
+    if mvf "$TMP" "$OUT" 2>/dev/null; then
+      chmod 664 "$OUT" 2>/dev/null
+      pub_ext_ok=1
+    fi
   fi
 
   # 发布失败时就到此为止：不复制、不刷新任何旧文件的时间戳，让 App 按 6 秒新鲜度自己隐藏，
@@ -803,12 +821,12 @@ csv_append() {
   _line="$1,${now:-0},${SESSION_ID:-}"
   # 日期复用本拍 wall_now 的 wall_day（原来 csv_path/hist_path 各调一次 date + 命令替换）
   if csv_ensure "$LOGDIR/fps-$wall_day.csv"; then
-    printf '%s\n' "$_line" >> "$csv_target" 2>/dev/null || { csv_write_fail "Download"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
+    echo "$_line" >> "$csv_target" 2>/dev/null || { csv_write_fail "Download"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
   else
     st_csv_err=$(( ${st_csv_err:-0} + 1 ))
   fi
   if csv_ensure "$HISTDIR/fps-$wall_day.csv"; then
-    printf '%s\n' "$_line" >> "$csv_target" 2>/dev/null || { csv_write_fail "history"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
+    echo "$_line" >> "$csv_target" 2>/dev/null || { csv_write_fail "history"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
   else
     st_csv_err=$(( ${st_csv_err:-0} + 1 ))
   fi
@@ -1016,15 +1034,15 @@ while true; do
     stat_flush "$now"
   fi
 
-  # 心跳先写：这一拍活着的证据，与发布成败无关（内容复用 wall_now 的 epoch 秒，不再单独 fork date）
-  printf '%s\n' "$wall_epoch" > "$BEAT" 2>/dev/null
+  # 心跳先写：这一拍活着的证据，与发布成败无关（内容复用 wall_now 的 epoch 秒，不再单独 fork date；
+  # 1.8.10：mksh 内建 echo，不 fork printf）
+  echo "$wall_epoch" > "$BEAT" 2>/dev/null
 
   # 用户点了「停止采集」（App 设置页写 collect.txt=off）：先发布一次 "-- 0" 让浮层隐藏，
   # 关掉 TimeStats 再退出；守护脚本看到 off 也不会再拉起。5 秒看一次，不每秒 fork 一次 cat。
   if [ $((now - collect_checked_at)) -ge 5000 ]; then
     collect_checked_at=$now
     if [ "$(cat "$COLLECT" 2>/dev/null)" = "off" ]; then
-      printf -- "-- 0\n" > "$TMP" 2>/dev/null
       publish "-- 0"
       # 1.8.9：-disable 也要看返回码；失败时保留 ts_owned，下面的 exit 会走 cleanup 再试一次。
       if stats_disable; then
@@ -1099,7 +1117,7 @@ while true; do
   if [ "$fg" = "0" ]; then
     if [ "$idle_published" = "0" ]; then
       idle_published=1
-      printf -- "-- 0\n" > "$TMP"; publish "-- 0"
+      publish "-- 0"
       # 离开游戏（退出或切到别的应用）那一刻补一条 leave：只标记时刻与包名，不带读数——
       # 带上一拍的 fps 会让历史统计把同一拍算两遍；"走的时候多少帧"看它上面那一行就行。
       if [ -n "$last_fps" ]; then
@@ -1166,26 +1184,49 @@ while true; do
   st_t0=$now
   [ "$prevt" -gt 0 ] && st_exp=$((st_exp + 1))
 
-  # 1.8.7：dump 落 tmpfs 文件再解析。原来管道写法拿不到 dumpsys/timeout 的退出码，
-  # 解析器失败也会被当成"这一拍没图层"；现在分别计入 dump_to / dump_err / parse_err。
+  # 1.8.10：不落盘，dumpsys 输出直接进 awk 管道（不再每秒往 /data 写约 1MB dump）。
+  # timeout/dumpsys 的退出码与结束时刻由组内内建命令拼成 `__end <rc> <uptime秒>` 标记行，
+  # 由 timestats_select.awk 原样带到 stdout；组内先 echo 一个空行，timeout 打断在无换行的
+  # 半行时标记仍从行首开始。awk 侧先识别标记、再预过滤（标记以 '_' 开头，否则会被过滤掉）。
   now_ms; td0=$ms_now
-  : > "$DUMPT" 2>/dev/null
-  timeout 5 dumpsys SurfaceFlinger --timestats -dump > "$DUMPT" 2>/dev/null
-  drc=$?
-  # 差分用"取完快照"的时刻，而不是这一拍的起点：dump 本身要 150–300ms，
-  # 用起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高（clamp 的主因）
-  now_ms; dump_at=$ms_now
-  if [ "$drc" = "124" ]; then st_dumpto=$((st_dumpto + 1))
-  elif [ "$drc" != "0" ]; then st_dumperr=$((st_dumperr + 1))
+  prev_arg=""
+  [ -f "$SNAP" ] && prev_arg=$SNAP
+  : > "$SNAPT" 2>/dev/null
+  res=$({ timeout 5 dumpsys SurfaceFlinger --timestats -dump 2>/dev/null
+          _drc=$?
+          _up=""
+          read -r _up _ < /proc/uptime 2>/dev/null
+          echo
+          echo "__end $_drc ${_up:-0}"; } |
+        awk -v pkg="$TARGET_PKG" -v prev="$prev_arg" -v last="$previd" -v snapout="$SNAPT" -f "$AWK_TS")
+  prc=$?
+  drc=""
+  dump_at=""
+  if [ -n "$res" ]; then
+    # shellcheck disable=SC2086  # 故意按空格分词：前三个字段是 __end 标记
+    set -- $res
+    if [ "${1:-}" = "__end" ] && [ $# -ge 3 ]; then
+      drc=$2; dump_at=$3
+      shift 3
+      res="$*"
+    fi
   fi
+  # 1.8.7 的退出码归因：有标记行才按 drc 分超时（124）与 dump 失败；标记行丢了（awk 自己
+  # 非 0 退出、管道早断）时只计 parse_err，不能把 awk 崩溃误记成 dump_err。
+  if [ -n "$drc" ]; then
+    if [ "$drc" = "124" ]; then st_dumpto=$((st_dumpto + 1))
+    elif [ "$drc" != "0" ]; then st_dumperr=$((st_dumperr + 1))
+    fi
+  elif [ "$prc" = "0" ]; then
+    st_dumperr=$((st_dumperr + 1))
+  fi
+  # 差分用"取完快照"的时刻，而不是这一拍的起点：dump 本身要 150–300ms，
+  # 用起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高（clamp 的主因）。
+  # 标记行里的 uptime 就是 dumpsys 结束时刻；没有标记（awk 提前退出 / 老解析器）时退回当前时刻。
+  [ -n "$dump_at" ] || { now_ms; dump_at=$ms_now; }
   # 1.8.7-B：解析与选层合并成一次 awk（timestats_select.awk）——
   # 它读本拍 dump 与上一拍快照，直接输出选中的图层行，并把本拍候选快照写进 SNAPT。
   # 是否有候选图层看 SNAPT 是否非空（等价于旧流程 timestats 输出非空）。
-  : > "$SNAPT" 2>/dev/null
-  prev_arg=""
-  [ -f "$SNAP" ] && prev_arg=$SNAP
-  res=$(awk -v pkg="$TARGET_PKG" -v prev="$prev_arg" -v last="$previd" -v snapout="$SNAPT" -f "$AWK_TS" "$DUMPT")
-  prc=$?
   if [ "$prc" != "0" ]; then st_parseerr=$((st_parseerr + 1)); fi
   now_ms; parse_end=$ms_now
   st_dump_sum=$((st_dump_sum + dump_at - td0))
@@ -1312,7 +1353,6 @@ while true; do
       # 老 App 读新脚本则直接忽略第 6 列，两个方向都不崩。
       # 不能用 1000/fps 代替 P95：那是"平均帧时间"，卡顿会被平均值抹平。
       now_ms; pub_start=$ms_now
-      printf -- "%s %s %s %s %s %s\n" "$fpsv" "$hzv" "$ip95" "$jpct" "$TEMP_VAL" "$TEMP_SRC" > "$TMP"
       publish "$fpsv $hzv $ip95 $jpct $TEMP_VAL $TEMP_SRC"
       # 1.8.9：valid 只表示“采样/计算有效”；两条发布路径的成败分别计数，不再出现
       # “两份读数都没发出去，valid 却照涨”的虚高指标。
@@ -1339,7 +1379,7 @@ while true; do
 
   # 本拍快照留档给下一拍算帧差；没有匹配到图层就清掉，避免下一拍拿旧基线乱减
   if [ -n "$snap_has" ]; then
-    mv -f "$SNAPT" "$SNAP" 2>/dev/null
+    mvf "$SNAPT" "$SNAP" 2>/dev/null
     previd=$id; prevt=$dump_at
     nolayer=0
   else

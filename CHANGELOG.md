@@ -2,6 +2,16 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.10（2026-12-22）
+
+**性能专项第五批（1.8.9 外审报告复核 P0 1–3：采集热路径去 fork 与去 `/data` 写入，不改采样语义）**
+
+- **mksh 内建 `echo` / `rename` 替代外部 `printf` / `mv`**：Android `/system/bin/sh` 是 mksh，没有内建 `printf`（`echo` / `rename` / `read` 才是内建），旧 `publish()`、CSV 追加与心跳每拍实际 fork 5 个 `/system/bin/printf`；现改用内建 `echo`，`mv` 改用 `mvf()`（mksh 下内建 `rename` 原子覆盖，其它 sh 回退 `mv -f`）；显式 `umask 022` 去掉每拍 2 次 `chmod`（新建即 0644）；external `fps.txt` 改为原地覆盖、仅新建时 `chmod 664`（截断窗口由 `OverlayReader` 空行/非法行回退到先写好的 tmpfs 镜像兜底）。`echo` 会解释反斜杠，脚本注明这些行只写数字、逗号、包名与 `--`。
+- **awk 预过滤**：`timestats_select.awk` 加 `!in_layer && !/^[ld]/ { next }`，非图层块只保留 `displayRefreshRate` / `layerName` 两行；合成 1.19MB / 233 层 dump 解析 45 → 29ms（original-awk），全部 fixture 输出逐字节一致。
+- **dump 直进管道**：`/data/local/tmp` 在 `/data`（f2fs）上不是 tmpfs，旧版每秒写约 1MB dump；改为 `dumpsys ... -dump` 直接进 `timestats_select.awk` 管道，`timeout` / `dumpsys` 退出码与结束时刻用内建命令拼成 `__end <rc> <uptime秒>` 标记行、由 awk 先于预过滤识别并原样带回（`dump_to` / `dump_err` / `parse_err` 归因保持不变：有标记才按退出码分 124/失败；awk 提前退出、标记丢失时只计 `parse_err`）；删除 `DUMPT=/data/local/tmp/fpsd-dump.tmp`。
+- **效果（本地 mksh R59 模拟，非真机）**：稳态每拍外部进程 16.3 → 6.3（含 `sleep`；printf 5→0、chmod 2→0、mv 3→0），`/data` 每秒约 1MB 写入归零；真机 `stat` 行 `cycle_avg` / `write_avg` / `dump_avg` / `parse_avg` / `cpu` 待部署后复采对比（1.8.7/1.8.8 基线 `write_avg` 195–217ms）。
+- **测试与文档**：新增管道 `__end` 标记、dump 失败归因、`publish()` 权限/原地覆盖用例；CI 安装 `mksh` / `original-awk`，shell 单测新增 mksh 稳态每拍外部进程 ≤ 7、稳态无外部 printf/mv/chmod、不生成 `fpsd-dump.tmp` 等 6 条；`tests/docs/check.ps1` 第 5 条改为检查 `publish` 列数，新增第 42 条钉住 1.8.10 形态；shell 单测 296 → 308 条，Java 505、Pester 108 不变，文档一致性 41 → 42 条；`docs/architecture.md` / `docs/data-format.md` / `docs/testing.md` 同步。不含 P1（TimeStats dump 锁的 Perfetto 验证、浮层 minWidth）与 `TaskFpsCallback` 数据源试验。
+
 ## 1.8.9（2026-12-21）
 
 **性能专项第四批（1.8.8 外审复核 M1：不改采样语义的采集侧减负与观测修正）**

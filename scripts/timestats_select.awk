@@ -6,6 +6,9 @@
 #   <图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames> <帧差|-> <该图层上一拍的分桶|->
 #   <上一拍 dropped|-> <p2p 直方图|-> <d2p 直方图|->
 #   没有候选图层时不输出任何内容。
+# 1.8.10 管道模式：fpsd.sh 把 dump 直接管道进本脚本，在 dump 结束后补一行 `__end <rc> <uptime秒>`。
+# 若输入里有这一行，在 END 最前面原样输出 `__end <rc> <结束毫秒>`（供 shell 解析退出码与结束时刻）；
+# 没有这一行的文件输入行为完全不变（fixture 单测不受影响）。
 # 同时把本拍所有候选图层（每层一行，七列，格式同旧 timestats.awk）写到 snapout，供下一拍做基线；
 # snapout 为空时不写文件。
 #
@@ -36,7 +39,19 @@
 # 里若出现 displayRefreshRate，会被先记成"当前刷新率"；随后的 layerName 会重置匹配状态，
 # 且只有命中图层的 totalFrames 才计数，所以不影响结果。但若未来 dump 在图层块之后再出现
 # 不带 layerName 前缀、却带 totalFrames 的行，且紧跟匹配图层，该行会被误并入本层计数。
+# 管道结束标记：必须先于预过滤识别（否则 !in_layer 时以 '_' 开头的行会被跳过），在 END 原样输出给 shell。
+# $3 是 /proc/uptime 的秒串（如 12345.678），字符串拆整数/小数后换算毫秒，不依赖 %f 的浮点精度。
+/^__end / {
+    end_rc = $2
+    split($3, _eu, ".")
+    end_ms = _eu[1] * 1000 + substr(_eu[2] "000", 1, 3)
+    has_end = 1
+    next
+}
 { sub(/\r$/, "") }
+# 1.8.10 预过滤：非图层块里只有 displayRefreshRate / layerName 两类行（均以 d / l 开头）会影响状态，
+# 其余行（约 1MB dump 的绝大多数）直接跳过。layer 块内（in_layer=1）不过滤。
+!in_layer && !/^[ld]/ { next }
 
 BEGIN {
     if (pkg == "") {
@@ -155,6 +170,7 @@ in_layer && hist_want != "" && /^[0-9]+ms=/ {
 }
 
 END {
+    if (has_end) print "__end", end_rc, end_ms
     # 1) 生成候选快照（顺序照搬原 timestats.awk 的 for (id in frames)），存下选层所需字段
     nc = 0
     for (id in frames) {

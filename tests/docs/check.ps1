@@ -4,12 +4,12 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（41 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（42 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
       4. README 与 data-format 都必须写全 `<fps> <hz> <帧间隔P95>`
-      5. fpsd.sh 里那条 printf 的列数必须与文档一致（6 列：卡顿% + 温度℃ + 温度来源）
+      5. fpsd.sh 里那条读数发布（publish）的列数必须与文档一致（6 列：卡顿% + 温度℃ + 温度来源）
       6. 温度节点的挑法与单位换算必须脚本与文档一致（电池白名单优先、越界或没有就退 dumpsys battery，再没有才退 SoC / CPU 并标来源）
       7. overlay.state 的字段说明必须与 App 实际写的一致（beat/attached/retry/stopping/pos）
       8. README 里链接的 docs/*.md 必须存在
@@ -68,6 +68,10 @@
     41. 1.8.9：CSV 表头核对缓存与双目标独立大小检查（csv_hdr_dl/hist、csv_sz_dl/hist）、发布成败分路径计数
         （pub_tmp_ok / pub_ext_ok / pub_all_fail）、TimeStats 状态按返回码记账（ts_enable_ok / ts_clear_ok /
         ts_ready / stats_disable）、文档写明 TimeStats 是共享资源不是独占锁，shell 单测与文档同步
+      42. 1.8.10 采集热路径减负：mksh 无内建 printf，publish/CSV/心跳改用内建 echo + rename（mvf）与
+        umask 022 去每拍 chmod，external 原地覆盖仅新建时 chmod 664；timestats_select.awk 先识别 `__end`
+        管道标记再预过滤非图层行；dump 不再落 fpsd-dump.tmp（/data 不是 tmpfs）直接进管道；CI 装 mksh
+        跑稳态每拍外部命令数用例（≤ 7），文档同步
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -133,16 +137,17 @@ Check '文档里的读数协议都是三列以上' ($bothBad.Count -eq 0) ($both
 $hasProto = ($readme -match '<fps> <hz> <帧间隔P95>') -and ($dataFmt -match '<fps> <hz> <帧间隔P95>')
 Check 'README 与 data-format 都写明第三列' $hasProto ''
 
-# 脚本实际 printf 几列，必须与文档声明一致：一边加列、另一边没改，浮层就会把温度读成卡顿。
-# 只认三种形态（3 / 5 / 6 列），别的写法直接算 0，逼着改这里。
+# 脚本实际发布几列，必须与文档声明一致：一边加列、另一边没改，浮层就会把温度读成卡顿。
+# 1.8.10 起读数由 publish 直接发布（不再先 printf 到 $TMP 中间文件）；只认三种形态（3 / 5 / 6 列），
+# 别的写法直接算 0，逼着改这里。
 $fpsd = Read-Text 'scripts/fpsd.sh'
-$colCount = if ($fpsd -match 'printf -- "%s %s %s %s %s %s\\n"') { 6 }
-            elseif ($fpsd -match 'printf -- "%s %s %s %s %s\\n"') { 5 }
-            elseif ($fpsd -match 'printf -- "%s %s %s\\n"') { 3 }
+$colCount = if ($fpsd -match 'publish "\$fpsv \$hzv \$ip95 \$jpct \$TEMP_VAL \$TEMP_SRC"') { 6 }
+            elseif ($fpsd -match 'publish "\$fpsv \$hzv \$ip95 \$jpct \$TEMP_VAL"') { 5 }
+            elseif ($fpsd -match 'publish "\$fpsv \$hzv \$ip95"') { 3 }
             else { 0 }
 $docOptional = ($dataFmt -match '<卡顿%>') -and ($dataFmt -match '<温度℃>') -and ($dataFmt -match '<温度来源>')
 Check '读数协议列数与文档一致（6 列：卡顿% + 温度℃ + 温度来源）' `
-    ($colCount -eq 6 -and $docOptional) "printf 列数=[$colCount] 文档可选列=[$docOptional]"
+    ($colCount -eq 6 -and $docOptional) "publish 列数=[$colCount] 文档可选列=[$docOptional]"
 
 # 温度节点怎么挑（白名单 + *batt* 兜底 + 1–120℃）直接决定换机型后这一列是不是垃圾值，
 # 脚本与 data-format 必须写同一套规则
@@ -811,6 +816,36 @@ $obsOk = ($fpsd -match 'csv_hdr_dl') -and ($fpsd -match 'csv_hdr_hist') -and
          $shellTest.Contains('TimeStats 状态：-enable 失败不算持有/就绪，写部分失败日志')
 Check '1.8.9：CSV 表头缓存 / 双目标独立轮转 / 发布分路径计数 / TimeStats 状态记账' $obsOk `
     "csv缓存=$($fpsd -match 'csv_hdr_dl') 双目标=$($fpsd -match 'csv_sz_hist') pub计数=$($fpsd -match 'pub_all_fail=\$st_pub_allfail') ts状态=$($fpsd -match 'stats_disable') 非独占锁=$($arch -match '不是独占锁')"
+
+# ---------- 42 1.8.10：采集热路径减负（mksh 内建 / awk 预过滤 / dump 直进管道） ----------
+# 根因：Android /system/bin/sh 是 mksh，没有内建 printf（echo / rename / read 才是内建），旧 publish 的
+# printf/chmod/mv 每拍多 fork 好几个进程；dump 落 /data/local/tmp（/data 是 f2fs 不是 tmpfs）每秒约 1MB
+# 写在 flash 上。这里钉住：umask 022 + mvf（mksh 内建 rename 优先）+ 内建 echo 发布/CSV/心跳 +
+# external 原地覆盖；awk 先认 `__end` 再预过滤；不再有 DUMPT/fpsd-dump.tmp；CI 装 mksh 跑进程数用例。
+$tsAwk = Read-Text 'scripts/timestats_select.awk'
+$ciYml = Read-Text '.github/workflows/ci.yml'
+$hotOk = ($fpsd -match '(?m)^umask 022') -and
+         ($fpsd -match 'KSH_VERSION') -and ($fpsd -match 'rename "\$1" "\$2"') -and
+         ($fpsd -match 'mvf\(\) \{ rename "\$1" "\$2"') -and
+         ($fpsd -match 'echo "\$1" > "\$TMP2"') -and ($fpsd -match 'echo "\$1" > "\$OUT"') -and
+         ($fpsd -match 'echo "\$_line" >> "\$csv_target"') -and
+         ($fpsd -match 'echo "\$wall_epoch" > "\$BEAT"') -and
+         ($fpsd -match 'mvf "\$SNAPT" "\$SNAP"') -and
+         ($fpsd -notmatch 'printf -- ') -and
+         ($fpsd -cnotmatch 'DUMPT') -and
+         ($fpsd -match '__end \$_drc') -and
+         ($tsAwk -match '(?m)^/\^__end / \{') -and
+         ($tsAwk -match '!in_layer && !/\^\[ld\]/ \{ next \}') -and
+         ($tsAwk -match 'if \(has_end\) print "__end", end_rc, end_ms') -and
+         ($ciYml -match 'mksh') -and
+         ($shellTest.Contains('管道标记：__end 在预过滤前识别并换算成毫秒')) -and
+         ($shellTest.Contains('mksh 模拟：稳态每拍外部进程 ≤ 7')) -and
+         ($shellTest.Contains('mksh 模拟：稳态窗口里没有外部 printf / mv / chmod')) -and
+         ($arch -match '1\.8\.10') -and ($arch -match '内建 `echo`') -and ($arch -match '__end') -and
+         ($dataFmt -notmatch 'fpsd-dump\.tmp') -and ($dataFmt -match '__end') -and
+         ($testing -match '1\.8\.10 采集热路径减负')
+Check '1.8.10：mksh 内建 echo/rename + awk 预过滤 + dump 直进管道 + CI mksh 用例，文档同步' $hotOk `
+    "umask/mvf=$($fpsd -match 'umask 022') echo发布=$($fpsd -match 'echo "\$1" > "\$OUT"') 无printf=$($fpsd -notmatch 'printf -- ') 无DUMPT=$($fpsd -cnotmatch 'DUMPT') __end=$($tsAwk -match '(?m)^/\^__end / \{') 预过滤=$($tsAwk -match '!in_layer && !/\^\[ld\]/') CI-mksh=$($ciYml -match 'mksh') arch=$($arch -match '1\.8\.10') dataFmt=$($dataFmt -match '__end') testing=$($testing -match '1\.8\.10')"
 
 Write-Host ''
 if ($failed -gt 0) {

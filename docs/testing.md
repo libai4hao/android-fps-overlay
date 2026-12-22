@@ -66,9 +66,9 @@ stdout 是选中的图层一行（十列）：
 
 ## 覆盖的用例
 
-本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 26 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
+本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 35 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
 
-shell 侧（296 条，全部不需要网络）：
+shell 侧（308 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -104,7 +104,7 @@ shell 侧（296 条，全部不需要网络）：
 - 停止采集（1.7.9）：`collect.txt` 写 `off` 后，采集侧第一拍就把 `fps.txt` 清成 `-- 0`、`SurfaceFlinger --timestats -disable` 恰好一次、一拍 `-dump` 都没有、日志留一条 `collect=off`，并且**首拍就退出**（不是跑满 30 拍）；文件不存在或写成别的值时照常采集
 - 游戏没起不再空转（1.7.9）：`pidof` 能用但一个 pid 都不给时，全程不出现 `dumpsys activity activities`，浮层仍是 `--`（以前每 10 秒 dump 一次）；`pidof` 查到进程但读不到 `oom_score_adj` 时照旧回退 dumpsys（模拟里走的就是这条）
 - 多 pid 前台（1.7.11）：`pidof` 给两个 pid、第一个 `oom_score_adj=455`、第二个 `0` 时必须判在前台（不出 dumpsys activity、照常出读数）；两个 pid 都读不到 `oom_score_adj` 时仍回退 dumpsys
-- 发布失败（假 `mv` 只让 external `fps.txt` 替换失败）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志；1.8.9 起 `stat` 行 `valid` 仍记采样/计算有效（7），`pub_tmp_ok=7 / pub_ext_ok=0 / pub_all_fail=0` 如实分路径计数；两条发布路径都失败（假 `mv` 同时拒绝 `/data/local/tmp/fps.txt` 与 external `fps.txt` 的原子替换）时 `valid=7` 但 `pub_tmp_ok=0 / pub_ext_ok=0 / pub_all_fail=7`
+- 发布失败（1.8.10 起 external 改为原地覆盖，失败用"目标路径是目录"模拟 EISDIR，root 也写不进去）：备用文件必须拿到本拍读数而不是上一轮的旧值，`publish failed` 写进日志；1.8.9 起 `stat` 行 `valid` 仍记采样/计算有效（7），`pub_tmp_ok=7 / pub_ext_ok=0 / pub_all_fail=0` 如实分路径计数；两条发布路径都失败（external `fps.txt` 是目录，且 `/data/local/tmp` 的 `fps.txt.tmp` 建成目录让 `echo > TMP2` 直接失败——`mv -f 文件 已存在目录` 返回 0，而 mksh 内建 `rename()` 报 EISDIR，所以不再用假 `mv` 模拟）时 `valid=7` 但 `pub_tmp_ok=0 / pub_ext_ok=0 / pub_all_fail=7`
 - 跨午夜（假 `date` 按模拟时钟出日期）：00:00 之后新建的 CSV 第一行必须是表头
 - 守护脚本（假 `pgrep` / `pidof` / `sleep`，`pgrep` 按真实存活情况输出）：心跳新鲜、两份输出都旧 → 不重启；心跳超过 120 秒 → 重启；被 `SIGSTOP` 挂住的重复进程要先 `CONT` 才能杀掉；忽略 `TERM` 的旧进程必须被回读发现、记 `TERM 未生效`、补 `KILL`，最后只剩日志里那个保留实例；找采集进程用锚定匹配，部署命令那种命令行里带同一路径的进程不算采集进程
 - 双读数一致性：两份 `fps.txt` 内容相反、mtime 不同时，guard 必须挑出与 App `OverlayReader.sample()` 相同的那份（新的那份有效就照样唤醒；旧的 `--` 不能挡住新的帧率）
@@ -121,6 +121,7 @@ shell 侧（296 条，全部不需要网络）：
 - 读数选择跨端契约（1.8.5）：`tests/shell/run.sh` 抽出 `fpsd_guard.sh` 的 `file_mtime` / `file_age` / `reading_active`，逐行跑 `tests/contracts/reading_selection.tsv`（12 个用例，夹具行数单独断言），与 Java `OverlayReader` 用同一份夹具；覆盖最新文件过期/为空/非法行时回退旧文件、精确 `--` 立即空闲、mtime 平局 tmp 优先、前导点/负数/双点等非法 token
 - 采集健康统计（1.8.7-A，1.8.9 补发布计数）：抽出 `proc_cpu_ticks()` 用假 `/proc/<pid>/stat` 验证 utime+stime+cutime+cstime 累加（comm 里带 `) ` 也能从最后一个 `) ` 之后切分）、读不到文件或字段非数字时判失败（日志 `cpu=-`）；62 拍模拟只落一个 60 秒窗口且 `stat` 行字段/计数完整（`n=60 exp=59 valid=59 pub_tmp_ok=59 pub_ext_ok=59 pub_all_fail=0`，模拟时钟只在 sleep 前进所以各段耗时 0ms）；假 timeout 返回 124 计入 `dump_to` 而不算 `dump_err`（该拍空快照同时计 `nolayer=1`）；`timestats_select.awk` 非 0 退出计入 `parse_err`；CSV 两路不可写各计一次 `csv_err`；脚本被挂住 4 秒后锚点跳槽计入 `missed`；离开游戏时不足 60 秒的残窗也结算一条 `stat`（`stat 8000ms: n=9 exp=8 valid=7`）
 - 1.8.9 采集侧减负与观测修正：`csv_ensure` 表头核对缓存（首次/换日新路径新建或核对，常规拍命中缓存不读首行，外部改成老表头要等分钟级大小检查复核后才留档重建）；TimeStats 状态按返回码记账（抽出 `stats_enable` 验证 enable/clear 都成功才全 1、`-enable` 失败不算持有/就绪、`-clear` 失败仍就绪；主循环里 `-enable` 失败写"部分失败"日志且离开与 cleanup 都不 `-disable`、nolayer 30 拍回退重试失败也记日志；`-clear` 失败照常出读数、离开正常 `-disable`；`-disable` 失败保留持有、cleanup 再试一次并写日志）
+- 1.8.10 采集热路径减负：`publish()` 改用内建 `echo` + `mvf`（mksh 下内建 `rename`，其它 sh 回退 `mv -f`）+ `umask 022`，external 原地覆盖仅新建时 `chmod 664`——单测直接验证新建后 tmp `644` / external `664`、二次发布原地覆盖权限不变且无 `.tmp` 残留；管道标记（`timestats_select.awk` 先于预过滤识别 `__end <rc> <uptime秒>` 并输出毫秒，带标记与文件输入的选中图层/候选快照逐字节一致，只有标记、`!in_layer` 时也认得出）；`timeout` 非 0（非 124）计入 `dump_err` 而不计 `parse_err`；mksh 稳态进程数（纯内建假环境 40 拍、窗口第 10–34 拍）：读数 `120 120 16 0.0 27 BAT`、每拍外部进程均值 6.32 ≤ 7（1.8.9 基线 16.3）、窗口内 0 次外部 `printf` / `mv` / `chmod`、不生成 `fpsd-dump.tmp`、权限与 CSV 正常
 - `sh -n` 语法检查；五个设备端文件不得含 CRLF
 
 Pester 侧（108 条）：
@@ -218,13 +219,13 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 39 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 42 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
 3. README 与 `docs/` 里出现 `<fps> <hz>` 时，后面必须跟第三列（只写两列说明文档没跟上）
 4. README 与 `docs/data-format.md` 都必须写全 `<fps> <hz> <帧间隔P95>`
-5. `fpsd.sh` 里那条 `printf` 的列数必须与文档一致：1.7.7 起是 6 列，且 `data-format.md` 写了 `<卡顿%>`、`<温度℃>` 与 `<温度来源>`（一边加列、另一边忘改，浮层就会把温度读成卡顿）
+5. `publish` 调用里的列数必须与文档一致：1.7.7 起是 6 列（1.8.10 起读数由 `publish "$fpsv …"` 直接发布，不再经 `printf --` 中间文件），且 `data-format.md` 写了 `<卡顿%>`、`<温度℃>` 与 `<温度来源>`（一边加列、另一边忘改，浮层就会把温度读成卡顿）
 6. 温度节点的挑法必须两边一致：脚本优先白名单节点、越界或没有白名单时退 `dumpsys battery`，文档必须写清这两条路径与单位换算
 7. `overlay.state` 的字段说明必须与 `OverlayStateStore` 实际写的一致（`beat` / `attached` / `retry` / `stopping` / `pos`）
 8. README 里链接的 `docs/*.md` 必须存在
@@ -261,6 +262,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 39. 1.8.7-C：TimeStats 生命周期（启动不无条件 `-enable`、进入/切换/首轮探测失败回退才走 `stats_enable`、离开与 `collect=off` 只 `-disable` 一次、`cleanup()` 校验 `fpsd.pid` 属自己且持有统计、空闲 `/proc` 快路径 2s 探测与回退 10s）；CSV v4（`mono_ms`/`session` 写入、解析、长整型、导出补列、`HistoryCsv.ps1` 带出）；历史完整率（缺失秒 / 零帧 / 恢复 / 采集重启 / 设备重启 / 改时，列表与详情展示完整率、采集异常、低帧区间）；`HistorySource` 单线程执行器 + `cancel(true)` + 请求代号丢弃过期结果
 40. 1.8.8：标准/图表档主行带当拍刷新率（极简仍是单数字、`hz` 无效不拼 `0Hz`），第二行前缀为 `帧P95 `；文案由 `Reading.mainText` / `Reading.metaText` 生成并有 Java 单测，README / architecture / testing / 设置页说明同步
 41. 1.8.9：CSV 表头核对缓存与双目标独立大小检查（`csv_hdr_dl`/`csv_hdr_hist`、`csv_sz_dl`/`csv_sz_hist`）、发布成败分路径计数（`pub_tmp_ok` / `pub_ext_ok` / `pub_all_fail`）、TimeStats 状态按返回码记账（`ts_enable_ok` / `ts_clear_ok` / `ts_ready` / `stats_disable`）；`architecture.md` / `data-format.md` 写明 TimeStats 是共享资源不是独占锁与 `stat` 行新字段；shell 单测覆盖表头缓存、history 独立换号、两路发布都失败计数、`-enable` / `-clear` / `-disable` 失败分支
+42. 1.8.10 采集热路径减负：`fpsd.sh` 必须有 `umask 022`、`mvf()`（mksh `KSH_VERSION` + `rename` 优先）、内建 `echo` 发布 `/data/local/tmp` 与 external 两份读数、CSV/心跳不再 `printf`、不再出现 `DUMPT` / `printf --`、`__end $_drc` 管道标记与 `mvf "$SNAPT" "$SNAP"`；`timestats_select.awk` 先识别 `/^__end /` 再预过滤 `!in_layer && !/^[ld]/ { next }`、`END` 开头输出 `if (has_end) print "__end", end_rc, end_ms`；`ci.yml` 装 `mksh`；shell 单测含 `__end` 管道标记用例与 mksh 稳态每拍外部进程 ≤ 7 用例；`architecture.md` / `data-format.md`（不再列 `fpsd-dump.tmp`、写明 `__end`）/ `testing.md` 同步
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 
@@ -268,11 +270,11 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 `.github/workflows/ci.yml` 三个 job 并行：
 
-1. `shell`：`shellcheck -s sh -S warning` 两个设备端脚本、`-s bash` 检查 `tests/shell/run.sh`，再跑 `bash tests/shell/run.sh`
+1. `shell`：安装 `shellcheck` / `mksh` / `original-awk`（Android `/system/bin/sh` 与 awk 同款），`shellcheck -s sh -S warning` 检查两个设备端脚本、`-s bash` 检查 `tests/shell/run.sh`，再跑 `bash tests/shell/run.sh`（含 mksh 稳态每拍外部进程数用例，装了 mksh 才会执行）
 2. `pester`：安装 Pester（锁 `6.2.0`）后跑 `tests/run-tests.ps1 -Only Pester`；再装 JDK 17 跑 `-Only Java`（纯函数单测，几秒）；最后跑 `tests/docs/check.ps1`
 3. `apk`：JDK 17 + runner 自带 Android SDK，跑 `tools/build-apk.ps1`，再断言包内有 `classes.dex`、签名可验、`aapt2 dump badging` 正常，产物上传为 artifact
 
-`release.yml` 在 `v*` 标签（或 `workflow_dispatch` 输入 tag）上拆成三个 job：`target` 只解析并校验标签格式；`test` 重跑一遍测试门禁（shellcheck + awk 单测 + Pester 6.2.0 + Java 纯函数 + `tests/docs/check.ps1`，参数与 `ci.yml` 相同），失败即停——CI 是另一个工作流，它的红点拦不住发布，只要标签指向的提交能编译出 APK 就会被发出去；测试代码全部跑在 `test` job，拿不到写权限；`release` 依赖 `[target, test]`，在另一台全新 runner 上只做检出、JDK、还原 keystore、构建签名、校验与发布，keystore 只写到 `$RUNNER_TEMP/release.jks` 且 `if: always()` 清理。之后再：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1）、生成 `app.apk.sha256` 一并上传、**按目标标签检出源码**并核对 HEAD 与 `refs/tags/<tag>` 的 SHA 一致（避免在同版本号的分支上构建出"看起来合法"的包）。所有第三方 actions 固定到 40 位 commit SHA，Pester 锁版本（2026-12 加固）。
+`release.yml` 在 `v*` 标签（或 `workflow_dispatch` 输入 tag）上拆成三个 job：`target` 只解析并校验标签格式；`test` 重跑一遍测试门禁（shellcheck + 装 `mksh` / `original-awk` 跑 shell 单测含 mksh 稳态进程数用例 + Pester 6.2.0 + Java 纯函数 + `tests/docs/check.ps1`，参数与 `ci.yml` 相同），失败即停——CI 是另一个工作流，它的红点拦不住发布，只要标签指向的提交能编译出 APK 就会被发出去；测试代码全部跑在 `test` job，拿不到写权限；`release` 依赖 `[target, test]`，在另一台全新 runner 上只做检出、JDK、还原 keystore、构建签名、校验与发布，keystore 只写到 `$RUNNER_TEMP/release.jks` 且 `if: always()` 清理。之后再：`versionName` 必须等于标签（防止发了 v1.2 但包里还是 1.1）、生成 `app.apk.sha256` 一并上传、**按目标标签检出源码**并核对 HEAD 与 `refs/tags/<tag>` 的 SHA 一致（避免在同版本号的分支上构建出"看起来合法"的包）。所有第三方 actions 固定到 40 位 commit SHA，Pester 锁版本（2026-12 加固）。
 
 ## 加用例
 

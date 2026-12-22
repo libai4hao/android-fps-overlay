@@ -80,14 +80,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: 静态检查（shellcheck）
+      - name: 静态检查（shellcheck，并装 mksh / original-awk）
         run: |
           set -euo pipefail
-          sudo apt-get update -qq && sudo apt-get install -y shellcheck
+          # mksh + original-awk：Android /system/bin/sh 与 awk 同款；tests/shell/run.sh 的
+          # mksh 稳态进程数用例只在 mksh 存在时执行，不装就等于发布门禁漏跑这一组
+          sudo apt-get update -qq && sudo apt-get install -y shellcheck mksh original-awk
           shellcheck -s sh -S warning scripts/fpsd.sh scripts/fpsd_guard.sh
           shellcheck -s bash -S warning tests/shell/run.sh
 
-      - name: 单元测试（awk / sh）
+      - name: 单元测试（awk / sh / mksh 每拍外部进程数）
         run: bash tests/shell/run.sh
 
       # Pester 锁版本：不锁的话 PSGallery 上的新主版本会悄悄进入发布门禁

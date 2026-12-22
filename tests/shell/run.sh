@@ -905,7 +905,7 @@ eq '权限修复失败不报错、不中断' 'rc=0' "$got"
 
 # external 那份写不进去（Android 11+ 上 shell 进不去别的 App 的 Android/data 是常见形态）时，
 # /data/local/tmp 的镜像必须照样供数——否则浮层完全没有读数，日志里只看得到 CSV 报错
-pub_fn=$(sed -n '/^publish()/,/^}/p' "$root/scripts/fpsd.sh")
+pub_fn=$(printf 'mvf() { mv -f "$1" "$2"; }\n'; sed -n '/^publish()/,/^}/p' "$root/scripts/fpsd.sh")
 got=$(sh -c '
 '"$pub_fn"'
 SLOG=/dev/null; now=1; pubfail_at=0
@@ -1365,18 +1365,11 @@ eq '真卡顿（仍在游戏前台）照常记 stall' '>=3' "$got"
 
 sim_setup pubfail
 mkdir -p "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
-printf '999 120\n' > "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt"
+# 1.8.10：external 改成原地覆盖（echo > fps.txt），写入失败用"目标路径是目录"模拟（EISDIR，
+# root 也写不进去）；上一轮的旧读数 999 放在旁边，确认不会被当成新读数发布
+mkdir "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt"
+printf '999 120\n' > "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/old-999.txt"
 printf '999 120\n' > "$s/dlt/fps.txt"
-# 只让"替换 external fps.txt"这一步失败，模拟 FUSE/SELinux 报错
-cat > "$s/bin/mv" <<'FAKE'
-#!/bin/sh
-for a in "$@"; do last=$a; done
-case "$last" in
-    */files/fps.txt) echo "mv: busy" >&2; exit 1 ;;
-esac
-exec /bin/mv "$@"
-FAKE
-chmod +x "$s/bin/mv"
 sim_run pubfail 1008000 1008000
 got=$(head -1 "$s/dlt/fps.txt")
 eq '发布失败时备用文件拿到本拍读数，而不是上一轮的 999' '-- 0' "$got"
@@ -1391,15 +1384,10 @@ eq '发布统计：external 失败时 valid 照记采样有效，pub_ext_ok=0、
 # valid 只表示这一拍采样/计算有效，pub_all_fail 如实记录浮层这一拍拿不到任何新读数
 sim_setup puballfail
 mkdir -p "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
-cat > "$s/bin/mv" <<'FAKE'
-#!/bin/sh
-for a in "$@"; do last=$a; done
-case "$last" in
-    */fps.txt) echo "mv: denied" >&2; exit 1 ;;
-esac
-exec /bin/mv "$@"
-FAKE
-chmod +x "$s/bin/mv"
+# 1.8.10：两路都写成目录——external 原地写 EISDIR；TMP2 建成目录让 echo > TMP2 直接失败
+# （tmp 镜像走内建 rename 覆盖，不再依赖 mv 对"文件进目录"的语义差异）
+mkdir "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt"
+mkdir -p "$s/dlt/fps.txt.tmp"
 sim_run puballfail 1008000 1008000
 got=$(grep ' stat 8000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' valid=7 pub_tmp_ok=0 pub_ext_ok=0 pub_all_fail=7 ' || true)
 eq '发布统计：两路都失败时 valid 只记采样有效，pub_all_fail=7' '1' "$got"
@@ -2138,6 +2126,155 @@ LOGDIR=/dev/null/x; HISTDIR=/dev/null/y; wall_day=20261221; st_csv_err=0
 csv_append "row"
 echo "$st_csv_err"')
 eq '采集统计：CSV 两路写入失败各计一次 csv_err' '2' "$got"
+
+# ---------- 1.8.10 采集热路径减负（管道 __end、mksh 内建、每拍外部进程数） ----------
+
+# 管道模式：fpsd.sh 在 dump 末尾补 `__end <rc> <uptime秒>`。解析器必须先在预过滤之前认出它
+# （标记以 '_' 开头，否则会被 !/^[ld]/ 吞掉），在 stdout 首行原样带出毫秒；选中图层与候选
+# 快照必须与不带标记的文件输入完全一致。
+awk -v pkg='com.tencent.tmgp.dfm' -v snapout="$tmp/mk1.snap" -f "$tsawk" "$fixtures/timestats_a.txt" > "$tmp/mk1.out"
+{ cat "$fixtures/timestats_a.txt"; printf '__end 0 1234.567\n'; } |
+    awk -v pkg='com.tencent.tmgp.dfm' -v snapout="$tmp/mk2.snap" -f "$tsawk" > "$tmp/mk2.out"
+eq '管道标记：__end 在预过滤前识别并换算成毫秒' '__end 0 1234567' "$(head -1 "$tmp/mk2.out")"
+eq '管道标记：带标记时选中图层输出与文件输入一致' "$(cat "$tmp/mk1.out")" "$(tail -n +2 "$tmp/mk2.out")"
+got=$(cmp -s "$tmp/mk1.snap" "$tmp/mk2.snap" && echo same || echo diff)
+eq '管道标记：带标记时候选快照与文件输入逐字节一致' 'same' "$got"
+# 没有任何图层、只有标记行（awk 一直在 !in_layer 状态）也必须能认出来
+got=$(printf '__end 124 10.5\n' | awk -v pkg='com.tencent.tmgp.dfm' -f "$tsawk")
+eq '管道标记：无图层时 __end 仍原样输出（rc=124）' '__end 124 10500' "$got"
+
+# dump 自身失败（非 0 且不是 124）：有标记行时计入 dump_err，而不是 parse_err
+sim_setup dumperr
+cat > "$s/bin/timeout" <<'FAKE'
+#!/bin/sh
+shift
+case "$*" in
+    *"SurfaceFlinger --timestats -dump"*)
+        if [ ! -f "$SIMROOT/err_done" ]; then : > "$SIMROOT/err_done"; exit 3; fi
+        ;;
+esac
+exec "$@"
+FAKE
+chmod +x "$s/bin/timeout"
+sim_run dumperr - 99999999999999 1000.000 62
+got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=58 valid=58 pub_tmp_ok=58 pub_ext_ok=58 pub_all_fail=0 missed=0 dump_to=0 dump_err=1 parse_err=0 csv_err=0 nolayer=1 ' || true)
+eq '管道归因：timeout 非 0（非 124）计入 dump_err，不计 parse_err' '1' "$got"
+
+# publish()（复用上面带 mvf 桩的 pub_fn）：umask 022 下 tmp 镜像新建即 0644、external 新建后
+# 0644 → chmod 0664；第二次发布是原地覆盖，不再 rename、也不再每拍 chmod，且没有 .tmp 残留
+got=$(sh -c '
+umask 022
+'"$pub_fn"'
+SLOG=/dev/null; now=1; pubfail_at=0
+t=$(mktemp -d); mkdir -p "$t/tmp" "$t/ext"
+OUT2="$t/tmp/fps.txt"; TMP2="$t/tmp/fps.txt.tmp"
+OUT="$t/ext/fps.txt"; TMP="$t/ext/fps.txt.tmp"
+publish "120 120 16 0.0 27 BAT"
+printf "%s %s %s %s|" "$pub_tmp_ok" "$pub_ext_ok" "$(stat -c %a "$OUT2")" "$(stat -c %a "$OUT")"
+cat "$OUT2" "$OUT" | tr "\n" "|"
+publish "-- 0"
+printf "%s %s %s|" "$pub_tmp_ok" "$pub_ext_ok" "$(stat -c %a "$OUT")"
+cat "$OUT2" "$OUT" | tr "\n" "|"
+ls "$t/tmp" "$t/ext" | grep -c "\.tmp$" | tr "\n" "|"
+rm -rf "$t"')
+perm_eq 'publish：新建 tmp 0644 / external 0664，二次发布原地覆盖且权限不变、无残留 .tmp' \
+    '1 1 644 664|120 120 16 0.0 27 BAT|120 120 16 0.0 27 BAT|1 1 664|-- 0|-- 0|0|' "$got"
+
+# mksh 稳态每拍外部进程数（Android /system/bin/sh 是 mksh：printf / mv / chmod 都会 fork 外部进程，
+# CI 的 bash 自带内建 printf 所以测不出来）。纯内建假环境跑 40 拍，窗口取第 10–34 拍（25 拍）：
+#   - 每拍外部命令均值 ≤ 7（date 1 + awk 2 + timeout 1 + dumpsys 1 + sleep 1 + pidof/cat 摊 0.3 ≈ 6.3）
+#   - 稳态窗口里 printf / mv / chmod 一次都不出现
+#   - 读数与 CSV 正常、不留 fpsd-dump.tmp
+if command -v mksh >/dev/null 2>&1; then
+    m="$tmp/mkshsim"
+    rm -rf "$m"; mkdir -p "$m/bin" "$m/dlt" "$m/sdcard/Download" "$m/proc/4101" "$m/thermal/thermal_zone0" "$m/logbin"
+    echo 27900 > "$m/thermal/thermal_zone0/temp"
+    printf 'battery' > "$m/thermal/thermal_zone0/type"
+    echo 0 > "$m/proc/4101/oom_score_adj"
+    echo 0 > "$m/n"
+    echo 1000.000 > "$m/clock_s"
+    echo 0 > "$m/frames"
+    cp "$root"/scripts/timestats_select.awk "$root"/scripts/top_activity.awk "$root"/scripts/hist_stats.awk "$m/dlt/"
+    sed -e "s#/data/local/tmp#$m/dlt#g" -e "s#/sdcard#$m/sdcard#g" \
+        -e "s#/proc/uptime#$m/clock_s#g" "$root/scripts/fpsd.sh" > "$m/fpsd.sh"
+    sed -i "s|^PROC_ROOT=.*|PROC_ROOT=$m/proc|" "$m/fpsd.sh"
+    cat > "$m/bin/timeout" <<'FAKE'
+#!/bin/sh
+shift
+exec "$@"
+FAKE
+    cat > "$m/bin/pidof" <<'FAKE'
+#!/bin/sh
+echo 4101
+FAKE
+    cat > "$m/bin/sleep" <<'FAKE'
+#!/bin/sh
+read -r n < "$SIMROOT/n"
+n=$((n + 1)); echo "$n" > "$SIMROOT/n"
+read -r c < "$SIMROOT/clock_s"
+echo "$(( ${c%.*} + 1 )).${c#*.}" > "$SIMROOT/clock_s"
+[ "$n" -ge "${LIMIT:-40}" ] && kill -TERM "$PPID" 2>/dev/null
+exit 0
+FAKE
+    cat > "$m/bin/dumpsys" <<'FAKE'
+#!/bin/sh
+case "$*" in
+    *-enable*) echo on > "$SIMROOT/ts_state"; exit 0 ;;
+    *-disable*) echo off > "$SIMROOT/ts_state"; exit 0 ;;
+    *-clear*) exit 0 ;;
+    *-dump*) ;;
+    *) exit 0 ;;
+esac
+st=""; [ -f "$SIMROOT/ts_state" ] && read -r st < "$SIMROOT/ts_state"
+[ "$st" = "on" ] || exit 0
+read -r f < "$SIMROOT/frames"; f=$((f + 120)); echo "$f" > "$SIMROOT/frames"
+echo "displayRefreshRate = 120 fps"
+echo "layerName = bb12000 SurfaceView[com.tencent.tmgp.dfm/com.epicgames.ue4.GameActivity](BLAST)#4002"
+echo "totalFrames = $f"
+echo "droppedFrames = 0"
+echo "averageFPS = 120.000"
+echo "present2present histogram is as below:"
+echo "16ms=$f 33ms=0"
+echo "desired2present histogram is as below:"
+echo "20ms=$f 40ms=0"
+FAKE
+    chmod +x "$m/bin/timeout" "$m/bin/pidof" "$m/bin/sleep" "$m/bin/dumpsys"
+    # 记录型包装器：每次外部命令调用记 "命令 拍号"（拍号取假 sleep 维护的计数，拍内不变）。
+    # 包装器自己只用 dash 内建（read/echo/exec），不污染计数；awk 优先用 Android 同款 original-awk。
+    awk_bin=$(command -v original-awk 2>/dev/null || command -v awk)
+    for c in printf mv chmod date awk cat tr cp rm head mkdir wc pidof timeout dumpsys sleep; do
+        case "$c" in
+            pidof|timeout|dumpsys|sleep) real="$m/bin/$c" ;;
+            awk) real="$awk_bin" ;;
+            *) real=$(type -P "$c" 2>/dev/null || true) ;;
+        esac
+        [ -n "$real" ] || continue
+        cat > "$m/logbin/$c" <<WRAP
+#!/bin/sh
+n=0; read -r n < "\$SIMROOT/n" 2>/dev/null || n=0
+echo "$c \$n" >> "\$SIMROOT/ext.log"
+exec "$real" "\$@"
+WRAP
+        chmod +x "$m/logbin/$c"
+    done
+    : > "$m/ext.log"
+    ( cd "$m" && SIMROOT="$m" LIMIT=40 TEMP_ROOT="$m/thermal" PATH="$m/logbin:$m/bin:$PATH" \
+        mksh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
+    got=$(head -1 "$m/dlt/fps.txt")
+    eq 'mksh 模拟：读数正常（管道 __end + 内建 echo/rename 全链路）' '120 120 16 0.0 27 BAT' "$got"
+    got=$(awk '$2>=10 && $2<=34 {n++} END { print (n >= 125 && n/25 <= 7.0) ? "pass" : "fail " n }' "$m/ext.log")
+    eq 'mksh 模拟：稳态每拍外部进程 ≤ 7（1.8.9 基线 16.3，目标 6.3）' 'pass' "$got"
+    got=$(awk '($1=="printf" || $1=="mv" || $1=="chmod") && $2>=10 && $2<=34 {n++} END {print n+0}' "$m/ext.log")
+    eq 'mksh 模拟：稳态窗口里没有外部 printf / mv / chmod' '0' "$got"
+    got=$([ -e "$m/dlt/fpsd-dump.tmp" ] && echo exists || echo absent)
+    eq 'mksh 模拟：不再生成 fpsd-dump.tmp（dump 直进管道）' 'absent' "$got"
+    perm_eq 'mksh 模拟：tmp 镜像 644 / external 读数 664' '644 664' \
+        "$(stat -c %a "$m/dlt/fps.txt" "$m/sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt" | tr '\n' ' ' | sed 's/ $//')"
+    got=$(ls "$m"/sdcard/Download/DFM-FPS/*.csv 2>/dev/null | wc -l | tr -d ' ')
+    eq 'mksh 模拟：CSV 正常写出' '1' "$got"
+else
+    printf 'SKIP  mksh 稳态进程数用例（本机没有 mksh；CI 会安装 mksh）\n'
+fi
 
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do
     if sh -n "$f" 2>/dev/null; then
