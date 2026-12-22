@@ -179,7 +179,7 @@ start_overlay_service() {
 
 # 真正的采集进程 pid（每行一个），按真实启动先后排序：早的在前，最新的一行在最后。
 # `pgrep -f` 还会命中采集进程自己的子 shell：sh 跑管道时会 fork 一个 argv 与父进程
-# 完全相同的子进程（`$(printf ... | awk ...)` 这种），而 fpsd 每拍都有一两个这样的管道。
+# 完全相同的子进程（`$(外部命令 | awk ...)` 这种命令替换），而 fpsd 每拍都有一两个这样的管道。
 # 真机 2026-12-10 实测：guard 每 6–7 分钟就会"发现 2 个 fpsd"，第二次 `pgrep` 又只剩一个。
 # 这些子 shell 的父进程就是采集进程本身，按 ppid 排掉；不排的话更糟——kill_dups 保留的是
 # "最新那个"，那正是刚 fork 出来的子 shell，反过来把真进程杀掉。
@@ -190,7 +190,9 @@ start_overlay_service() {
 list_daemons() {
   all=$(pgrep -f "$DAEMON_RE" | sort -u)
   # shellcheck disable=SC2086  # 故意按空格拼成 pid 列表，用来判断"父进程是不是也在候选里"
-  allsp=$(printf '%s ' $all)
+  # 1.8.11：用内建循环 + echo 拼串/输出（mksh 没有内建格式化输出命令，旧写法每调一次都 fork 一个外部进程）
+  allsp=""
+  for p in $all; do allsp="$allsp$p "; done
   for p in $all; do
     pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
     case " $allsp " in
@@ -198,7 +200,7 @@ list_daemons() {
     esac
     st=$(awk '{print $22}' "/proc/$p/stat" 2>/dev/null)
     case "$st" in ''|*[!0-9]*) st=0 ;; esac
-    printf '%s %s\n' "$st" "$p"
+    echo "$st $p"
   done | sort -n -k1,1 -k2,2 | awk '{print $2}'
 }
 
@@ -361,14 +363,19 @@ while true; do
     collect_last=on
   fi
 
-  # 用 list_daemons 而不是裸 pgrep：要排掉采集进程自己的管道子 shell（见上面的说明）
-  n=$(list_daemons | wc -l)
+  # 用 list_daemons 而不是裸 pgrep：要排掉采集进程自己的管道子 shell（见上面的说明）。
+  # 1.8.11：一轮只取一次快照，计数用内建循环（不 fork wc）；去重日志复用这份快照，
+  # kill_dups 内部仍重新调 list_daemons 回读真实进程状态，不复用旧快照。
+  daemons=$(list_daemons)
+  n=0
+  for p in $daemons; do n=$((n + 1)); done
   if [ "$n" -lt 1 ]; then
     start_daemon
   else
     if [ "$n" -gt 1 ]; then
       # 两个采集进程会同时写 CSV，产生重复行/跳秒：只留一个（优先 fpsd.pid，其次启动时间最新）
-      pids=$(list_daemons | tr '\n' ' ')
+      pids=""
+      for p in $daemons; do pids="$pids$p "; done
       keep=$(keeper_pid)
       logline "guard: 发现 ${n} 个 fpsd（${pids% }），保留 $keep"
       kill_dups

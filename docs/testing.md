@@ -122,6 +122,7 @@ shell 侧（308 条，全部不需要网络；其中 6 条 mksh 稳态进程数�
 - 采集健康统计（1.8.7-A，1.8.9 补发布计数）：抽出 `proc_cpu_ticks()` 用假 `/proc/<pid>/stat` 验证 utime+stime+cutime+cstime 累加（comm 里带 `) ` 也能从最后一个 `) ` 之后切分）、读不到文件或字段非数字时判失败（日志 `cpu=-`）；62 拍模拟只落一个 60 秒窗口且 `stat` 行字段/计数完整（`n=60 exp=59 valid=59 pub_tmp_ok=59 pub_ext_ok=59 pub_all_fail=0`，模拟时钟只在 sleep 前进所以各段耗时 0ms）；假 timeout 返回 124 计入 `dump_to` 而不算 `dump_err`（该拍空快照同时计 `nolayer=1`）；`timestats_select.awk` 非 0 退出计入 `parse_err`；CSV 两路不可写各计一次 `csv_err`；脚本被挂住 4 秒后锚点跳槽计入 `missed`；离开游戏时不足 60 秒的残窗也结算一条 `stat`（`stat 8000ms: n=9 exp=8 valid=7`）
 - 1.8.9 采集侧减负与观测修正：`csv_ensure` 表头核对缓存（首次/换日新路径新建或核对，常规拍命中缓存不读首行，外部改成老表头要等分钟级大小检查复核后才留档重建）；TimeStats 状态按返回码记账（抽出 `stats_enable` 验证 enable/clear 都成功才全 1、`-enable` 失败不算持有/就绪、`-clear` 失败仍就绪；主循环里 `-enable` 失败写"部分失败"日志且离开与 cleanup 都不 `-disable`、nolayer 30 拍回退重试失败也记日志；`-clear` 失败照常出读数、离开正常 `-disable`；`-disable` 失败保留持有、cleanup 再试一次并写日志）
 - 1.8.10 采集热路径减负：`publish()` 改用内建 `echo` + `mvf`（mksh 下内建 `rename`，其它 sh 回退 `mv -f`）+ `umask 022`，external 原地覆盖仅新建时 `chmod 664`——单测直接验证新建后 tmp `644` / external `664`、二次发布原地覆盖权限不变且无 `.tmp` 残留；管道标记（`timestats_select.awk` 先于预过滤识别 `__end <rc> <uptime秒>` 并输出毫秒，带标记与文件输入的选中图层/候选快照逐字节一致，只有标记、`!in_layer` 时也认得出）；`timeout` 非 0（非 124）计入 `dump_err` 而不计 `parse_err`；mksh 稳态进程数（纯内建假环境 40 拍、窗口第 10–34 拍）：读数 `120 120 16 0.0 27 BAT`、每拍外部进程均值 6.32 ≤ 7（1.8.9 基线 16.3）、窗口内 0 次外部 `printf` / `mv` / `chmod`、不生成 `fpsd-dump.tmp`、权限与 CSV 正常
+- 1.8.11 浮层文字定宽与 guard 小项：Java `overlayMinWidth` 断言三档与 `null` 的 `Reading.fpsMinWidthDp`（极简 24 / 标准与图表 64）与 `metaMinWidthDp`（极简 0 / 标准与图表 140）；`OverlayWindowController.applyMode()` 设置两个 `setMinWidth(dp(...))`，`OverlayService.applyModeUi` 切档时调用，标准/图表档第二行无内容时 `INVISIBLE` 占位；guard 既有用例（含去重、TERM 未生效补 KILL、列进程）继续覆盖 `list_daemons` 改内建 `echo` 与主循环单次快照后的行为
 - `sh -n` 语法检查；五个设备端文件不得含 CRLF
 
 Pester 侧（108 条）：
@@ -141,7 +142,7 @@ Pester 侧（108 条）：
 - `Resolve-OverlayServiceStart`（1.8.5）：正常启动 → `none`；`not exported` / `Permission Denial` / `SecurityException` / `Requires permission` → `silent_activity` 且标记 `OldService`；`Not found; no service started`、空输出、非零退出、普通 Error/Exception → `fail`（不拉界面）；多行输出压成单行 `Trimmed`
 - 应用内更新 / 一键安装的纯函数（1.8.0）：GitHub 发布直链（`latest` 与指定标签两种形态；仓库名带 `..`、不是 `owner/repo`、标签或资产名想拼路径都抛错）；sha256 侧车文本取首 token、大写转小写，太短 / 非十六进制 / 空 / `$null` 一律空串（调用方据此拒装）；`appops get … SYSTEM_ALERT_WINDOW` 输出只认 `allow`（`deny` / `ignore` / `No operations.` / 空 都不算授权）
 
-Java 侧（505 条，不需要设备与 `android.jar`）：
+Java 侧（513 条，不需要设备与 `android.jar`）：
 
 - 读数首 token 与选择契约（1.8.5）：`Reading.readingTokenState` 区分有效（整数/小数/前后空白与 Tab）、空闲（精确 `--`）与非法（空/文本/`--foo`/负数/`.5`/`5.`/`1.2.3`/`NaN`）；`OverlayReader` 读取 `tests/contracts/reading_selection.tsv` 全部 12 个用例并与 guard 结果一致
 - `OverlayLifecycle`（1.8.5）：无权限时持续等待、可重试时返回 RETRY、达到上限返回 STOP_SELF；`pos=off` 关闭而正常位置不关闭；guard 恢复矩阵覆盖服务健康/状态未知/用户停止/权限拒绝/不在对局/退避窗口/无焦点拉起/进程缺失/进程冻结与 `pos=off`
@@ -219,7 +220,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 42 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 43 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -263,6 +264,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 40. 1.8.8：标准/图表档主行带当拍刷新率（极简仍是单数字、`hz` 无效不拼 `0Hz`），第二行前缀为 `帧P95 `；文案由 `Reading.mainText` / `Reading.metaText` 生成并有 Java 单测，README / architecture / testing / 设置页说明同步
 41. 1.8.9：CSV 表头核对缓存与双目标独立大小检查（`csv_hdr_dl`/`csv_hdr_hist`、`csv_sz_dl`/`csv_sz_hist`）、发布成败分路径计数（`pub_tmp_ok` / `pub_ext_ok` / `pub_all_fail`）、TimeStats 状态按返回码记账（`ts_enable_ok` / `ts_clear_ok` / `ts_ready` / `stats_disable`）；`architecture.md` / `data-format.md` 写明 TimeStats 是共享资源不是独占锁与 `stat` 行新字段；shell 单测覆盖表头缓存、history 独立换号、两路发布都失败计数、`-enable` / `-clear` / `-disable` 失败分支
 42. 1.8.10 采集热路径减负：`fpsd.sh` 必须有 `umask 022`、`mvf()`（mksh `KSH_VERSION` + `rename` 优先）、内建 `echo` 发布 `/data/local/tmp` 与 external 两份读数、CSV/心跳不再 `printf`、不再出现 `DUMPT` / `printf --`、`__end $_drc` 管道标记与 `mvf "$SNAPT" "$SNAP"`；`timestats_select.awk` 先识别 `/^__end /` 再预过滤 `!in_layer && !/^[ld]/ { next }`、`END` 开头输出 `if (has_end) print "__end", end_rc, end_ms`；`ci.yml` 装 `mksh`；shell 单测含 `__end` 管道标记用例与 mksh 稳态每拍外部进程 ≤ 7 用例；`architecture.md` / `data-format.md`（不再列 `fpsd-dump.tmp`、写明 `__end`）/ `testing.md` 同步
+43. 1.8.11 浮层定宽与 guard 小项：`Reading` 有 `FPS_MIN_WIDTH_MINIMAL_DP = 24` / `FPS_MIN_WIDTH_WITH_HZ_DP = 64` / `META_MIN_WIDTH_DP = 140` 与 `fpsMinWidthDp` / `metaMinWidthDp`；`OverlayWindowController` 有 `applyMode(String mode)` 并设两个 `setMinWidth(dp(...))`，`OverlayService.applyModeUi` 调 `win.applyMode(mode)`、第二行无内容时为 `View.INVISIBLE`；`Tests.java` 有 `overlayMinWidth()`；`fpsd_guard.sh` 不再出现 `printf`，主循环有 `daemons=$(list_daemons)` 单次快照；`architecture.md` / `testing.md` 含 1.8.11 说明
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

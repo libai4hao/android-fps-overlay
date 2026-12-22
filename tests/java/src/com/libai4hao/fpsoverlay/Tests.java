@@ -35,6 +35,7 @@ public final class Tests {
             posWhitelist();
             fpsColor();
             overlayDisplayText();
+            overlayMinWidth();
             overlayBeat();
             readInterval();
             overlaySampleNewer();
@@ -360,6 +361,18 @@ public final class Tests {
         eq("displayText/meta_soc", "帧P95 21.0ms · SoC45℃", Reading.metaText("21.0", null, "45", "SOC"));
         eq("displayText/meta_cpu_no_ft", "卡1.2% · CPU50℃", Reading.metaText(null, "1.2", "50", "CPU"));
         eq("displayText/meta_empty", "", Reading.metaText(null, null, null, null));
+    }
+
+    /** 1.8.11 浮层文字最小宽度：按档位固定（极简只算帧率数字，标准/图表算带 Hz 与第二行上界） */
+    private static void overlayMinWidth() {
+        eq("minWidth/fps_minimal", 24, Reading.fpsMinWidthDp(Reading.MODE_MINIMAL));
+        eq("minWidth/fps_standard", 64, Reading.fpsMinWidthDp(Reading.MODE_STANDARD));
+        eq("minWidth/fps_chart", 64, Reading.fpsMinWidthDp(Reading.MODE_CHART));
+        eq("minWidth/fps_null_as_minimal", 24, Reading.fpsMinWidthDp(null));
+        eq("minWidth/meta_minimal_none", 0, Reading.metaMinWidthDp(Reading.MODE_MINIMAL));
+        eq("minWidth/meta_standard", 140, Reading.metaMinWidthDp(Reading.MODE_STANDARD));
+        eq("minWidth/meta_chart", 140, Reading.metaMinWidthDp(Reading.MODE_CHART));
+        eq("minWidth/meta_null_as_minimal", 0, Reading.metaMinWidthDp(null));
     }
 
     /** 读线程轮询间隔（1.8.7 性能项）：有读数 1000ms（与采集 1 秒一拍对齐）；空闲（fps=-1）退避 2000ms */

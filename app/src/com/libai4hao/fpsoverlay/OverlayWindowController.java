@@ -110,6 +110,15 @@ final class OverlayWindowController {
     void wantPos(String pos) { layout.wantPos(pos); }
 
     /**
+     * 1.8.11：按显示档位给两行文字设固定最小宽度（与折线固定 140dp 同理）。
+     * 只在切档时调用；窗口 lp 仍是 WRAP_CONTENT，文字短于上界时不再带动窗口/surface 重排。
+     */
+    void applyMode(String mode) {
+        tvFps.setMinWidth(dp(Reading.fpsMinWidthDp(mode)));
+        tvMeta.setMinWidth(dp(Reading.metaMinWidthDp(mode)));
+    }
+
+    /**
      * 无读数时把悬浮窗收成 1×1 透明可见窗口，有读数时恢复气泡。
      * 关键不是尺寸而是 {@code View.VISIBLE}：窗口只要可见，前台服务进程就有可见窗口，
      * ROM 不再按"后台无窗口缓存进程"冻结它；1×1 且无背景，肉眼不可见、也不拦截触摸。

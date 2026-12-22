@@ -136,6 +136,29 @@ final class Reading {
     }
 
     /**
+     * 浮层两行文字的最小宽度（dp，不含 box 左右 padding）——1.8.11 性能项。
+     * 窗口仍是 WRAP_CONTENT，但 TextView 短于上界时测量宽度不再逐字变化
+     * （"120"↔"60"、"卡0.0%"↔"卡10.0%"、"帧P95 8.0ms"↔"帧P95 16.7ms"），
+     * 窗口 surface 尺寸与 relayout 随之稳定。上界按最长常见文案估：
+     *   - 主行：极简档只显示 3 位数字（如 "120"）；标准/图表档显示 "120 120Hz"。
+     *   - 第二行：标准/图表档 140dp，与折线固定 140dp 一致，覆盖
+     *     "帧P95 120.0ms · 卡9.9% · 电池39℃"；更长（卡顿/温度出现 3 位数）时仍会撑宽，作为兜底。
+     * 极简档不显示第二行，返回 0（不占位）。
+     */
+    static final int FPS_MIN_WIDTH_MINIMAL_DP = 24;
+    static final int FPS_MIN_WIDTH_WITH_HZ_DP = 64;
+    static final int META_MIN_WIDTH_DP = 140;
+
+    static int fpsMinWidthDp(String mode) {
+        return MODE_MINIMAL.equals(displayMode(mode)) ? FPS_MIN_WIDTH_MINIMAL_DP : FPS_MIN_WIDTH_WITH_HZ_DP;
+    }
+
+    static int metaMinWidthDp(String mode) {
+        String m = displayMode(mode);
+        return (MODE_STANDARD.equals(m) || MODE_CHART.equals(m)) ? META_MIN_WIDTH_DP : 0;
+    }
+
+    /**
      * 帧率数字的颜色：按 fps / hz 的"满帧比例"分三档（≥0.90 绿 / ≥0.70 黄 / 其余红），
      * 与图表档折线（FrameSparklineView）同一套阈值——同一块浮层上不该出现
      * "数字是红的、下面折线是绿的"。1.8.2 前这里是绝对阈值 110/80：60Hz 或锁 60 帧的

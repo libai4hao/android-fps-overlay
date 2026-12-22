@@ -2,6 +2,15 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.11（2026-12-22）
+
+**性能专项第六批（1.8.9 外审报告复核 P1-5 + P3：浮层文字定宽、guard 小项）**
+
+- **浮层两行文字固定最小宽度（P1-5）**：窗口仍是 `WRAP_CONTENT`，但 `OverlayWindowController.applyMode()` 按显示档位给 `tvFps` / `tvMeta` 设 `setMinWidth(dp)`——极简档主行 24dp（只装帧率数字），标准/图表档主行 64dp（`120 120Hz` 上界）、第二行 140dp（与折线固定 140dp 一致，覆盖 `帧P95 120.0ms · 卡9.9% · 电池39℃`）；文案上界由纯函数 `Reading.fpsMinWidthDp` / `metaMinWidthDp` 给出，切档时在 `applyModeUi` 里重设。消除 `120↔60`、`卡0.0%↔卡10.0%`、P95/温度数值变化引起的每秒 relayout 与 surface 尺寸抖动；更长文案（卡顿/温度出现 3 位数）仍会撑宽作为兜底。
+- **第二行占位高度**：标准/图表档 `metaText` 为空时由 `GONE` 改为 `INVISIBLE`（仍按 minWidth 140dp 占位），避免 P95 / 温度首次出现或全部缺失时窗口高度跳一次；极简档仍在 `applyModeUi` / `showReading` 里保持 `GONE`。
+- **guard 小项（P3）**：`list_daemons` 里两处外部 `printf`（mksh 下每次 fork `/system/bin/printf`）改为内建循环拼串与 `echo`；主循环健康轮一轮只取一次 `list_daemons` 快照，计数与去重日志的 pid 串用 shell 内建循环（不再 fork `wc` / `tr`），`kill_dups` 内部仍重新回读真实进程。
+- **版本与测试**：`versionName` / `SCRIPT_VER` 1.8.11、`versionCode` 47；Java 单测 505 → 513 条（新增 `overlayMinWidth` 8 条：三档与 null 的 `fpsMinWidthDp` / `metaMinWidthDp`）；shell 单测 308 条、Pester 108 条不变，文档一致性 42 → 43 条（新增第 43 条钉住 1.8.11 形态）；`docs/architecture.md` / `docs/testing.md` 同步。
+
 ## 1.8.10（2026-12-22）
 
 **性能专项第五批（1.8.9 外审报告复核 P0 1–3：采集热路径去 fork 与去 `/data` 写入，不改采样语义）**

@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（42 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（43 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -72,6 +72,10 @@
         umask 022 去每拍 chmod，external 原地覆盖仅新建时 chmod 664；timestats_select.awk 先识别 `__end`
         管道标记再预过滤非图层行；dump 不再落 fpsd-dump.tmp（/data 不是 tmpfs）直接进管道；CI 装 mksh
         跑稳态每拍外部命令数用例（≤ 7），文档同步
+      43. 1.8.11 浮层定宽与 guard 小项：Reading.fpsMinWidthDp / metaMinWidthDp（极简 24 / 标准图表 64、
+        第二行 140dp），OverlayWindowController.applyMode 设 setMinWidth，OverlayService 切档调用且第二行
+        无内容时 INVISIBLE 占位；guard list_daemons 不再有 printf、主循环单次快照；Java 单测 overlayMinWidth，
+        文档同步
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -846,6 +850,31 @@ $hotOk = ($fpsd -match '(?m)^umask 022') -and
          ($testing -match '1\.8\.10 采集热路径减负')
 Check '1.8.10：mksh 内建 echo/rename + awk 预过滤 + dump 直进管道 + CI mksh 用例，文档同步' $hotOk `
     "umask/mvf=$($fpsd -match 'umask 022') echo发布=$($fpsd -match 'echo "\$1" > "\$OUT"') 无printf=$($fpsd -notmatch 'printf -- ') 无DUMPT=$($fpsd -cnotmatch 'DUMPT') __end=$($tsAwk -match '(?m)^/\^__end / \{') 预过滤=$($tsAwk -match '!in_layer && !/\^\[ld\]/') CI-mksh=$($ciYml -match 'mksh') arch=$($arch -match '1\.8\.10') dataFmt=$($dataFmt -match '__end') testing=$($testing -match '1\.8\.10')"
+
+# ---------- 43 1.8.11：浮层文字定宽/占位高度 + guard list_daemons 减负 ----------
+# P1-5：窗口仍是 WRAP_CONTENT，但两行 TextView 按档位设固定 minWidth，文字每秒变化不再带动 relayout；
+# 标准/图表档第二行无内容时 INVISIBLE 占位，避免高度跳一次。guard：list_daemons 不再有外部 printf，
+# 主循环健康轮一轮只取一次快照并用内建循环计数（kill_dups 仍回读真实进程）。
+$readingSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/Reading.java'
+$minwOk = ($readingSrc -match 'FPS_MIN_WIDTH_MINIMAL_DP = 24') -and
+          ($readingSrc -match 'FPS_MIN_WIDTH_WITH_HZ_DP = 64') -and
+          ($readingSrc -match 'META_MIN_WIDTH_DP = 140') -and
+          ($readingSrc -match 'static int fpsMinWidthDp\(String mode\)') -and
+          ($readingSrc -match 'static int metaMinWidthDp\(String mode\)') -and
+          ($winSrc -match 'void applyMode\(String mode\)') -and
+          ($winSrc -match 'tvFps\.setMinWidth\(dp\(Reading\.fpsMinWidthDp\(mode\)\)\)') -and
+          ($winSrc -match 'tvMeta\.setMinWidth\(dp\(Reading\.metaMinWidthDp\(mode\)\)\)') -and
+          ($svc -match 'win\.applyMode\(mode\)') -and
+          ($svc -match 'win\.tvMeta\(\)\.setVisibility\(View\.INVISIBLE\)') -and
+          $javaTestSrc.Contains('private static void overlayMinWidth()') -and
+          $javaTestSrc.Contains('minWidth/fps_minimal') -and
+          $javaTestSrc.Contains('minWidth/meta_chart') -and
+          $guardSrc.Contains('list_daemons') -and $guardSrc.Contains('daemons=$(list_daemons)') -and
+          ($guardSrc -notmatch 'printf') -and
+          ($arch -match '1\.8\.11') -and ($arch -match 'fpsMinWidthDp') -and
+          ($testing -match '1\.8\.11 浮层文字定宽')
+Check '1.8.11：浮层两行固定 minWidth + 第二行 INVISIBLE 占位 + guard 内建 echo/单次快照，文档同步' $minwOk `
+    "Reading=$($readingSrc -match 'fpsMinWidthDp') applyMode=$($winSrc -match 'void applyMode') svc调用=$($svc -match 'win\.applyMode\(mode\)') INVISIBLE=$($svc -match 'View\.INVISIBLE') Java单测=$($javaTestSrc -match 'overlayMinWidth') guard无printf=$($guardSrc -notmatch 'printf') guard快照=$($guardSrc -match 'daemons=\$\(list_daemons\)') arch=$($arch -match '1\.8\.11') testing=$($testing -match '1\.8\.11 浮层文字定宽')"
 
 Write-Host ''
 if ($failed -gt 0) {

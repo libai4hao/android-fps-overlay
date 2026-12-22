@@ -479,12 +479,13 @@ public class OverlayService extends Service {
         else showIdle(s.why);
     }
 
-    /** 三档只差两处可见性：第二行只在中两档、折线只在图表档 */
+    /** 三档只差两处可见性：第二行只在中两档、折线只在图表档；1.8.11 起同处按档位设两行最小宽度 */
     private void applyModeUi(String mode) {
         boolean chart = Reading.MODE_CHART.equals(mode);
         boolean meta = chart || Reading.MODE_STANDARD.equals(mode);
         if (win != null && win.spark() != null) win.spark().setVisibility(chart ? View.VISIBLE : View.GONE);
         if (!meta && win != null && win.tvMeta() != null) win.tvMeta().setVisibility(View.GONE);
+        if (win != null) win.applyMode(mode);
         Log.i(TAG, "显示形态切到 " + mode);
     }
 
@@ -515,7 +516,9 @@ public class OverlayService extends Service {
             win.tvMeta().setText(meta);
             win.tvMeta().setVisibility(View.VISIBLE);
         } else {
-            win.tvMeta().setVisibility(View.GONE);
+            // 1.8.11：标准/图表档第二行暂无内容时用 INVISIBLE 保留占位高度（minWidth 140dp 也照算），
+            // 避免 P95 / 温度首次出现或全部缺失时窗口高度跳一次；极简档仍在上面提前 return 时 GONE。
+            win.tvMeta().setVisibility(View.INVISIBLE);
         }
         // 折线的推点统一在 apply() 里按 mtime 做（每拍一次），这里只负责文字
     }
