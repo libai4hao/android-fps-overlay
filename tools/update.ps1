@@ -108,6 +108,9 @@ if ($Apk) {
         $got = (Get-FileHash -LiteralPath $apkFull -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($want -ne $got) { throw "下载包 sha256 与发布值不一致：$got != $want" }
         Write-Step "sha256 一致：$got"
+    } else {
+        # gh release download 对不存在的 --pattern 既不报错也不下载，缺了校验文件就会装未校验的包
+        throw "缺少校验文件 $shaFile：拒绝安装未校验的包（发布至少要有 app.apk + app.apk.sha256）"
     }
 }
 

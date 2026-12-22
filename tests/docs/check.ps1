@@ -416,25 +416,19 @@ Check 'Shizuku 启动命令 TERM→KILL→确认 的顺序与等待上限和文�
     ($shzOrder -and $shzWaits -and $shzDoc) `
     "顺序对=$shzOrder 命中位置=[$($shzPos -join ',')] 等待上限=$shzWaits 文档=$shzDoc"
 
-# ---------- 17 PC 端浮窗启动脚本：5 个设备端文件齐推 + 锚定匹配 ----------
-# 12-15 并进来的 tools/pc-overlay/手机帧率显示_启动.ps1 一开始只推 2 个 shell 脚本（干净设备上
-# 少 3 个 awk，fpsd.sh 的解析器自检直接退出），pkill / ps|grep 用未锚定的宽匹配（命中执行命令的
-# `sh -c` 自己：pkill 把自己杀掉，自检永远报"运行中"）。这里钉住与 start-mobile.ps1 同一份
-# 文件清单与锚定写法，防它回潮。
+# ---------- 17 PC 端浮窗启动脚本：必须是转调 start-mobile.ps1 的薄包装 ----------
+# 1.8.12 外审：这里曾把 start-mobile.ps1 的部署逻辑复制了一份精简版，文件清单与
+# pkill/pgrep 锚定各写一份，只在一处修就会漂移。现在只许转调，不许自己写设备逻辑。
 $pcLaunch = Read-Text 'tools/pc-overlay/手机帧率显示_启动.ps1'
-$pcNeed = @('fpsd.sh', 'fpsd_guard.sh', 'timestats_select.awk', 'hist_stats.awk', 'top_activity.awk')
-$pcMiss = @($pcNeed | Where-Object { -not $pcLaunch.Contains("'$_'") })
-$pcAnchor = $pcLaunch.Contains("'^sh /data/local/tmp/fpsd\.sh`$'") -and
-            $pcLaunch.Contains("'^sh /data/local/tmp/fpsd_guard\.sh`$'") -and
-            $pcLaunch.Contains("pkill -f '`$reGuard'") -and
-            $pcLaunch.Contains("pkill -f '`$reDaemon'") -and
-            $pcLaunch.Contains("pgrep -f '`$reDaemon'") -and
-            $pcLaunch.Contains("pgrep -f '`$reGuard'")
-$pcWide = ($pcLaunch -match "pkill -f 'sh ") -or ($pcLaunch -match 'ps -A -o ARGS \| grep -c')
+$pcDelegates = $pcLaunch -match 'start-mobile\.ps1'
+$pcNoDeviceLogic = ($pcLaunch -notmatch 'pkill -f') -and
+                   ($pcLaunch -notmatch 'pgrep -f') -and
+                   ($pcLaunch -notmatch 'am start') -and
+                   ($pcLaunch -notmatch 'adb.*\bpush\b')
 $pcDoc = $readme -match 'tools/pc-overlay'
-Check 'PC 端浮窗启动脚本推齐 5 个设备端文件、锚定匹配，README 有说明' `
-    (($pcMiss.Count -eq 0) -and $pcAnchor -and (-not $pcWide) -and $pcDoc) `
-    "缺文件=[$($pcMiss -join ',')] 锚定=$pcAnchor 宽匹配=$pcWide README=$pcDoc"
+Check 'PC 端浮窗启动脚本转调 start-mobile.ps1、不自带设备逻辑，README 有说明' `
+    ($pcDelegates -and $pcNoDeviceLogic -and $pcDoc) `
+    "转调=$pcDelegates 无设备逻辑=$pcNoDeviceLogic README=$pcDoc"
 
 # ---------- 18 所有 .ps1 必须带 UTF-8 BOM ----------
 # Windows PowerShell 5.1 读无 BOM 的 UTF-8 脚本会按 ANSI 解码，中文注释 / 字符串乱码后直接
@@ -779,11 +773,14 @@ $compOk = ($histAnalyzerSrc -match 'missingSec = durationSec - uniqueSecs') -and
           $javaTestSrc.Contains('history/device_reboot') -and
           $javaTestSrc.Contains('history/clock_adjust')
 # HistorySource：单线程执行器串行读，新请求取消旧任务并让过期结果作废（不再每次 load 新建线程）。
+# 1.8.12 起"谁算过期"从 loadGeneration 计数器挪进 LoadGate（按 lane 计代次，历史页与当日页互不作废），
+# 这里钉住 seam 仍在：单线程池 + cancel(true) + 中断/代次双检。
 $histSourceSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistorySource.java'
 $loaderOk = ($histSourceSrc -match 'newSingleThreadExecutor') -and
             ($histSourceSrc -notmatch 'new Thread\(new Runnable') -and
             ($histSourceSrc -match 'cancel\(true\)') -and
-            ($histSourceSrc -match 'loadGeneration') -and
+            ($histSourceSrc -match 'GATE\.accepts\(lane, gen\)') -and
+            ($histSourceSrc -match 'LANE_HISTORY') -and
             ($histSourceSrc -match 'isInterrupted\(\)')
 Check '1.8.7-C：TimeStats 生命周期 / CSV v4 / 历史完整率 / HistorySource 单线程' `
     ($lifeOk -and $v4Ok -and $compOk -and $loaderOk) `
@@ -832,7 +829,7 @@ $hotOk = ($fpsd -match '(?m)^umask 022') -and
          ($fpsd -match 'KSH_VERSION') -and ($fpsd -match 'rename "\$1" "\$2"') -and
          ($fpsd -match 'mvf\(\) \{ rename "\$1" "\$2"') -and
          ($fpsd -match 'echo "\$1" > "\$TMP2"') -and ($fpsd -match 'echo "\$1" > "\$OUT"') -and
-         ($fpsd -match 'echo "\$_line" >> "\$csv_target"') -and
+         ($fpsd -match 'csv_append_line\(\) \{') -and ($fpsd -match 'echo "\$2" >> "\$1"') -and
          ($fpsd -match 'echo "\$wall_epoch" > "\$BEAT"') -and
          ($fpsd -match 'mvf "\$SNAPT" "\$SNAP"') -and
          ($fpsd -notmatch 'printf -- ') -and
@@ -875,6 +872,44 @@ $minwOk = ($readingSrc -match 'FPS_MIN_WIDTH_MINIMAL_DP = 24') -and
           ($testing -match '1\.8\.11 浮层文字定宽')
 Check '1.8.11：浮层两行固定 minWidth + 第二行 INVISIBLE 占位 + guard 内建 echo/单次快照，文档同步' $minwOk `
     "Reading=$($readingSrc -match 'fpsMinWidthDp') applyMode=$($winSrc -match 'void applyMode') svc调用=$($svc -match 'win\.applyMode\(mode\)') INVISIBLE=$($svc -match 'View\.INVISIBLE') Java单测=$($javaTestSrc -match 'overlayMinWidth') guard无printf=$($guardSrc -notmatch 'printf') guard快照=$($guardSrc -match 'daemons=\$\(list_daemons\)') arch=$($arch -match '1\.8\.11') testing=$($testing -match '1\.8\.11 浮层文字定宽')"
+
+# ---------- 21 外审修复（1.8.12）：更新/发布缺 sha256 必须拒绝，导出不再在 UI 线程拼 CSV ----------
+# 外审发现 gh release download 对不存在的 --pattern 既不报错也不下载，于是 update.ps1 在没有
+# .sha256 资产时会直接装未校验的包；publish-lanzou 同理只 Write-Warn 继续上传。校验和是唯一的
+# 完整性判断，缺了必须停。
+$updTool = Read-Text 'tools/update.ps1'
+$updShaOk = ($updTool -match '缺少校验文件 \$shaFile') -and ($updTool -match '拒绝安装未校验的包')
+Check 'update.ps1 缺少 app.apk.sha256 时拒绝安装（不再静默装未校验的包）' $updShaOk `
+    "缺『缺少校验文件 → throw』分支"
+
+$lzTool = Read-Text 'tools/publish-lanzou.ps1'
+$lzShaOk = $lzTool -match '\$checked -lt \$files\.Count'
+Check 'publish-lanzou.ps1 有资产缺 sha256 时拒绝上传' $lzShaOk `
+    "仍是 Write-Warn 跳过校验"
+
+# 卸载重装的备份清单必须只有一处，且恢复侧覆盖每个用户自己的选择：
+# 清单漏一个文件，用户升一次包就丢一个设置；两处各写一份迟早走散。
+$apkTool = Read-Text 'tools/install-apk.ps1'
+$bkList = [regex]::Match($apkTool, '(?s)function Get-ApkBackupList \{.*?\@\((.*?)\)\s*\}').Groups[1].Value
+$bkNames = @([regex]::Matches($bkList, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+$bkWant = @('pos.txt', 'mode.txt', 'collect.txt', 'target.txt', 'overlay.state', 'fps.txt')
+$bkMissing = @($bkWant | Where-Object { $bkNames -notcontains $_ })
+$bkLoop = $apkTool -match 'foreach \(\$name in \(Get-ApkBackupList\)\)'
+$bkNoDup = @([regex]::Matches($apkTool, "'target\.txt'")).Count -eq 2   # 清单里一次 + 恢复侧一次
+$bkRestore = ($apkTool -match 'foreach \(\$cfgName in \@\(''collect\.txt'',\s*''target\.txt''\)\)') -and
+             ($apkTool -match 'history/') -and ($apkTool -match "--es pos")
+Check '卸载重装备份清单集中在 Get-ApkBackupList 且六项齐全，恢复侧覆盖 pos/mode/collect/target/history' `
+    (($bkMissing.Count -eq 0) -and $bkLoop -and $bkNoDup -and $bkRestore) `
+    "缺=[$($bkMissing -join '、')] 循环用清单=$bkLoop 无第二份硬编码=$bkNoDup 恢复侧齐全=$bkRestore"
+
+$histAct = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryActivity.java'
+$csvExp = Read-Text 'app/src/com/libai4hao/fpsoverlay/CsvExport.java'
+$exportOffUi = ($histAct -notmatch 'CsvExport\.start\(this,\s*\w+,\s*HistoryStore\.(detailCsv|summaryCsv)') -and
+               ($csvExp -match '(?s)new Thread\(.*?stage\(')
+$histDirect = $histAct -match 'CsvExport\.start\(this,\s*\w+,\s*HistoryStore\.'
+$csvNoThread = $csvExp -notmatch '(?s)new Thread\(.*?stage\('
+Check '导出 CSV 在后台线程渲染与落盘（HistoryActivity 不再直接拼串传给 start）' $exportOffUi `
+    "HistoryActivity 直接传串=$histDirect CsvExport 无线程=$csvNoThread"
 
 Write-Host ''
 if ($failed -gt 0) {

@@ -54,6 +54,7 @@ public final class Tests {
             overlayStateStore();
             settingsRepository();
             updateCoordinator();
+            loadGate();
         } finally {
             deleteTree(root);
         }
@@ -1321,6 +1322,26 @@ public final class Tests {
         UpdateCoordinator.Outcome emptyIdle =
                 UpdateCoordinator.afterCacheSync(UpdateCoordinator.IDLE, "", "", false, false, "");
         ok("updCoord/cache_empty_msg", emptyIdle.msg.contains("未知"));
+    }
+
+    /** 读历史的任务闸门：按 lane 换代次，跨 lane 不得互相作废 */
+    private static void loadGate() {
+        // 闸门不依赖 Android，直接在 JVM 上验；lane 名与 HistorySource.LANE_* 保持一致
+        // （HistorySource 引用了 android.*，进不了本测试的源码白名单，所以这里写字面量，
+        //  由 tests/docs/check.ps1 断言两处常量仍是 "history"/"session"）
+        final String laneHistory = "history";
+        final String laneSession = "session";
+        LoadGate g = new LoadGate();
+        int h1 = g.begin(laneHistory);
+        int h2 = g.begin(laneHistory);
+        int s1 = g.begin(laneSession);
+        ok("loadGate: 同 lane 代次递增", h2 > h1);
+        ok("loadGate: 新代次被接受", g.accepts(laneHistory, h2));
+        ok("loadGate: 旧代次被丢弃", !g.accepts(laneHistory, h1));
+        // 关键回归：另一条 lane 开始读，不能把这条 lane 作废
+        ok("loadGate: 跨 lane 互不作废",
+                g.accepts(laneHistory, h2) && g.accepts(laneSession, s1));
+        ok("loadGate: 未知 lane 不接受", !g.accepts("nope", 1));
     }
 
     private static void eq(String name, Object want, Object got) {

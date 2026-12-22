@@ -409,7 +409,10 @@ try {
         Write-Host "PASS  $targetName $($actual.Substring(0, 12))…" -ForegroundColor Green
         $checked++
     }
-    if ($checked -eq 0) { Write-Warn '没有可用的 .sha256 资产，跳过校验（不阻断）' }
+    if ($checked -lt $files.Count) {
+        # 校验和是唯一的完整性判断：缺了就不能上传，否则用户按 sha256 下载反而校验不了
+        Stop-WithError "有 $($files.Count - $checked) 个资产缺少 .sha256 校验文件，拒绝上传"
+    }
 
     Write-Step '上传到蓝奏云'
     $links = @()

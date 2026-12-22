@@ -35,6 +35,9 @@ final class CsvExport {
 
     private CsvExport() { }
 
+    /** 生成导出文本的「活」：交给后台线程跑，UI 线程只负责弹系统选择器。 */
+    interface Text { String make(); }
+
     static File pending(Context c) {
         File d = new File(OverlayService.dataDir(c), "exports");
         d.mkdirs();
@@ -72,17 +75,38 @@ final class CsvExport {
      * files/exports/ 下并告诉用户怎么取（adb pull / 电脑端 export-logs）。
      */
     static void start(Activity a, String name, String text) {
-        if (!stage(a, text)) {
-            Toast.makeText(a, "写入暂存失败，导出没开始", Toast.LENGTH_LONG).show();
-            return;
-        }
-        try {
-            a.startActivityForResult(intent(name), REQ);
-        } catch (ActivityNotFoundException e) {
-            File f = pending(a);
-            Toast.makeText(a, "这台设备没有文件选择器，已存到：\n" + f.getAbsolutePath(),
-                    Toast.LENGTH_LONG).show();
-        }
+        final String fixed = text;
+        startAsync(a, name, new Text() { public String make() { return fixed; } });
+    }
+
+    /**
+     * 后台线程拼文本并落暂存文件，成功后回 UI 线程弹选择器。
+     *
+     * 为什么必须离开 UI 线程：一次导出要把整个 HistoryStore（几千行）拼成一个字符串，
+     * 以前在点击事件里同步做，范围一大就卡住主线程（输入事件 5s 无响应即 ANR 判定）。
+     * 落盘也在同一后台线程：FileOutputStream 写几 MB 同样不适合主线程。
+     */
+    static void startAsync(final Activity a, final String name, final Text text) {
+        new Thread(new Runnable() {
+            public void run() {
+                final boolean staged = stage(a, text.make());
+                a.runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!staged) {
+                            Toast.makeText(a, "写入暂存失败，导出没开始", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        try {
+                            a.startActivityForResult(intent(name), REQ);
+                        } catch (ActivityNotFoundException e) {
+                            File f = pending(a);
+                            Toast.makeText(a, "这台设备没有文件选择器，已存到：\n" + f.getAbsolutePath(),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }, "csv-export").start();
     }
 
     /**

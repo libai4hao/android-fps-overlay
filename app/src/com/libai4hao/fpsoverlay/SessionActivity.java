@@ -157,7 +157,7 @@ public class SessionActivity extends Activity {
     }
 
     private void load() {
-        HistorySource.load(this, date, date, new HistorySource.Callback() {
+        HistorySource.load(HistorySource.LANE_SESSION, this, date, date, new HistorySource.Callback() {
             @Override public void onLoaded(HistorySource.Result r) {
                 for (HistoryStore.Session s : r.sessions) {
                     if (s.startSec == startSec && s.pkg.equals(pkg)) { session = s; break; }

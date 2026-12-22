@@ -81,6 +81,13 @@ $wakeAction = 'com.libai4hao.fpsoverlay.WAKE'
 
 function Write-Step([string]$Msg) { Write-Host "[install] $Msg" -ForegroundColor Cyan }
 
+# 卸载重装时要备份的用户数据清单（1.8.12 从备份循环里抽出来，便于 Pester / check.ps1 钉住）。
+function Get-ApkBackupList {
+    # 用户自己的选择（浮层位置、显示形态、采集开关、目标包名）必须原样恢复；
+    # overlay.state / fps.txt 只是过程文件留档，不恢复。
+    @('pos.txt', 'mode.txt', 'collect.txt', 'target.txt', 'overlay.state', 'fps.txt')
+}
+
 function Invoke-Adb([string[]]$AdbArgs) {
     $out = & $script:adb -s $script:dev @AdbArgs 2>&1 | Out-String
     return [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Text = $out.Trim() }
@@ -192,7 +199,7 @@ $hasData = ($ls.Ok -and $ls.Text -match '\S')
 $histDir = Join-Path $backup 'history'
 $histFiles = 0
 if ($hasData) {
-    foreach ($name in @('pos.txt', 'mode.txt', 'collect.txt', 'target.txt', 'overlay.state', 'fps.txt')) {
+    foreach ($name in (Get-ApkBackupList)) {
         if ($ls.Text -match [regex]::Escape($name)) {
             $pull = Invoke-Adb @('pull', "$dataDir/$name", (Join-Path $backup $name))
             if (-not $pull.Ok) { throw "备份 $name 失败：$($pull.Text)" }

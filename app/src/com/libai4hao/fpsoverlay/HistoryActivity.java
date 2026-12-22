@@ -331,13 +331,12 @@ public class HistoryActivity extends Activity {
     // ---------------------------------------------------------------- 数据
 
     private void reload() {
-        loadedStamp = HistorySource.stamp(this, from, to);
         status.setText("读取中…");
         empty.setVisibility(View.GONE);
         final int seq = ++loadSeq;
         final String fromAt = from;
         final String toAt = to;
-        HistorySource.load(this, fromAt, toAt, new HistorySource.Callback() {
+        HistorySource.load(HistorySource.LANE_HISTORY, this, fromAt, toAt, new HistorySource.Callback() {
             @Override public void onLoaded(HistorySource.Result r) {
                 // 过期请求：快速切日期时先发的可能后回来；Activity 已经关了也不能再动界面
                 if (seq != loadSeq) return;
@@ -356,6 +355,8 @@ public class HistoryActivity extends Activity {
                 // 选中的游戏在新区间里没有了就退回"全部"
                 if (pkgFilter.length() > 0 && !r.pkgs().contains(pkgFilter)) pkgFilter = "";
                 render();
+                // 成功回调之后再记「已加载到哪个 stamp」：请求被取消时不再假装读过了
+                loadedStamp = HistorySource.stamp(HistoryActivity.this, fromAt, toAt);
                 status.setText(statusText(r.collecting));
             }
         });
@@ -435,7 +436,10 @@ public class HistoryActivity extends Activity {
         }
         String tag = from.equals(to) ? from : from + "-" + to;
         String name = "fps-" + pkgTag() + "-" + tag + (lowOnly ? "-low" : "") + ".csv";
-        CsvExport.start(this, name, HistoryStore.detailCsv(shown, lowOnly));
+        // 拼 CSV 与落盘都挪到后台线程：全量导出几千行，同步拼会卡住主线程
+        CsvExport.startAsync(this, name, new CsvExport.Text() {
+            public String make() { return HistoryStore.detailCsv(shown, lowOnly); }
+        });
     }
 
     private void exportSummary() {
@@ -444,8 +448,10 @@ public class HistoryActivity extends Activity {
             return;
         }
         // 文件名与明细导出同一套：带游戏筛选标签与 -low 后缀，不同筛选导出的汇总不再同名互盖
-        CsvExport.start(this, HistoryStore.summaryName(from, to, pkgTag(), lowOnly),
-                HistoryStore.summaryCsv(shown));
+        CsvExport.startAsync(this, HistoryStore.summaryName(from, to, pkgTag(), lowOnly),
+                new CsvExport.Text() {
+                    public String make() { return HistoryStore.summaryCsv(shown); }
+                });
     }
 
     private void askNotificationPermission() {

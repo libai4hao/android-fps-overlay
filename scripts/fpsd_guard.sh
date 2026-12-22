@@ -121,11 +121,14 @@ file_mtime() {
   date -r "$1" +%s 2>/dev/null
 }
 
-# 文件年龄（秒）；取不到 mtime 时输出空串
+# 文件年龄（秒）；取不到 mtime 时输出空串。
+# 时钟回拨时 mtime 可能落在"未来"，差值成负数会让判活/判新鲜全部失真，按 0 算。
 file_age() {
   mt=$(file_mtime "$1")
   [ -n "$mt" ] || return 0
-  echo $(( $(date +%s) - mt ))
+  age=$(( $(date +%s) - mt ))
+  [ "$age" -lt 0 ] && age=0
+  echo "$age"
 }
 
 # 判活看采集心跳，不看单个输出文件。
@@ -167,13 +170,22 @@ start_daemon() {
 #     无读数时保留 1×1 透明可见窗口（OverlayService.setCompactWindow），冻结分支仍尝试
 #     起服务（别的 ROM 可能有效）但绝不退回 am start 抢焦点。
 # am 遇到权限拒绝/服务不存在时可能仍返回 0，所以既看退出码也看输出。
+# 失败特征与 docs/contracts/runtime-protocol.md 第 4 节一致：rc≠0、空输出、
+# Error/Exception/Permission Denial/Not found/no service started/Requires permission。
+# 返回 0 = 启动失败（函数名读作"服务启动失败了吗"）。
+service_start_failed() {
+  [ "${2:-0}" -eq 0 ] || return 0
+  [ -n "${1:-}" ] || return 0
+  case "$1" in
+    *Error*|*Exception*|*"Permission Denial"*|*"Not found"*|*"no service started"*|*"Requires permission"*) return 0 ;;
+  esac
+  return 1
+}
+
 start_overlay_service() {
   out=$(am start-foreground-service -n $APP_PKG/.OverlayService 2>&1)
   rc=$?
-  [ "$rc" -eq 0 ] || return 1
-  case "$out" in
-    *Error*|*Exception*|*"Permission Denial"*) return 1 ;;
-  esac
+  service_start_failed "$out" "$rc" && return 1
   return 0
 }
 
@@ -319,7 +331,7 @@ reading_active() {
 # 从 overlay.state 里取一个字段；文件缺失时输出空串
 state_field() {
   [ -r "$STATE" ] || return 0
-  tr ' ' '\n' < "$STATE" 2>/dev/null | sed -n "s/^$1=//p" | head -n 1
+  tr ' ' '\n' < "$STATE" 2>/dev/null | tr -d '\r' | sed -n "s/^$1=//p" | head -n 1
 }
 
 # Service 心跳距今的秒数；没有状态文件或字段不合法时输出空串（"未知"，不是"已死"）
@@ -351,7 +363,8 @@ while true; do
   # 采集开关：用户点了「停止采集」就什么都不做——既不拉起采集，也不去唤醒浮层。
   # 采集侧已经发布过 "-- 0"，浮层会按 6 秒新鲜度自己隐藏。
   # 只在状态变化时记一条：每 20 秒记一次会把只有 1MB 的日志刷满。
-  collect=$(cat "$COLLECTFILE" 2>/dev/null)
+  # tr -d '\r'：开关文件带 CRLF 时值是 "off\r"，直接比较会认不出来，守护就白拉一晚上采集
+  collect=$(tr -d '\r' < "$COLLECTFILE" 2>/dev/null)
   if [ "$collect" = "off" ]; then
     [ "$collect_last" = "off" ] || note "guard: collect=off，不拉起采集（等 App 写回 on）"
     collect_last=off

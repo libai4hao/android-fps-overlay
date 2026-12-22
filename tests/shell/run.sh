@@ -624,6 +624,14 @@ got=$(cat "$s/n" 2>/dev/null || echo 0)
 [ "$got" -le 2 ] && got='<=2'
 eq 'collect=off：首拍就收摊（不是跑满 LIMIT 拍）' '<=2' "$got"
 
+# 开关文件带 CRLF（Windows 侧编辑过 / adb push 带了 \r）也要认成 off（1.8.12）
+sim_setup collectoffcrlf
+mkdir -p "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
+printf 'off\r\n' > "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/collect.txt"
+sim_run collectoffcrlf - 999999999
+got=$(head -1 "$s/dlt/fps.txt")
+eq 'collect.txt 带 CRLF 也按 off 处理（清显示后退出）' '-- 0' "$got"
+
 # 1.8.7-C：首轮探测失败回退（fg=-1→1）必须显式 -enable + -clear，否则启动不再无条件开启后
 # 会一拍图层都采不到、空转到 30 拍 nolayer 才重开。dumpsys activity 始终无输出模拟探测失败。
 sim_setup probefail
@@ -1882,6 +1890,41 @@ eq '状态未知时不拉起服务（不闪选择器）' '0' "${got:-0}"
 kill -9 "$ap" 2>/dev/null
 guard_cleanup
 
+# 状态文件在、但读不出来（权限 000 / FUSE 拒绝）：state_field 只能读到空串，
+# 必须落回"未知"而不是"已死"——否则每 20 秒 am start-foreground-service 空转一次，
+# 对局里还会闪选择器。这里只在能真正改权限的平台上跑，Windows 记 SKIP 保持条数一致。
+# root 例外：WSL / CI 容器里 root 无视权限位，chmod 000 照样读得到，这个场景在 root 下不可测。
+if [ "$posix_perm" = "0" ] || [ "$(id -u)" = "0" ]; then
+    pass=$((pass + 2))
+    printf 'SKIP  %s（Windows 记不住 POSIX 权限）\n' 'overlay.state 读不出时按未知处理'
+    printf 'SKIP  %s（Windows 记不住 POSIX 权限）\n' 'state 读不出时不拉起服务'
+else
+    guard_setup stateunreadable
+    sleep 60 & ap=$!
+    cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+    cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+    chmod +x "$g/bin/pidof" "$g/bin/am"
+    printf '47 120 12\n' > "$g/dlt/fps.txt"
+    touch "$g/dlt/fpsd.beat"
+    wstate "$(date +%s)" 0 0 0
+    chmod 000 "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files/overlay.state"
+    guard_run
+    got=$(grep -c '服务状态未知' "$g_log")
+    [ "$got" -ge 1 ] && got='>=1'
+    eq 'overlay.state 读不出时按未知处理（不误判已死）' '>=1' "$got"
+    got=$(grep -c 'start-foreground-service' "$g/am.log" 2>/dev/null | tr -d ' ')
+    eq 'state 读不出时不拉起服务（不闪选择器）' '0' "${got:-0}"
+    chmod 644 "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files/overlay.state" 2>/dev/null
+    kill -9 "$ap" 2>/dev/null
+    guard_cleanup
+fi
+
 # 状态文件在但心跳过期：服务确实没在跑（进程还活着）。直接拉起前台服务，绝不在对局中 am start。
 guard_setup statestale
 sleep 60 & ap=$!
@@ -2045,6 +2088,40 @@ while IFS=$(printf '\t') read -r cname tmp_age tmp_line ext_age ext_line expect 
     eq "跨端读数契约：$cname" "$expect" "$got"
 done < "$contract_tsv"
 eq '跨端读数契约夹具行数' '12' "$contract_no"
+
+# 服务启动失败判定（1.8.12）：按 docs/contracts/runtime-protocol.md 第 4 节，
+# Not found / no service started / Requires permission 都要算失败，不能只看 rc 和 Error。
+svc_fn="$tmp/service_start_failed.sh"
+{
+    sed -n '/^service_start_failed()/,/^}/p' "$root/scripts/fpsd_guard.sh"
+    cat <<'SVC'
+for c in "Not found; no service started.|0" \
+         "java.lang.SecurityException: Requires permission|0" \
+         "Error: not found|0" \
+         "Permission Denial: not exported|0" \
+         "|0" \
+         "Starting service: Intent { act=start }|0" \
+         "Starting service: Intent { act=start }|1"; do
+  out=${c%|*}; rc=${c##*|}
+  if service_start_failed "$out" "$rc"; then echo fail; else echo ok; fi
+done
+SVC
+} > "$svc_fn"
+# xargs 把逐行输出压成一行再比：直接 $(...) 会保留内部换行，字符串比较永远不等
+eq '服务启动失败判定：失败特征齐全、正常输出不算失败' 'fail fail fail fail fail ok fail' "$(sh "$svc_fn" | xargs)"
+
+# 文件年龄钳零（1.8.12）：mtime 落在未来（时钟回拨）时年龄按 0 算，不返回负数，
+# 否则 guard 的判活/新鲜度全部失真。
+fa_sh="$tmp/file_age_clamp.sh"
+{
+    sed -n '/^file_mtime()/,/^}/p' "$root/scripts/fpsd_guard.sh"
+    sed -n '/^file_age()/,/^}/p' "$root/scripts/fpsd_guard.sh"
+    cat <<'FA'
+f=$(mktemp); touch -d '+120 seconds' "$f" 2>/dev/null || touch -t 299912312359 "$f"
+file_age "$f"; rm -f "$f"
+FA
+} > "$fa_sh"
+eq '文件年龄：未来 mtime 钳成 0 而不是负数' '0' "$(sh "$fa_sh")"
 
 # ---------- 1.8.7-A 采集侧耗时/健康统计 ----------
 # proc_cpu_ticks：从 /proc/<pid>/stat 最后一个 ") " 之后数 utime/stime/cutime/cstime（字段 14–17）。

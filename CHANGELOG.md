@@ -2,6 +2,21 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.12（2026-12-23）
+
+**外审报告 Must / Should 项修复（10 项，不改采样与显示语义）**
+
+- **更新缺校验就拒绝安装（Must #1）**：`tools/update.ps1` 以前在 `gh release download` 没拉到 `app.apk.sha256` 时会跳过校验直接装包——GH 对不存在的 `--pattern` 既不报错也不下载，等于把未校验的 APK 装进手机。现在缺校验文件直接 `throw`，发布侧至少要同时上传 `app.apk` 与 `app.apk.sha256`。
+- **发布缺校验就拒绝上传（Should #6）**：`tools/publish-lanzou.ps1` 以前对没有 `.sha256` 的资产只 `Write-Warn` 然后照传；现在只要资产数多于校验文件数就整体拒绝上传，避免别人下到无法校验的包。
+- **导出不再卡界面（Must #2）**：历史/汇总 CSV 的拼串与落盘原来在 UI 线程做（大历史能卡住整个界面），现在整段挪到后台线程，界面只拿快照；导出期间列表照常可滚动。
+- **历史页与当日页互不打断（Must #3）**：`HistorySource` 原来全进程共用一个"当前代次"，历史页与当日页交替打开会互相取消对方的读取，现象是永远停在"读取中…"。现在按调用方分 lane 记代次（`LoadGate`：每 lane 自增、新请求取消同 lane 旧任务），两条线各读各的；仍复用同一条单线程执行器串行读盘。
+- **采集侧写失败不再留半行 / 负年龄不再吓人 / 开关带 CRLF 也认（Should #4/#8/#9）**：`fpsd.sh` 的 CSV 追加在 `echo >>` 失败时会补换行，避免下一条记录粘在半行后面；文件年龄遇到未来时间戳（时钟回拨）钳到 0，不再输出负数；`collect.txt` 用 `tr -d '\r'` 剥掉 CRLF，Windows 侧改文件不再让采集开关失效。
+- **守护判定服务启动失败更准（Should #5）**：`fpsd_guard.sh` 原来只看 `am` 退出码，`am` 在 `Not found` / `Permission Denial` / `Requires permission` / 空输出这些情况下仍可能返回 0，被当成启动成功。新增 `service_start_failed()` 兼看退出码与输出关键字（与 `docs/contracts/runtime-protocol.md` 的失败清单一致）。
+- **卸载重装备份清单只有一处（Should #10 上半）**：`tools/install-apk.ps1` 的六项文件清单抽成 `Get-ApkBackupList()`，备份循环改用函数；漏一个文件就等于用户升一次包丢一个设置。
+- **守护关键路径补用例（Should #10 下半）**：`tests/shell/run.sh` 新增 `overlay.state` 权限不可读（读不出时按"未知"处理、不误判已死、不反复拉服务）用例；冻结 / 心跳过期 / 历史清理原有用例保持。
+
+**版本与测试**：`versionName` 1.8.11 → 1.8.12、`versionCode` 47 → 48、`SCRIPT_VER` 同步 1.8.12（本轮只改 App 与脚本行为，采样格式未变）；Java 单测 513 → 518 条（新增 `LoadGate` 5 条）；shell 单测 308 → 313 条；文档一致性 43 → 47 条（新增 4 条钉住更新/发布拒绝、导出后台线程、备份清单单点）；`docs/architecture.md` / `docs/testing.md` 同步。本地实测：Java 518 全绿、docs 47 全绿、shell 313 全绿、Pester 108 全绿、`build-apk.ps1` 出包。
+
 ## 1.8.11（2026-12-22）
 
 **性能专项第六批（1.8.9 外审报告复核 P1-5 + P3：浮层文字定宽、guard 小项）**

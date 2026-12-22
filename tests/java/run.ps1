@@ -63,6 +63,7 @@ $sources = @(
     'app/src/com/libai4hao/fpsoverlay/HistoryAnalyzer.java',
     'app/src/com/libai4hao/fpsoverlay/HistoryExporter.java',
     'app/src/com/libai4hao/fpsoverlay/HistoryNaming.java',
+    'app/src/com/libai4hao/fpsoverlay/LoadGate.java',
     'app/src/com/libai4hao/fpsoverlay/SettingsRepository.java',
     'app/src/com/libai4hao/fpsoverlay/UpdatePolicy.java',
     'app/src/com/libai4hao/fpsoverlay/UpdateCoordinator.java',

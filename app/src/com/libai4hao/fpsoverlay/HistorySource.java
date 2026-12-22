@@ -84,10 +84,6 @@ final class HistorySource {
             return t;
         }
     });
-    /** 当前在跑/排队的最新读取任务 */
-    private static Future<?> loadFuture;
-    /** 请求代号：只有最新请求的结果允许回主线程（旧任务被取消后即使跑完也作废） */
-    private static volatile long loadGeneration;
 
     private HistorySource() { }
 
@@ -179,34 +175,42 @@ final class HistorySource {
         }
     }
 
-    static synchronized void load(final Context ctx, final String from, final String to, final Callback cb) {
-        final long gen = ++loadGeneration;
-        // 取消上一个任务：排队中的直接移除；正在读的通过 interrupt 让 read/loadSync 尽快退出。
-        if (loadFuture != null) loadFuture.cancel(true);
+    /** 调用方 lane：History 页与 Session 页各读各的，谁也不能把谁取消掉 */
+    static final String LANE_HISTORY = "history";
+    static final String LANE_SESSION = "session";
+    private static final LoadGate GATE = new LoadGate();
+
+    static void load(String lane, final Context ctx, final String from, final String to, final Callback cb) {
+        final int gen = GATE.begin(lane);
+        // 取消本 lane 上一个任务：排队中的直接移除；正在读的通过 interrupt 让 read/loadSync 尽快退出。
+        Future<?> prev = GATE.swap(lane, null);
+        if (prev != null) prev.cancel(true);
         final Handler ui = new Handler(Looper.getMainLooper());
         final Context app = ctx.getApplicationContext();
-        loadFuture = LOAD_POOL.submit(new Runnable() {
+        Future<?> f = LOAD_POOL.submit(new Runnable() {
             @Override public void run() {
-                if (gen != loadGeneration) return;
+                if (!GATE.accepts(lane, gen)) return;
                 Result r;
                 try {
                     r = loadSync(app, from, to);
                 } catch (Throwable e) {
                     // 被新请求取消/取代：不回调，避免把中断当成读取失败弹给用户
-                    if (gen != loadGeneration || Thread.currentThread().isInterrupted()) return;
+                    if (!GATE.accepts(lane, gen) || Thread.currentThread().isInterrupted()) return;
                     r = new Result(from, to, new ArrayList<HistoryStore.Session>(),
                             collecting(app), String.valueOf(e), null);
                 }
-                if (gen != loadGeneration || Thread.currentThread().isInterrupted()) return;
+                if (!GATE.accepts(lane, gen) || Thread.currentThread().isInterrupted()) return;
                 final Result fr = r;
                 ui.post(new Runnable() {
                     @Override public void run() {
-                        if (gen != loadGeneration) return;
+                        if (!GATE.accepts(lane, gen)) return;
                         cb.onLoaded(fr);
                     }
                 });
             }
         });
+        prev = GATE.swap(lane, f);
+        if (prev != null) prev.cancel(true);
     }
 
     private static Result loadSync(Context ctx, String from, String to) throws Exception {

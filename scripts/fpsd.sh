@@ -49,7 +49,7 @@
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.11
+SCRIPT_VER=1.8.12
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
@@ -323,11 +323,14 @@ if [ ! -f "$AWK_TS" ] || [ ! -f "$AWK_ACT" ] || [ ! -f "$AWK_HIST" ]; then
   exit 1
 fi
 
-# 文件年龄（秒）；取不到 mtime 时输出空串
+# 文件年龄（秒）；取不到 mtime 时输出空串。
+# 时钟回拨时 mtime 可能落在"未来"，差值成负数会让"新鲜度"判断全部失真，按 0 算。
 file_age() {
   mt=$(date -r "$1" +%s 2>/dev/null) || return 0
   [ -n "$mt" ] || return 0
-  echo $(( $(date +%s) - mt ))
+  age=$(( $(date +%s) - mt ))
+  [ "$age" -lt 0 ] && age=0
+  echo "$age"
 }
 
 # 毫秒级时间：date +%s 只有秒精度，会把 120fps 算成 141fps。
@@ -799,6 +802,16 @@ csv_rotate() {
     csv_f="$csv_base.csv"
 }
 
+# 只负责往一个 CSV 追加一行：成功返回 0；失败（多半 ENOSPC）先补一个换行把可能写了一半的
+# 残行封口，否则下一行会粘在残行后面，整段错列、连表头都对不上。1.8.12 起抽出来单独可测。
+csv_append_line() {
+  if echo "$2" >> "$1" 2>/dev/null; then
+    return 0
+  fi
+  echo >> "$1" 2>/dev/null
+  return 1
+}
+
 # 写失败一分钟只记一条，别把 fpsd.log 灌满
 csv_fail_at=0
 csv_write_fail() {
@@ -821,12 +834,12 @@ csv_append() {
   _line="$1,${now:-0},${SESSION_ID:-}"
   # 日期复用本拍 wall_now 的 wall_day（原来 csv_path/hist_path 各调一次 date + 命令替换）
   if csv_ensure "$LOGDIR/fps-$wall_day.csv"; then
-    echo "$_line" >> "$csv_target" 2>/dev/null || { csv_write_fail "Download"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
+    csv_append_line "$csv_target" "$_line" || { csv_write_fail "Download"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
   else
     st_csv_err=$(( ${st_csv_err:-0} + 1 ))
   fi
   if csv_ensure "$HISTDIR/fps-$wall_day.csv"; then
-    echo "$_line" >> "$csv_target" 2>/dev/null || { csv_write_fail "history"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
+    csv_append_line "$csv_target" "$_line" || { csv_write_fail "history"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
   else
     st_csv_err=$(( ${st_csv_err:-0} + 1 ))
   fi
@@ -1042,7 +1055,8 @@ while true; do
   # 关掉 TimeStats 再退出；守护脚本看到 off 也不会再拉起。5 秒看一次，不每秒 fork 一次 cat。
   if [ $((now - collect_checked_at)) -ge 5000 ]; then
     collect_checked_at=$now
-    if [ "$(cat "$COLLECT" 2>/dev/null)" = "off" ]; then
+    # tr -d '\r'：用户在 Windows 侧改过这张开关文件、或 adb push 带了 CRLF 时，值会是 "off\r"，直接比较认不出来
+    if [ "$(tr -d '\r' < "$COLLECT" 2>/dev/null)" = "off" ]; then
       publish "-- 0"
       # 1.8.9：-disable 也要看返回码；失败时保留 ts_owned，下面的 exit 会走 cleanup 再试一次。
       if stats_disable; then
