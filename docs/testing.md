@@ -219,6 +219,12 @@ pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，�
 - 1×1 透明可见占位生效：亮屏状态下退到别的应用后连续观察 30+ 秒（以及强制停止恢复后再观察 3 分钟），`cgroup.freeze` 始终为 `0`，`overlay.state` 的 `beat` 每 2 秒前进；`dumpsys window` 里窗口 `mViewVisibility=0x0`、`isVisible=true`、`mAttrs=(18,9)(1x1)`；写入一份新鲜 `60 120` 读数后窗口展开成 `wrapxwrap`，读数回 `--` 后收回 `1x1`。熄屏进入 Dozing 后 `cgroup.freeze` 变回 `1`（此时 `am start-foreground-service` 也报 `Not found`），点亮屏幕回到 Awake 后自动回到 `0`，亮屏对局不受影响。
 - 导出的 `OverlayService`：`am force-stop` 后 guard 一轮内执行 `am start-foreground-service` 直接恢复进程与服务，`topResumedActivity` 保持原应用、没有 Activity 被拉起；但进程**已冻结**时本机 `am start-foreground-service` 返回 `Error: Not found; no service started.`，`am broadcast`（含 `--receiver-foreground`）和 `am unfreeze` 都不能把 `cgroup.freeze` 从 1 变成 0——这就是 1.8.4 改为"可见窗口占位防冻结 + guard 对局中绝不 am start"的原因。
 
+1.8.14 真机验收（同上 PKG110 / Android 17 / mksh R59，2026-12-23）：
+- `tools/verify-uptime-sim.ps1`：假时钟 1000s 与 3000000s 各 11 条 ok 读数、CSV 十二列、读数 `110 120 16 0.0 27 BAT`、`mono_ms` 3000001000 起，临时目录已清理。
+- 部署（debug 包原地覆盖安装 + `start-mobile.ps1` 推 1.8.14 脚本）：App `versionName=1.8.14`、`fpsd.ver=1.8.14`，`verify-device.ps1 -SkipLifecycle` 6/6 通过（熄屏 Dozing 时进程被冻，唤醒后心跳正常前进）。
+- 真机对局回归（启动游戏约 20 秒，期间停在锁屏）：CSV 12 列共 18 行（resume / ok / clamp / stall / leave / exit_game），`mono_ms` 为 239xxx000 绝对毫秒且单调，退出后日志记「已退出…关闭 TimeStats（-disable）」；锁屏无 SurfaceView 的前 60 拍照常出现「没有它的 SurfaceView，重新 -enable」后恢复。
+- 顺手量级（亮屏停在锁屏、非对局）：`date '+%T %s'` 约 28.4ms/fork（20 次 568ms），内建 `$EPOCHREALTIME` 0.03ms/次；`hist_stats.awk` 10 行窗口约 27ms 实时 / 24ms CPU（20 次 0.54s real、0.48s CPU）。
+
 Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己画的系统弹窗，脚本点不了，点完才会有 `moe.shizuku.manager.permission.API_V23` 的授权状态。所以这一条走人工验收（三态降级 / 6 秒内有心跳 / 杀进程 20 秒自恢复 / 关 Shizuku 不崩），口径见 [architecture.md](architecture.md#75-免电脑启动shizuku160)。
 
 ## 文档一致性（`tests/docs/check.ps1`）
