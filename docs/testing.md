@@ -228,6 +228,11 @@ pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，�
 - 对局中 `-maxlayers 8` 实测（2026-12-23 晚，游戏在局，TimeStats 共 22 个图层）：`-dump -maxlayers 8` 保留 8 个图层，游戏 `SurfaceView[com.tencent.tmgp.dfm]...#22925` 排第一、没被截掉；同一套 `timestats_select.awk` 分别喂 full 与 trunc 选中同一个层 id（22925），游戏图层块 80 行（数字归一化后）逐行一致，直方图键集合相同（两份相隔一拍，帧计数差 4 帧属时间差）；体积 80,337 → 52,273 字节，但 dump 耗时 **5 轮 full 32ms / maxlayers 33ms，反序 6 轮 full 35ms / maxlayers 32ms，差 ≤3ms 属噪声**——正常对局只有约 22 个图层（进游戏已 `-clear`），这把"直接作用于 SurfaceFlinger 持锁"的收益不成立，结论：不做。
 - 同一时段 1.8.14 真实对局 `stat`：n=60 / exp=60 / valid=60 / nolayer=0，`cycle_avg` 158–174ms、`dump_avg` 61–65ms、`calc_avg` 28ms、`cpu` 16.6–18.3%。
 
+1.8.15 真机验收（同上 PKG110 / Android 17 / mksh R59，2026-12-23 晚，端口 `192.168.18.240:43229`）：
+- 部署（debug 包原地覆盖安装 + `start-mobile.ps1` 推 1.8.15 脚本）：App `versionName=1.8.15`、`fpsd.ver=1.8.15`，`verify-device.ps1 -SkipLifecycle` 6/6 通过；采集 pid 14120、guard 14360 各一，CSV 仍十二列。
+- 墙钟路径：新进程运行期间 CSV 行首时间与日志 `date` 时间一致（22:10:29 进入 → `stat 60030ms` → 22:11:59 行）；`stat` 同时段 n=60：`cycle_avg` 110–141ms（22:12:38 那条 110.1ms：dump 51.8 / parse 11.1 / calc 25.3 / write 7.6，cpu 11.5%），对比 1.8.14 同晚 141–158ms —— 不是同一局对照，但少掉每拍 `date`（约 28ms）的量级对得上。
+- TimeStats 归属标记：游戏内 `/data/local/tmp/fpsd.ts_owned` 存在，22:12:53 退出游戏 `-disable` 后消失；随后手工 `: > fpsd.ts_owned` 并 `kill -9` 采集进程，guard 于 22:13:55 拉起新实例（pid 18374），日志写「发现上次残留的 TimeStats 归属标记，已补 -disable 并清理标记」，标记被删，浮层进程仍在（1 个）。
+
 Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己画的系统弹窗，脚本点不了，点完才会有 `moe.shizuku.manager.permission.API_V23` 的授权状态。所以这一条走人工验收（三态降级 / 6 秒内有心跳 / 杀进程 20 秒自恢复 / 关 Shizuku 不崩），口径见 [architecture.md](architecture.md#75-免电脑启动shizuku160)。
 
 ## 文档一致性（`tests/docs/check.ps1`）
