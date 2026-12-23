@@ -32,6 +32,7 @@ fps = (totalFrames_now - totalFrames_prev) / (t_now - t_prev)
    }
    ```
    1.8.14 修正 32 位溢出：Android 的 mksh 整数算术只有 32 位（有符号，上限 2147483647），旧实现算 `开机秒数 * 1000` 在开机 2147484 秒（约 24.85 天）后溢出成负数——主循环里 `[ "$prevt" -gt 0 ]` 恒假，读数一行都写不出来，约 49.7 天回绕后暂时恢复、之后周期性复发。现在 `ms_now` 是相对基点（启动或最近一次换基点）的毫秒（从 10000 起算，0 留给未初始化哨兵）；`timestats_select.awk` 的 `__end` 绝对毫秒由 `abs_ms_to_rel()` 拆字符串换算到同一基点；CSV 的 `mono_ms` 由 `now_ms` 字符串拼接出绝对毫秒（`mono_str`，不进算术），值不变。连续运行到 `REBASE_MS`（1e9 ms ≈ 11.57 天，32 位上限的一半）时，空闲分支原地换基点（`clock_rebase()`，写一条「空闲期时钟换基点」日志）——只要每 11.5 天内有过离开游戏的空闲拍就碰不到 32 位上限；一直停在游戏前台超过约 24.8 天才仍会溢出。
+   1.8.15 墙钟减负：每拍一次 `date` fork（真机实测约 28ms/次）去掉。mksh 有内建 `$EPOCHREALTIME`（形如 `1798023573.789928`，实测 0.03ms，不 fork），`wall_now()` 每 60 秒才用一次 `date '+%s %H:%M:%S %Y%m%d'` 校准（拿本地时区偏移、日期，并记下校准时的相对 uptime 毫秒）；中间各拍用内建 epoch 秒 + 校准偏移算 `HH:MM:SS`、沿用校准时的 `YYYYMMDD`。跨本地日（`(epoch+偏移)/86400` 变了）、墙钟跳变（与校准值差 <0 或 >120 秒）、或已到 60 秒校准点时提前重校；校准失败沿用上一拍的值（不把空串写进 CSV），下一拍再试。没有 `EPOCHREALTIME` 的 shell（dash 等）照旧每拍一次 `date` 走原路径；测试模拟时钟仍是假的 `date`，因此 `sim_setup` 那一套行为不变。
 2. **计数器冻结**。`timestats` 的累计值在某些 ROM 上会停更（观察到 `totalFrames` 卡住不动，差分恒为 0，表现为浮层一直显示 `0`）。对策是检测到"连续 3 秒零帧"时做一次 `--timestats -clear` 重建基线（早期版本是无条件每 110 秒清一次，每次会丢 3–4 秒样本，已去掉）。零帧先要排除"已经离开游戏"这一类——那种冻结不该触发重建，见第 5 节。
 
 除此之外还做了两道校验：
@@ -136,6 +137,8 @@ App 读线程活跃时每 1 秒读一次（1.8.7 起，与采集脚本 1 秒一�
 
 **TimeStats 是系统级共享资源**：`ts_owned` 与 `fpsd.pid` 租约只说明本采集进程自己的生命周期，**不是独占锁**，不能证明没有别的工具在同时使用；别的 FPS 监控工具同时运行时，本脚本的 `-clear` / `-disable` 仍可能影响它们，反之亦然。产品说明与排障文档都按"共享资源、可能互相影响"来写，不宣称独占。
 
+**TimeStats 残留清理（1.8.15）**：进程被 `kill -9` 或系统直接杀掉时 `cleanup()` 跑不到，统计会一直开着留在系统里（那之后 SurfaceFlinger 每帧都在记，直接影响日常使用）。现在加了一个归属标记 `/data/local/tmp/fpsd.ts_owned`：`stats_enable` 成功（`ts_owned=1`）时创建，`stats_disable` 成功时删除（`cleanup()` 走的也是它）；启动时（单实例自检通过、写完 pid 文件之后）若发现标记还在，说明上次没收到尾，先补一次 `dumpsys SurfaceFlinger --timestats -disable`：成功则删标记并写日志「发现上次残留的 TimeStats 归属标记，已补 -disable 并清理标记」，失败则保留标记等下次启动再试。标记只表示"本工具开过且没收尾"，同样不是独占锁（设备重启后标记可能残留，补一次 `-disable` 无害）。
+
 离开游戏只 `-disable` 一次（AOSP 的 `disable` 不清累计计数）；不在这里 `-clear`：无法确认机器上没有别的工具共用 TimeStats，清零留到下次进入再做。`need_clear` 只做 `-clear`（此刻统计由本进程持有且已开启），`-clear` 失败也照样重置基线（下一拍按累计值重建，不会产生负差分）并写日志。`cleanup()` 只在仍持有统计**且** `fpsd.pid` 仍指向本进程时才 `-disable`，防止接管场景里旧进程收到 TERM 误关新进程刚开启的统计。
 
 同样的问题也出现在**切屏**上（对局中切出去回个消息再切回来）：切开那段时间脚本不采样，切回来的第一份读数帧差跨了整个离开时间，算出来必然是假的低帧率与大卡顿。所以切走那一刻补一条 `leave`（只标记时刻与包名），切回后的第一份读数 `note` 记 `resume`、`interval_p95` 写 `-`、`jank` 留空，统计卡顿率时按 note 把这一拍排除（1.7.3 起）。前台探针每 10 秒才 dump 一次，**短切屏可能整段落在两次探针之间**（探不到 `leave`），所以任何间隔超过 3 秒的读数也按 `resume` 处理（1.7.5 起，`stall` 除外——那是"在前台却不出帧"的真凭据）。两处合起来，`stall` 只剩"确实在游戏前台却不出帧"这一种来源。
@@ -210,6 +213,8 @@ layoutInDisplayCutoutMode = SHORT_EDGES; // API 28+：允许延伸到短边刘�
 **"数到 2 个"不等于真有两个进程**。sh 跑管道时会 fork 一个 argv 与父进程完全相同的子进程（`$(printf … | awk …)` 这种），而 `fpsd.sh` 每拍都有一两个这样的管道：`pgrep -f '^sh /data/local/tmp/fpsd\.sh$'` 会间歇命中它们。真机实测 guard 每 6–7 分钟记一次"发现 2 个 fpsd（列表里只有一个 pid）"、每轮多睡 1 秒，`kill_dups` 再回读时又只剩一个。这类子 shell 恰好是"刚 fork 出来"的那个，按启动时间挑也会挑到它。所以所有"有几个采集进程"的判断都走 `list_daemons()`：候选里某个 pid 的父进程也在候选里，就说明它是子 shell，排除掉。`tools\keepalive.ps1` 用同一段逻辑（`probeAll` / `dedupeDaemon`，前者把采集与 guard 两个计数合成一条 adb shell）。
 
 这条也回头解释了上面那次事故的日志：当时 7 连发的"发现 2 个 fpsd"里混着这种假象，不能只凭日志断言"确实有两个进程并存"；真重复要由心跳和 CSV 时间戳判定。
+
+guard 自身也要少 fork：`overlay.state` 的字段读取 `state_field()` 旧版是 `tr ' ' '\n' | tr -d '\r' | sed -n 's/^key=//p' | head -n 1`，每调一次 4 个外部进程，一轮健康巡检最多调 4 次（`beat` / `stopping` / `attached` / `retry`），据静态清单占一轮约 18 个外部进程的 4 个。1.8.15 改成内建 `read` 读第一行 + 参数展开切词（`CR` 常量在 guard 启动时取一次），0 fork；行为不变（单行多字段、CRLF 去 `\r`、缺字段/空值/文件缺失输出空、重复键取第一个、通配符不展开）。
 
 `tools\keepalive.ps1` 里的多行命令有个 Windows 专属坑：脚本文件是 CRLF，多行字符串原样发给 `adb shell` 时每行末尾都带 `\r`，设备端 `sh` 直接报 `syntax error: unexpected 'do\r'`。`Invoke-Dev` 见非零退出码返回 `$null`，看门狗把这当成"采集进程不存在"，于是每轮都重新拉起一个（新实例被单实例自检挡掉，但日志和进程表全乱），去重分支从来没真正执行过（2026-12-10 实跑发现）。现在 `Invoke-Dev` 发送前统一把 `\r\n` 换成 `\n`；探测结果也改成三态（`ConvertFrom-DaemonProbe`）：只有明确数到 0 才拉起，`$null` / 空输出 / 解析不了都是 Unknown，只记录原因、等下一轮。看门狗自己还加了一把文件锁，两个实例不会同时各拉起一份。
 
@@ -307,6 +312,8 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 1.8.13 空闲与重绘减负（不改 1 秒采样节拍、CSV v4 字段与读数口径）：`fpsd.sh` 的空闲分支只在离开游戏首拍清一次基线（不再每拍 fork `rm`）；`pidof` 查不到游戏进程时 `sleep 5`（进程存在但在后台保持 2 秒）；温度读取移入游戏内分支、空闲期不读，进入/切回游戏时 `tickn=0` 让首拍立即重读。`OverlayService` 增加 `setTextIfChanged`，文本相同跳过 `setText`（同色 `setTextColor` 本来就不会 invalidate）。按代码推算空闲期采集脚本新起进程从约 2 个/秒降到不足 1 个/秒（真机未复测）；真机验证重点见复核记录。
 
 1.8.14 时钟溢出修复（不改采样节拍、CSV v4 字段与读数口径，详见第 1 节「时间精度」）：真机（PKG110 / Android 17，mksh R59）实测 `$((2147483647+1))` = -2147483648、`$((3000000*1000))` = -1294967296（32 位整数）；用自带模拟框架在真机 mksh 上跑真实 `fpsd.sh`：1.8.13 在时钟 3000000.000s 时 12 拍 dump 一次不少但 `fps.txt` / CSV 全空，1000.000s 正常；修复后两者都正常（`mono_ms` = 3000001000 起）。shell 单测 319 → 329 条（含 `abs_ms_to_rel` 换算/钳 0/拒绝非数字；真机 32 位复验用 `tools/verify-uptime-sim.ps1` 在手机 mksh 上对比 1000s 与 3000000s 时钟）。真机已部署 1.8.14 并回归（记录见 `docs/testing.md`）。
+
+1.8.15 性能与残留清理（不改采样节拍、CSV v4 字段、读数口径与 App 行为）：① 去掉每拍 `date` fork——`wall_now()` 改用 mksh 内建 `$EPOCHREALTIME`，每 60 秒（跨本地日/校时立即）用一次 `date` 校准（见第 1 节）；按 1.8.14 真机实测 `date` 约 28ms/次，这一项把每拍一个 ~28ms 的外部进程去掉，`$EPOCHREALTIME` 实测 0.03ms。② TimeStats 残留：`stats_enable` 成功建 `/data/local/tmp/fpsd.ts_owned`、`stats_disable` 成功删；启动时若标记还在说明上次被 `kill -9` 没收到尾，补一次 `-disable`（成功删标记并写日志，失败保留待下次）。③ `fpsd_guard.sh` 的 `state_field()` 原来 `tr | tr | sed | head` 每调一次 fork 4 个进程（真机静态计数一轮 18 个外部进程里占 4 个），改成内建 `read` + 参数展开切词（`CR` 在 guard 启动时取一次），0 fork。`-dump -maxlayers 8` 真机实测无耗时收益（已记入 `docs/testing.md`，不采用）；`hist_stats.awk` 合并与否待单测 CPU 后再定。
 
 帧数差分的时间窗取"两次 dump 各自完成的时刻"，不是这一拍的起点。`dumpsys --timestats -dump` 本身要 150–300ms，拿起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高、撞上刷新率上限被钳制（CSV 里 `clamp`）。
 

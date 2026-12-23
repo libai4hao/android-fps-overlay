@@ -54,6 +54,9 @@ SERVICE_RETRY_GAP=120
 
 # 测试里指到临时目录；真机上就是 /sys/fs/cgroup
 CGROUP_ROOT=${CGROUP_ROOT:-/sys/fs/cgroup}
+# 回车符常量：state_field 用它去掉 CRLF 文件末尾的 \r（mksh / dash 都没有 $'\r' 语法，
+# guard 里也不允许调格式化输出命令；启动时 fork 一次 tr 取到，之后 state_field 全程 0 fork）
+CR=$(echo x | tr x '\015')
 
 # 日志用量：guard 与 fpsd 共用 fpsd.log，采集侧只追加，guard 统一在每轮顶部按 LOG_MAX 轮转。旧版两边都不轮转，
 # pos=off 时每 20 秒写一行"不拉起浮层"，一天 4300 行；再叠上采集侧的 need_clear / 无图层提示，跑几天就能把
@@ -329,9 +332,25 @@ reading_active() {
 }
 
 # 从 overlay.state 里取一个字段；文件缺失时输出空串
+# 1.8.15：原来 tr | tr | sed | head 每调一次 fork 4 个外部进程（一轮最多 4 次 = 16 个，
+# 占 guard 每轮外部进程的大头），改成内建 read + 参数展开切词，0 fork。
+# overlay.state 是 App 写的一行 "key=value key=value ..."（允许 CRLF）。
 state_field() {
   [ -r "$STATE" ] || return 0
-  tr ' ' '\n' < "$STATE" 2>/dev/null | tr -d '\r' | sed -n "s/^$1=//p" | head -n 1
+  _stline=""
+  _stval=""
+  if IFS= read -r _stline < "$STATE" 2>/dev/null || [ -n "$_stline" ]; then
+    _stline=${_stline%"$CR"}
+    set -f
+    for _kv in $_stline; do
+      case "$_kv" in
+        "$1="*) _stval=${_kv#*=}; break ;;
+      esac
+    done
+    set +f
+  fi
+  [ -n "$_stval" ] && echo "$_stval"
+  return 0
 }
 
 # Service 心跳距今的秒数；没有状态文件或字段不合法时输出空串（"未知"，不是"已死"）

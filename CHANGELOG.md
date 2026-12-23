@@ -2,6 +2,15 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.15（2026-12-23）
+
+**给采集与守护减负，并清理被强杀后残留的 TimeStats（采样节拍、CSV 与读数口径不变）**
+
+- **每秒不再 fork `date`**：`fpsd.sh` 原来每拍一次 `date '+%s %H:%M:%S %Y%m%d'`（真机实测约 28ms/次），而 `dumpsys` 之前的这段耗时在 `stat` 里没有分项，正是"整拍 128ms 里约 34ms 没归账"的大头。现在改用 Android `sh`（mksh）内建 `$EPOCHREALTIME`（实测 0.03ms，不 fork），每 60 秒只用一次 `date` 校准本地时区偏移与日期；跨本地午夜、系统校时（与校准值差 <0 或 >120 秒）时立即重校；校准失败沿用上一拍的值，不会把空串写进 CSV 时间列/文件名。没有 `EPOCHREALTIME` 的 shell 照旧每拍一次 `date`（行为不变）。
+- **TimeStats 残留清理**：进程被 `kill -9` / 系统直接杀掉时 `cleanup()` 来不及跑，SurfaceFlinger 的 TimeStats 会一直开着。现在 `-enable` 成功时写归属标记 `/data/local/tmp/fpsd.ts_owned`，`-disable` 成功时删除；下次启动若发现标记还在，说明上次没收到尾，先补一次 `-disable`（成功删标记并写日志，失败保留待下次）。标记不是独占锁（设备重启后补一次 `-disable` 无害）。
+- **守护脚本少 fork**：`fpsd_guard.sh` 的 `state_field()` 原来 `tr | tr | sed | head` 每调一次 4 个外部进程（一轮健康巡检最多 4 次），改成内建 `read` + 参数展开切词，0 fork；取值规则不变（单行多字段、CRLF 去 `\r`、缺字段输出空）。
+- **版本与测试**：`versionName` / `SCRIPT_VER` 1.8.14 → 1.8.15、`versionCode` 50 → 51；未改动采样格式与 App 代码，Java 单测 518 条、Pester 108 条、文档一致性 47 条不变；shell 单测 329 → 346 条（新增：墙钟 60 秒内用内建值推算/到点才校准、跨午夜立即重校、校时回拨重校、无 `EPOCHREALTIME` 回退、校准失败保留上拍值；TimeStats 归属标记建删与启动补 `-disable`/失败保留；`state_field` 多字段/CRLF/重复键/通配符/缺文件与函数体不调外部进程），`docs/architecture.md` / `docs/testing.md` 同步（`docs/data-format.md` 列定义未变）。本地：shell 346 全绿、Java 518 全绿、docs 47 全绿、Pester 108 全绿。
+
 ## 1.8.14（2026-12-23）
 
 **修复手机连续开机超过约 24.8 天后采集一行读数都写不出来（1.8.13 外审发现）**

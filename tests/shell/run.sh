@@ -754,21 +754,23 @@ FAKE
 echo "$*" >> "$CLROOT/calls"
 FAKE
     chmod +x "$d/bin/timeout" "$d/bin/dumpsys"
-    ( cd "$d" && CLROOT="$d" PATH="$d/bin:$PATH" OWNED="$2" MODE="$1" sh -c '
+    ( cd "$d" && CLROOT="$d" TSMARK="$d/dlt/fpsd.ts_owned" PATH="$d/bin:$PATH" OWNED="$2" MODE="$1" sh -c '
 '"$tsd_fn"'
 '"$cleanup_fn"'
 PIDF="$CLROOT/dlt/fpsd.pid"
 if [ "$MODE" = "self" ]; then echo $$ > "$PIDF"; else echo 999999 > "$PIDF"; fi
+: > "$TSMARK"
 ts_owned="$OWNED"; SLOG=/dev/null
 cleanup
 [ -f "$PIDF" ] && echo pid=keep || echo pid=gone
+[ -f "$TSMARK" ] && echo tsmark=keep || echo tsmark=gone
 if [ -f "$CLROOT/calls" ]; then echo "disable=$(grep -c "timestats -disable" "$CLROOT/calls")"; else echo disable=0; fi
 ' ) 2>/dev/null | tr '\n' ' '
     rm -rf "$d"
 }
-eq 'cleanup：PID 属自己且持有统计时 -disable 一次并删 pid' 'pid=gone disable=1 ' "$(cleanup_case self 1)"
-eq 'cleanup：pid 已被新进程接管时不误关 TimeStats、不动 pid' 'pid=keep disable=0 ' "$(cleanup_case other 1)"
-eq 'cleanup：未持有统计时只删自己的 pid、不 -disable' 'pid=gone disable=0 ' "$(cleanup_case self 0)"
+eq 'cleanup：PID 属自己且持有统计时 -disable 一次并删 pid' 'pid=gone tsmark=gone disable=1 ' "$(cleanup_case self 1)"
+eq 'cleanup：pid 已被新进程接管时不误关 TimeStats、不动 pid' 'pid=keep tsmark=keep disable=0 ' "$(cleanup_case other 1)"
+eq 'cleanup：未持有统计时只删自己的 pid、不 -disable' 'pid=gone tsmark=keep disable=0 ' "$(cleanup_case self 0)"
 
 # 1.8.9：TimeStats 开启/清零按 dumpsys 的返回码记账，不再"命令发出去了就算持有"。
 # 参数：$1 = -enable 退出码，$2 = -clear 退出码；输出 enable_ok clear_ok ready owned exit_cleared 日志行数
@@ -789,18 +791,19 @@ esac
 exit 0
 FAKE
     chmod +x "$d/bin/timeout" "$d/bin/dumpsys"
-    ( cd "$d" && ENABLE_RC="$1" CLEAR_RC="$2" SLOG="$d/slog" PATH="$d/bin:$PATH" sh -c '
+    ( cd "$d" && TSMARK="$d/tsmark" ENABLE_RC="$1" CLEAR_RC="$2" SLOG="$d/slog" PATH="$d/bin:$PATH" sh -c '
 '"$te_fn"'
 ts_owned=0; ts_enable_ok=0; ts_clear_ok=0; ts_ready=0; exit_cleared=1; idle_published=1
 : > "$SLOG"
 stats_enable
 printf "%s %s %s %s %s " "$ts_enable_ok" "$ts_clear_ok" "$ts_ready" "$ts_owned" "$exit_cleared"
+[ -f "$TSMARK" ] && printf "1 " || printf "0 "
 grep -c "TimeStats 部分失败" "$SLOG" || true' ) 2>/dev/null
     rm -rf "$d"
 }
-eq 'TimeStats 状态：enable/clear 都成功才全 1，并重置 exit_cleared' '1 1 1 1 0 0' "$(ts_rc_case 0 0)"
-eq 'TimeStats 状态：-enable 失败不算持有/就绪，写部分失败日志' '0 1 0 0 0 1' "$(ts_rc_case 1 0)"
-eq 'TimeStats 状态：-clear 失败仍可就绪并持有（开启成功），单独记日志' '1 0 1 1 0 1' "$(ts_rc_case 0 1)"
+eq 'TimeStats 状态：enable/clear 都成功才全 1，并重置 exit_cleared' '1 1 1 1 0 1 0' "$(ts_rc_case 0 0)"
+eq 'TimeStats 状态：-enable 失败不算持有/就绪，写部分失败日志' '0 1 0 0 0 0 1' "$(ts_rc_case 1 0)"
+eq 'TimeStats 状态：-clear 失败仍可就绪并持有（开启成功），单独记日志' '1 0 1 1 0 1 1' "$(ts_rc_case 0 1)"
 
 # -enable 失败：进入、离开、cleanup 都不应替别的使用者 -disable；第 30 拍 nolayer 回退重试也要看返回码
 sim_setup tsenablefail
@@ -836,6 +839,30 @@ got=$(grep -c -- '-disable 失败（cleanup, rc=1）' "$s/dlt/fpsd.log")
 eq 'TimeStats：cleanup 重试 -disable 失败也写日志' '1' "$got"
 got=$([ -f "$s/ts_on" ] && echo on || echo off)
 eq 'TimeStats：-disable 两次都失败时统计状态不被谎报为已关' 'on' "$got"
+got=$([ -f "$s/dlt/fpsd.ts_owned" ] && echo keep || echo gone)
+eq '1.8.15 TimeStats 残留：-disable 两次都失败时归属标记保留（下次启动再补）' 'keep' "$got"
+
+# 1.8.15：T 进程被 kill -9（cleanup 没跑）时归属标记留在设备上；下次启动见到标记先补一次 -disable。
+sim_setup tsmarkleft
+: > "$s/dlt/fpsd.ts_owned"
+sim_run tsmarkleft 1008000 1008000 1000.000 12
+got=$(head -n 1 "$s/dumpsys_calls" 2>/dev/null | grep -c 'timestats -disable')
+eq '1.8.15 TimeStats 残留：启动见到归属标记时第一条 dumpsys 就是补 -disable' '1' "$got"
+got=$(grep -c '发现上次残留的 TimeStats 归属标记，已补 -disable 并清理标记' "$s/dlt/fpsd.log")
+eq '1.8.15 TimeStats 残留：补 -disable 成功写日志' '1' "$got"
+got=$([ -f "$s/dlt/fpsd.ts_owned" ] && echo keep || echo gone)
+eq '1.8.15 TimeStats 残留：离开正常 -disable 后归属标记被删' 'gone' "$got"
+# 再走一遍：上一次（TS_DISABLE_FAIL）留下标记，这一次启动补关后照常进入/离开
+sim_setup tsmarkres
+TS_DISABLE_FAIL=1 sim_run tsmarkres 1008000 1008000 1000.000 12
+got=$([ -f "$s/dlt/fpsd.ts_owned" ] && echo keep || echo gone)
+eq '1.8.15 TimeStats 残留：-disable 失败（含 cleanup 重试）后标记留在盘上' 'keep' "$got"
+: > "$s/dumpsys_calls"
+sim_run tsmarkres 1008000 1008000 1000.000 12
+got=$(head -n 1 "$s/dumpsys_calls" 2>/dev/null | grep -c 'timestats -disable')
+eq '1.8.15 TimeStats 残留：标记残留后下次启动先补 -disable' '1' "$got"
+got=$(grep -c '发现上次残留的 TimeStats 归属标记，已补 -disable 并清理标记' "$s/dlt/fpsd.log")
+eq '1.8.15 TimeStats 残留：补关写日志（两次运行共用一份日志）' '1' "$got"
 
 # 游戏没起时 pidof 一条都不给：直接判"不在游戏"，不能再回退 dumpsys activity，
 # 否则手机醒着的整段时间每 10 秒 dump 一次（1.7.9 修，与文档"不在桌面空转"对齐）。
@@ -2144,6 +2171,33 @@ while IFS=$(printf '\t') read -r cname tmp_age tmp_line ext_age ext_line expect 
 done < "$contract_tsv"
 eq '跨端读数契约夹具行数' '12' "$contract_no"
 
+# 1.8.15：state_field 改内建 read + 参数展开（原来 tr | tr | sed | head 每调一次 fork 4 个进程）。
+# 行为必须与旧实现一致：单行多字段、CRLF 末尾 \r 不掉进值里、缺字段/空值/文件缺失输出空、
+# 重复键取第一个、值里的 * 不被路径展开。
+sf_fn="$tmp/state_field.sh"
+{
+    printf 'CR=$(printf "\\r")\n'
+    sed -n '/^state_field()/,/^}/p' "$root/scripts/fpsd_guard.sh"
+    printf 'STATE=$1; state_field "$2"\n'
+} > "$sf_fn"
+sf_case() { sh "$sf_fn" "$1" "$2" 2>/dev/null; }
+printf 'beat=123 attached=1 retry=0 stopping=0 pos=top_left\n' > "$tmp/sf1"
+got="$(sf_case "$tmp/sf1" attached) $(sf_case "$tmp/sf1" stopping) $(sf_case "$tmp/sf1" pos) $(sf_case "$tmp/sf1" missing)"
+eq '1.8.15 state_field：单行多字段取值 / 缺字段为空' '1 0 top_left ' "$got"
+printf 'beat=123 attached=1 retry=0 stopping=0 pos=top_left\r\n' > "$tmp/sf2"
+got="$(sf_case "$tmp/sf2" attached) $(sf_case "$tmp/sf2" pos | grep -c "$(printf '\r')")"
+eq '1.8.15 state_field：CRLF 的 \r 被去掉（值里不含回车）' '1 0' "$got"
+printf 'beat=7 beat=9 pos=*\n' > "$tmp/sf3"
+got="$(sf_case "$tmp/sf3" beat) $(sf_case "$tmp/sf3" pos)"
+eq '1.8.15 state_field：重复键取第一个 / 通配符不展开' '7 *' "$got"
+got="$(sf_case "$tmp/no-such-state" beat)X"
+eq '1.8.15 state_field：文件缺失输出空' 'X' "$got"
+got=$(grep -cE 'tr |sed |head ' <<EOF
+$(sed -n '/^state_field()/,/^}/p' "$root/scripts/fpsd_guard.sh")
+EOF
+)
+eq '1.8.15 state_field：函数体内不再调用 tr / sed / head 外部进程' '0' "$got"
+
 # 服务启动失败判定（1.8.12）：按 docs/contracts/runtime-protocol.md 第 4 节，
 # Not found / no service started / Requires permission 都要算失败，不能只看 rc 和 Error。
 svc_fn="$tmp/service_start_failed.sh"
@@ -2457,6 +2511,66 @@ eq '1.8.14 空闲期换基点：浮层读数正常' 'ok' "$got"
 got=$(awk -F, 'NR>1 && $5=="ok" { if ($11 !~ /^[0-9]+$/) bad=1; if (p != "" && $11 < p) bad=1; p=$11; n++ }
               END { print ((!bad && n >= 8) ? "ok" : "bad n=" n) }' "$sim_csv")
 eq '1.8.14 空闲期换基点：mono_ms 绝对毫秒始终单调（换基点不打断）' 'ok' "$got"
+
+# ---------- 1.8.15：每拍不再 fork date（mksh 内建 $EPOCHREALTIME + 每 60 秒 date 校准） ----------
+# 抽 wall_hms_from_sec / wall_calibrate / wall_now 三个函数，在 dash 里把 EPOCHREALTIME 当普通变量
+# 直接注入，date 用函数替身计数（调用一次 date_n+1，输出 $DATEVAL 里的一行 "epoch hms day"）。
+sed -n '/^wall_hms_from_sec()/,/^}$/p' "$root/scripts/fpsd.sh" > "$tmp/wall_clock.sh"
+sed -n '/^wall_calibrate()/,/^}$/p' "$root/scripts/fpsd.sh" >> "$tmp/wall_clock.sh"
+sed -n '/^wall_now() {/,/^}$/p' "$root/scripts/fpsd.sh" >> "$tmp/wall_clock.sh"
+eq '1.8.15 墙钟：三个函数都抽到了（fpsd.sh 改名会在这里报）' '3' "$(grep -c '() {$' "$tmp/wall_clock.sh")"
+wall_case() {
+    printf '%s\n' "$1" > "$tmp/wall_dateval"
+    sh -c '
+. "$1"; WALLT="$2/wall.tmp"; DATEVAL="$2/wall_dateval"; date_n=0
+date() { date_n=$((date_n + 1)); cat "$DATEVAL"; }
+step() { echo "$wall_hms $wall_day $wall_epoch $date_n"; }
+EPOCHREALTIME=1798023600.500000 now=10000; wall_now; step
+EPOCHREALTIME=1798023665.123456 now=30000; wall_now; step
+printf "1798023730 21:42:10 20261223\n" > "$DATEVAL"
+EPOCHREALTIME=1798023730.900000 now=70000; wall_now; step
+' _ "$tmp/wall_clock.sh" "$tmp" 2>/dev/null | tr '\n' '|'
+}
+eq '1.8.15 墙钟：60 秒内各拍用内建值推算（不 fork date），到 60 秒校准点才调一次 date' \
+   '21:40:00 20261223 1798023600 1|21:41:05 20261223 1798023665 1|21:42:10 20261223 1798023730 2|' \
+   "$(wall_case '1798023600 21:40:00 20261223')"
+
+# 跨本地午夜：日序号变了要立刻重校（拿新日期），不能把昨天的 YYYYMMDD 写进新一天的文件名
+got=$(sh -c '
+. "$1"; WALLT="$2/wall.tmp"; DATEVAL="$2/wall_dateval"; date_n=0
+date() { date_n=$((date_n + 1)); cat "$DATEVAL"; }
+printf "86486370 23:59:30 20261223\n" > "$DATEVAL"
+EPOCHREALTIME=86486370.000000 now=10000; wall_now; echo "$wall_hms $wall_day $date_n"
+printf "86486430 00:00:30 20261224\n" > "$DATEVAL"
+EPOCHREALTIME=86486430.200000 now=12000; wall_now; echo "$wall_hms $wall_day $date_n"
+' _ "$tmp/wall_clock.sh" "$tmp" 2>/dev/null | tr '\n' '|')
+eq '1.8.15 墙钟：跨本地午夜立即重校（新日期 + 新日志行首秒）' '23:59:30 20261223 1|00:00:30 20261224 2|' "$got"
+
+# 墙钟往回跳 >120s、或 EPOCHREALTIME 不可用（dash 等）时：前者重校，后者退回每拍 date
+got=$(sh -c '
+. "$1"; WALLT="$2/wall.tmp"; DATEVAL="$2/wall_dateval"; date_n=0
+date() { date_n=$((date_n + 1)); cat "$DATEVAL"; }
+printf "1798023600 21:40:00 20261223\n" > "$DATEVAL"
+EPOCHREALTIME=1798023600.500000 now=10000; wall_now; echo "$wall_hms $date_n"
+printf "1798020000 20:40:00 20261223\n" > "$DATEVAL"
+EPOCHREALTIME=1798020000.500000 now=20000; wall_now; echo "$wall_hms $date_n"
+printf "1798020060 20:41:00 20261223\n" > "$DATEVAL"
+EPOCHREALTIME= now=30000; wall_now; echo "$wall_hms $date_n"
+EPOCHREALTIME= now=40000; wall_now; echo "$wall_hms $date_n"
+' _ "$tmp/wall_clock.sh" "$tmp" 2>/dev/null | tr '\n' '|')
+eq '1.8.15 墙钟：校时回拨立即重校；无 EPOCHREALTIME 退回每拍 date（与旧 shell 兼容）' \
+   '21:40:00 1|20:40:00 2|20:41:00 3|20:41:00 4|' "$got"
+
+# date 整体失败时保留上一拍的值（不能把空串写进 CSV 时间列/文件名），且这次校准不算数、下一拍重试
+got=$(sh -c '
+. "$1"; WALLT="$2/wall.tmp"; DATEVAL="$2/wall_dateval"; date_n=0
+date() { date_n=$((date_n + 1)); cat "$DATEVAL"; }
+printf "1798023600 21:40:00 20261223\n" > "$DATEVAL"
+EPOCHREALTIME=1798023600.500000 now=10000; wall_now; echo "$wall_hms $wall_day $date_n"
+: > "$DATEVAL"
+EPOCHREALTIME=1798023660.500000 now=70000; wall_now; echo "$wall_hms $wall_day $date_n"
+' _ "$tmp/wall_clock.sh" "$tmp" 2>/dev/null | tr '\n' '|')
+eq '1.8.15 墙钟：date 校准失败时保留上拍值（不写空串），下拍重试' '21:40:00 20261223 1|21:40:00 20261223 2|' "$got"
 
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do
     if sh -n "$f" 2>/dev/null; then

@@ -49,7 +49,7 @@
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.14
+SCRIPT_VER=1.8.15
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
@@ -137,6 +137,11 @@ HIST=/data/local/tmp/fpsd-hist.txt
 HIST_MAX=10
 # 单实例自检用的 pid 文件
 PIDF=/data/local/tmp/fpsd.pid
+# 1.8.15：TimeStats 归属标记。本进程 -enable 成功（ts_owned=1）时建，-disable 成功后删。
+# 进程被 kill -9 / 系统杀掉时 cleanup 跑不到，统计会一直开着留在系统里；下次启动见到这个
+# 标记就说明上次没收到尾，补一次 -disable 再删。只是"本工具开过且没收尾"的线索，
+# 不是独占锁：别的 FPS 工具同样可能开着/关着它（见 docs/architecture.md）。
+TSMARK=/data/local/tmp/fpsd.ts_owned
 # 采集开关（App 设置页写）：off = 停止采集并关掉 TimeStats，on / 不存在 = 正常采集。
 # 和 pos.txt（只隐藏浮层、采集照常）是两个独立开关，见 docs/architecture.md。
 COLLECT="$D/collect.txt"
@@ -416,14 +421,81 @@ clock_rebase() {
 }
 
 # 本拍的 wall clock：epoch 秒（心跳内容）/ HH:MM:SS（CSV 行首）/ YYYYMMDD（CSV 文件名）。
-# 原来心跳、next_stamp、csv_path、hist_path 各调一次 date（每拍 4 次 fork）；主循环每拍调一次
-# wall_now，输出落到 tmpfs 再 read 内建读入，一次 date fork 拿齐三样，其余地方复用。
+# 原来心跳、next_stamp、csv_path、hist_path 各调一次 date（每拍 4 次 fork）；1.8.2 起主循环每拍
+# 只调一次 wall_now（一次 date fork），其余地方复用。
+# 1.8.15：连这一次也去掉——mksh 有内建 $EPOCHREALTIME（形如 1798023573.789928），每 60 秒用
+# date 校准一次拿本地时区偏移与日期；中间各拍用内建 epoch 秒 + 校准时记住的偏移算 HH:MM:SS，
+# 跨本地日或墙钟跳变（Δ<0 或 >120 秒）时提前重校。没有 EPOCHREALTIME 的 shell（dash 等）照旧每拍 date。
 WALLT=/data/local/tmp/fpsd-wall.tmp
 wall_epoch=0
 wall_hms=""
 wall_day=""
+wall_cal_rel=0      # 上次校准时的相对 uptime 毫秒
+wall_cal_epoch=0    # 校准时的 epoch 秒（0 = 尚未校准）
+wall_tz_off=0       # 本地时间相对 UTC 的秒偏移（带符号，由校准算出）
+wall_cal_lday=0     # 校准时的本地日序号 ((epoch+off)/86400)
+wall_cal_day=""
+wall_hms_out=""
+wall_hms_from_sec() {
+  _wl_h=$(( $1 / 3600 )); _wl_m=$(( $1 / 60 % 60 )); _wl_s=$(( $1 % 60 ))
+  [ "$_wl_h" -lt 10 ] && _wl_h="0$_wl_h"
+  [ "$_wl_m" -lt 10 ] && _wl_m="0$_wl_m"
+  [ "$_wl_s" -lt 10 ] && _wl_s="0$_wl_s"
+  wall_hms_out="$_wl_h:$_wl_m:$_wl_s"
+}
+# 一次 date 拿齐三样（并记下时区偏移/日序号）；失败时保持原来的 wall_* 不变并返回 1
+wall_calibrate() {
+  if date '+%s %H:%M:%S %Y%m%d' > "$WALLT" 2>/dev/null &&
+     read -r _wl_e _wl_h2 _wl_d < "$WALLT" 2>/dev/null &&
+     [ -n "$_wl_e" ] && [ -n "$_wl_h2" ] && [ -n "$_wl_d" ]; then
+    :
+  else
+    _wl_e=$(date +%s 2>/dev/null)
+    _wl_h2=$(date +%T 2>/dev/null)
+    _wl_d=$(date +%Y%m%d 2>/dev/null)
+  fi
+  case "$_wl_e" in ''|*[!0-9]*) return 1 ;; esac
+  case "$_wl_h2" in [0-9][0-9]:[0-5][0-9]:[0-5][0-9]) ;; *) return 1 ;; esac
+  case "$_wl_d" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) return 1 ;; esac
+  wall_epoch=$_wl_e
+  wall_hms=$_wl_h2
+  wall_day=$_wl_d
+  _wl_hh=${_wl_h2%%:*}; _wl_r=${_wl_h2#*:}; _wl_mm=${_wl_r%%:*}; _wl_ss=${_wl_r#*:}
+  _wl_hh=${_wl_hh#0}; _wl_mm=${_wl_mm#0}; _wl_ss=${_wl_ss#0}
+  wall_tz_off=$(( _wl_hh * 3600 + _wl_mm * 60 + _wl_ss - (_wl_e % 86400) ))
+  wall_cal_lday=$(( (_wl_e + wall_tz_off) / 86400 ))
+  wall_cal_epoch=$_wl_e
+  wall_cal_rel=${now:-0}
+  wall_cal_day=$_wl_d
+  return 0
+}
 wall_now() {
-  # 正常路径只有一次 date fork；某天 toybox date 不支持这种组合格式时退回分三次取
+  # shellcheck disable=SC3028  # Android 的 sh（mksh）专有内建变量；没有它的 shell 走下面的 date 回退
+  _wl_er=${EPOCHREALTIME:-}
+  case "$_wl_er" in ''|*[!0-9.]*|.*|*.) _wl_er="" ;; esac
+  if [ -n "$_wl_er" ]; then
+    _wl_we=${_wl_er%.*}
+    if [ "$wall_cal_epoch" != "0" ]; then
+      _wl_age=$(( ${now:-0} - wall_cal_rel ))
+      if [ "$_wl_age" -ge 0 ] && [ "$_wl_age" -lt 60000 ]; then
+        _wl_ds=$(( _wl_we - wall_cal_epoch ))
+        if [ "$_wl_ds" -ge 0 ] && [ "$_wl_ds" -le 120 ] &&
+           [ $(( (_wl_we + wall_tz_off) / 86400 )) = "$wall_cal_lday" ]; then
+          _wl_ls=$(( (( _wl_we % 86400 ) + wall_tz_off) % 86400 ))
+          [ "$_wl_ls" -lt 0 ] && _wl_ls=$(( _wl_ls + 86400 ))
+          wall_hms_from_sec "$_wl_ls"
+          wall_epoch=$_wl_we
+          wall_hms=$wall_hms_out
+          wall_day=$wall_cal_day
+          return 0
+        fi
+      fi
+    fi
+    # 到 60 秒校准点 / 跨本地日 / 墙钟跳变：一次 date 重校，本拍直接用校准值
+    wall_calibrate || :
+    return 0
+  fi
+  # 无 EPOCHREALTIME 的 shell：原路径，每拍一次 date（失败退回分三次取）
   if date '+%s %H:%M:%S %Y%m%d' > "$WALLT" 2>/dev/null &&
      read -r wall_epoch wall_hms wall_day < "$WALLT" 2>/dev/null &&
      [ -n "$wall_epoch" ] && [ -n "$wall_hms" ] && [ -n "$wall_day" ]; then
@@ -697,6 +769,8 @@ stats_enable() {
   if [ "$_ts_rc2" = "0" ]; then ts_clear_ok=1; fi
   ts_owned=$ts_enable_ok
   ts_ready=$ts_enable_ok
+  # 归属标记跟着"本进程确实把统计打开了"走：kill -9 时留给下次启动补 -disable
+  [ "$ts_owned" = "1" ] && : > "$TSMARK" 2>/dev/null
   if [ "$ts_enable_ok" != "1" ] || [ "$ts_clear_ok" != "1" ]; then
     echo "$(date +%T) TimeStats 部分失败：-enable rc=$_ts_rc（ok=$ts_enable_ok） -clear rc=$_ts_rc2（ok=$ts_clear_ok）" >> "$SLOG"
   fi
@@ -713,6 +787,7 @@ stats_disable() {
     ts_enable_ok=0
     ts_clear_ok=0
     ts_ready=0
+    rm -f "$TSMARK" 2>/dev/null
     return 0
   fi
   return 1
@@ -1068,6 +1143,17 @@ if [ -f "$PIDF" ]; then
   fi
 fi
 echo $$ > "$PIDF" 2>/dev/null
+# 1.8.15：上次进程被 kill -9（或系统直接杀掉）时 cleanup 没跑，TimeStats 会一直开着——
+# 那之后 SurfaceFlinger 每一帧都在记，直接影响日常使用。归属标记还在就说明有没收的尾：
+# 先补一次 -disable 再删标记；失败则保留标记，下次启动再试。
+if [ -f "$TSMARK" ]; then
+  if timeout 5 dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1; then
+    rm -f "$TSMARK" 2>/dev/null
+    echo "$(date +%T) 发现上次残留的 TimeStats 归属标记，已补 -disable 并清理标记" >> "$SLOG"
+  else
+    echo "$(date +%T) 发现上次残留的 TimeStats 归属标记，-disable 失败，保留标记待下次再试" >> "$SLOG"
+  fi
+fi
 # 正常退出时删掉自己的 pid 文件；被 KILL 掉时留着也无妨——下次启动见到 pid 已死会直接接管。
 # 注意 TERM 必须显式 exit：设了 trap 之后信号只会触发处理函数，脚本会接着往下跑，
 # guard 的 kill 就杀不掉了。
