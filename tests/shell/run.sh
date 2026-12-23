@@ -418,6 +418,7 @@ if [ -n "$SLOW_AT" ] && [ "$SLOW_AT" != "-" ] && [ ! -f "$SIMROOT/slowed" ]; the
     cms=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
     if [ "$cms" -ge "$SLOW_AT" ]; then d=4; : > "$SIMROOT/slowed"; fi
 fi
+echo "$d" >> "$SIMROOT/sleep_d"
 printf '%.3f' "$(awk -v c="$(cat "$SIMROOT/clock_s")" -v d="$d" 'BEGIN { print c + d }')" \
     > "$SIMROOT/clock_s"
 # ADJ_SWITCH_AT：模拟 /proc 快路径下游戏进程从后台(455)切回前台(0)，验证空闲探测提速
@@ -429,6 +430,17 @@ fi
 if [ -n "${PID_SWITCH_AT:-}" ] && [ "$PID_SWITCH_AT" != "-" ] && [ ! -f "$SIMROOT/pid_on" ]; then
     cms=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
     [ "$cms" -ge "$PID_SWITCH_AT" ] && : > "$SIMROOT/pid_on"
+fi
+# TEMP_SWITCH_AT / TEMP_NEW：模拟空闲期电池温度节点变化，用于验证重新进入游戏首拍重读温度
+if [ -n "${TEMP_SWITCH_AT:-}" ] && [ "$TEMP_SWITCH_AT" != "-" ] && [ -f "$SIMROOT/thermal/thermal_zone0/temp" ]; then
+    cms=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
+    [ "$cms" -ge "$TEMP_SWITCH_AT" ] && printf '%s' "${TEMP_NEW:-31500}" > "$SIMROOT/thermal/thermal_zone0/temp"
+fi
+# STOP_AT：按模拟毫秒收摊（如 STOP_AT=1025000 停在 1025 秒这一拍开始前），
+# 用于"只看重新进入后最初几拍"的场景，不依赖睡了几拍的计数
+if [ -n "${STOP_AT:-}" ] && [ "$STOP_AT" != "-" ]; then
+    cms2=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
+    [ "$cms2" -ge "$STOP_AT" ] && kill -TERM "$PPID" 2>/dev/null
 fi
 # 真实的 sleep 被换掉了，靠这个让脚本在第 ${LIMIT:-30} 拍收摊
 [ "$n" -ge "${LIMIT:-30}" ] && kill -TERM "$PPID" 2>/dev/null
@@ -659,12 +671,14 @@ ADJ_SWITCH_AT=1005000 ADJ_NEW=0 sim_run fastidle - 99999999999999 1000.000 20
 first_dump=$(head -1 "$s/dump_times" 2>/dev/null)
 if [ -n "$first_dump" ] && [ "$first_dump" -lt 1008000 ]; then got='提前探到'; else got="延迟(${first_dump:-无})"; fi
 eq '空闲探测提速：/proc 可用时 2s 内重新进入游戏' '提前探到' "$got"
+got=$(head -1 "$s/sleep_d")
+eq '空闲探测：游戏进程在后台时保持 2 秒节拍' '2' "$got"
 got=$(grep -c ',ok,' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '空闲探测提速：切回游戏后照常出读数' '>=3' "$got"
 
-# 启动时游戏还没起、之后第 5 秒才出现：/proc 快路径可用（self/oom_score_adj 可读）时，
-# 从启动起空闲探测就是 2s，不必等第一次进游戏后才提速。
+# 启动时游戏还没起、之后第 5 秒才出现：/proc 快路径可用时，进程不存在按 5 秒节拍探测
+# （1.8.13 起；不是退回 dumpsys 的 10 秒）。第 5 秒出现恰好落在下一拍，验证仍能及时出数。
 sim_setup fastidle0
 ln -s /proc/self "$s/proc/self"
 mkdir -p "$s/proc/4101"
@@ -677,10 +691,51 @@ chmod +x "$s/bin/pidof"
 PID_SWITCH_AT=1005000 sim_run fastidle0 - 99999999999999 1000.000 20
 first_dump=$(head -1 "$s/dump_times" 2>/dev/null)
 if [ -n "$first_dump" ] && [ "$first_dump" -lt 1008000 ]; then got='提前探到'; else got="延迟(${first_dump:-无})"; fi
-eq '空闲探测提速：启动空闲期 /proc 可读时 2s 内发现游戏启动' '提前探到' "$got"
+eq '空闲探测：启动空闲期进程不存在时按 5 秒节拍发现游戏启动' '提前探到' "$got"
+got=$(head -1 "$s/sleep_d")
+eq '空闲探测：游戏进程不存在时放慢到 5 秒节拍' '5' "$got"
 got=$(grep -c ',ok,' "$sim_csv")
 [ "$got" -ge 3 ] && got='>=3'
 eq '空闲探测提速：启动后首次进入游戏照常出读数' '>=3' "$got"
+
+# 1.8.13：进程不存在时按 5 秒探测——第 1006 秒进程才出现时，要等 5 秒节拍的下一拍 1010 秒才发现
+# （旧的 2 秒节拍会在 1008 秒前发现，这条用例钉住 5 秒退避的代价）
+sim_setup fastidle5
+ln -s /proc/self "$s/proc/self"
+mkdir -p "$s/proc/4101"
+echo 0 > "$s/proc/4101/oom_score_adj"
+cat > "$s/bin/pidof" <<'FAKE'
+#!/bin/sh
+[ -n "$1" ] && [ -f "$SIMROOT/pid_on" ] && echo 4101
+FAKE
+chmod +x "$s/bin/pidof"
+PID_SWITCH_AT=1006000 sim_run fastidle5 - 99999999999999 1000.000 20
+got=$(head -2 "$s/sleep_d" | tr '\n' ' ')
+eq '空闲探测：进程缺席时连续按 5 秒节拍（不因进程出现提前）' '5 5 ' "$got"
+first_dump=$(head -1 "$s/dump_times" 2>/dev/null)
+eq '空闲探测：第 1006 秒启动的游戏在 1010 秒这一拍被发现' '1010000' "$first_dump"
+
+# 1.8.13：reset_baseline 只在离开游戏那一刻清一次，空闲期不再每拍 fork rm
+sim_setup resetonce
+cat > "$s/bin/rm" <<'FAKE'
+#!/bin/sh
+echo "$*" >> "$SIMROOT/rm_calls"
+exec /bin/rm "$@"
+FAKE
+chmod +x "$s/bin/rm"
+sim_run resetonce 1008000 1008000 1000.000 20
+got=$(grep -c 'fpsd-snap.txt' "$s/rm_calls" 2>/dev/null | tr -d ' ')
+eq '空闲期基线清理：启动与离开各一次，不再每拍 rm' '2' "$got"
+
+# 1.8.13：温度只在游戏内读，空闲期 tickn 不递增；重新进入游戏首拍必须立即重读，
+# 不能先显示空闲前/上一局的旧温度（这里空闲前 27℃，空闲期电池节点变成 31℃，进游戏首拍就该是 31）。
+# 默认模拟走 dumpsys 回退，空闲探测 10 秒一拍：1007 离开，1012 空闲期升温，1017 探到切回游戏。
+sim_setup tempidle
+rm -rf "$s/thermal"; mk_zone thermal_zone0 battery 27900
+TEMP_SWITCH_AT=1012000 TEMP_NEW=31500 STOP_AT=1019000 \
+    sim_run tempidle 1007000 1007000 1000.000 200 - com.tencent.tmgp.dfm 1012000
+got=$(awk '{print $5}' "$s/dlt/fps.txt")
+eq '长时空闲后重新进入游戏：首拍重读电池温度' '31' "$got"
 
 # 1.8.7-C：cleanup 只在 PIDF 仍指向自己且本进程持有 TimeStats 时才 -disable。
 # 接管场景下新进程已把 PIDF 改写成自己并开启统计，旧进程收到 TERM 时绝不能代为关闭。

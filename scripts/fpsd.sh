@@ -49,7 +49,7 @@
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.12
+SCRIPT_VER=1.8.13
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
@@ -868,10 +868,12 @@ probe_fg() {
   any=""
   top=""
   found=""
+  proc_found=""
   for p in $TARGET_PKG; do
     pids=$(pidof "$p" 2>/dev/null)
     [ -n "$pids" ] || continue
     found=1
+    proc_found=1
     # pidof 可能一次给出多个 pid（多进程 / 双开 / 厂商壳进程）：逐个看，只要有一个在前台
     # 就判定这个包在前台。只读第一个时，恰好第一个是后台进程（:push、副实例）就会把正在
     # 玩的游戏判成"不在前台"，那一整段不采样（1.7.10 复查修）。
@@ -1068,10 +1070,6 @@ while true; do
     fi
   fi
 
-  # 温度是慢变量：每 TEMP_EVERY 拍读一次（首拍就读），其余拍沿用上一次的值
-  tickn=$((tickn + 1))
-  if [ $((tickn % TEMP_EVERY)) -eq 1 ]; then read_temp; fi
-
   # 前台判断：正常最多 10 秒一次，且只 dump 一次（每次 dumpsys activity 都要拿 AM/WM 的锁，
   # 3 秒一轮、还带一次补偿调用，在 120fps 游戏里会变成周期性卡顿）。
   # 1.8.7-C：空闲且 /proc 快路径确认可用（PIDOF_OK=1 且读到过数字型 oom_score_adj）时
@@ -1090,6 +1088,9 @@ while true; do
         [ "$was" = "0" ] && just_resumed=1
         # 进入游戏（或进程刚起来就已在游戏里）：先清一次累计记录，把对局期间要解析的记录集
         # 压到"这一局自己碰过的图层"。进入时基线本来就要重建（prevt=0），清不丢读数。
+        # 温度只在游戏内读，tickn 在空闲期不递增；这里归零让本拍（tickn=1）立即重读，
+        # 避免长时空闲后先显示上一局/几小时前的旧温度。
+        tickn=0
         cur_pkg=${fg_pkg:-$PKG_DEFAULT}
         stats_enable
         if [ "$ts_ready" = "1" ]; then
@@ -1142,8 +1143,9 @@ while true; do
       # HistoryStore 用 exit_game / switch 收尾，离开时一条就够，后续空行不会再产生任何新局。
       next_stamp "$wall_hms"
       csv_append "$stamp_now,,,,exit_game,,,,,"
+      # 基线只需在离开游戏那一拍清一次；空闲期每拍清会反复 fork rm，纯属空转
+      reset_baseline
     fi
-    reset_baseline
     # 1.8.7-C：离开游戏只 -disable（AOSP 的 disable 不清累计计数），而且只关一次。
     # 不再像旧版那样在退出时 -enable + -clear：那会让 TimeStats 在空闲期又开着。
     # 也不在这里 -clear：无法确认机器上没有别的工具共用 TimeStats，清零留到下次进入时做。
@@ -1158,10 +1160,21 @@ while true; do
         fi
       fi
     fi
-    sleep 2
+    # 游戏进程都不存在时放慢到 5 秒（启动游戏本身远超 5 秒）；进程在后台仍 2 秒，保证切回不迟钝。
+    # proc_found 是 probe_fg 每拍入口清空、命中目标包时置 1 的显式输出（不直接用内部变量 found）。
+    if [ "$PIDOF_OK" = "1" ] && [ "$proc_probe_ok" = "1" ] && [ -z "$proc_found" ]; then
+      sleep 5
+    else
+      sleep 2
+    fi
     now_ms; tick=$ms_now
     continue
   fi
+
+  # 温度是慢变量：每 TEMP_EVERY 拍读一次，其余拍沿用上一次的值；空闲期不读，进入游戏时由
+  # 上面的 tickn=0 保证首拍就读
+  tickn=$((tickn + 1))
+  if [ $((tickn % TEMP_EVERY)) -eq 1 ]; then read_temp; fi
 
   # 计数器冻结的自愈：只在"连续零帧"标记需要时重建基线。
   # 早期版本每 110 秒无条件 -clear 一次，实测每轮会丢掉 3–4 秒样本（clear + 立即 dump 拿不到增量），
@@ -1289,10 +1302,10 @@ while true; do
         if probe_fg; then
           if [ "$fg" != "1" ]; then
             # 不在游戏里：不记这一拍，状态切到"不在游戏"，下一拍走正常的 "-- 0" 分支
-            # （-clear 也在那里做，这里不动基线之外的东西）
+            # 统一发布、记 leave/exit_game 并清基线（1.8.13 起基线只在空闲首拍清一次，
+            # 这里不再抢先 reset_baseline，避免离开时多 fork 一次 rm）
             zeros=0
             stallprobe=0
-            reset_baseline
             continue
           fi
         fi

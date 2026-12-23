@@ -499,7 +499,8 @@ public class OverlayService extends Service {
         setCompactWindow(false);
         // 1.8.8：标准/图表档主行带当拍刷新率（如 "118 120Hz"），极简档仍只有一个数字；
         // 文案拼装放在纯函数 Reading.mainText / metaText 里，可在 JVM 单测直接断言。
-        win.tvFps().setText(Reading.mainText(s.fps, s.hz, appliedMode));
+        // setText 即使内容相同也会重绘浮层；游戏中每次重绘都会让 SurfaceFlinger 重新合成
+        setTextIfChanged(win.tvFps(), Reading.mainText(s.fps, s.hz, appliedMode));
         // 颜色按 fps/hz 比例分档（与折线 FrameSparklineView 同一套 0.90 / 0.70 阈值）：
         // 绝对阈值 110/80 会让 60Hz 或锁 60 帧的游戏在满帧时也显示黄/红。
         win.tvFps().setTextColor(Color.parseColor(Reading.fpsColor(s.fps, s.hz)));
@@ -513,7 +514,7 @@ public class OverlayService extends Service {
         // 这是帧间隔 P95，和网络无关；卡顿标"卡"；温度非电池来源时标 SoC / CPU。
         String meta = Reading.metaText(s.ft, s.jank, s.temp, s.tempSrc);
         if (meta.length() > 0) {
-            win.tvMeta().setText(meta);
+            setTextIfChanged(win.tvMeta(), meta);
             win.tvMeta().setVisibility(View.VISIBLE);
         } else {
             // 1.8.11：标准/图表档第二行暂无内容时用 INVISIBLE 保留占位高度（minWidth 140dp 也照算），
@@ -521,6 +522,10 @@ public class OverlayService extends Service {
             win.tvMeta().setVisibility(View.INVISIBLE);
         }
         // 折线的推点统一在 apply() 里按 mtime 做（每拍一次），这里只负责文字
+    }
+
+    private static void setTextIfChanged(android.widget.TextView v, String text) {
+        if (!android.text.TextUtils.equals(v.getText(), text)) v.setText(text);
     }
 
     private void showIdle(String why) {
