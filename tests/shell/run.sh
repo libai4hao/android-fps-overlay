@@ -2418,15 +2418,15 @@ got=$(sh -c '. "$1"; now_ms; a=$ms_now; printf "2147484.250\n" > "$2"; now_ms; e
     _ "$tmp/now_ms.sh" "$tmp/clock_nowms" 2>/dev/null)
 eq '1.8.14 时钟：开机 24.85 天边界上毫秒按相对基点算（旧实现 秒数*1000 溢出成负数）' '10000 10500 2147484250' "$got"
 
-# abs_ms_to_rel：__end 标记的绝对毫秒拆串换算到同一基点；早于基点的（uptime 倒退/旧标记）钳到 0 不出负数；非数字拒绝
+# abs_ms_to_rel：__end 标记的绝对毫秒拆串换算到同一基点；早于基点的（uptime 倒退/旧标记）钳到 0 并按无效返回 1；非数字拒绝
 sed -n '/^abs_ms_to_rel() {/,/^}$/p' "$root/scripts/fpsd.sh" > "$tmp/abs2rel.sh"
 got=$(sh -c '. "$1"; up_base_s=3000000; up_base_f=500
              abs_ms_to_rel 3000000750; a=$rel_ms
              abs_ms_to_rel 3000001500; b=$rel_ms
-             abs_ms_to_rel 2999999000; c=$rel_ms
+             abs_ms_to_rel 2999999000; rc=$?; c=$rel_ms
              if abs_ms_to_rel 3000000abc; then d=ok; else d=rej; fi
-             echo "$a $b $c $d"' _ "$tmp/abs2rel.sh" 2>/dev/null)
-eq '1.8.14 abs_ms_to_rel：绝对毫秒换算到基点 / 早于基点钳到 0 / 非数字拒绝' '250 1000 0 rej' "$got"
+             echo "$a $b $c $rc $d"' _ "$tmp/abs2rel.sh" 2>/dev/null)
+eq '1.8.14 abs_ms_to_rel：绝对毫秒换算到基点 / 早于基点钳到 0 且返回失败 / 非数字拒绝' '250 1000 0 1 rej' "$got"
 
 # 端到端：模拟时钟从 3000000.000s（开机约 34.7 天）起跑 12 拍，照常出读数；CSV mono_ms 仍是绝对毫秒
 sim_setup up30d

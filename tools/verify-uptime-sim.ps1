@@ -39,6 +39,13 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $adb = Resolve-AdbPath -Given $Adb
 $dev = Select-AdbDevice -Devices (Get-AdbDeviceList -AdbPath $adb) -Serial $Serial
 
+# 前置：确认设备的 sh 真是 32 位整数（mksh）。64 位 shell 上旧代码也不溢出，跑了等于白跑。
+$intProbe = (& $adb -s $dev shell 'echo $((2147483647+1))' 2>$null | Out-String).Trim()
+if ($intProbe -ne '-2147483648') {
+    Write-Host "设备 sh 的 32 位整数探测输出 '$intProbe'（期望 -2147483648）：这台设备的 sh 不是 32 位整数，32 位溢出复验对它没有意义。" -ForegroundColor Red
+    exit 2
+}
+
 $remote = '/data/local/tmp/fps-uptime-sim'
 $files = @(
     'scripts\fpsd.sh',

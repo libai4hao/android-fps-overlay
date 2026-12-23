@@ -114,8 +114,10 @@ try {
     Invoke-AdbChecked -Arguments @('push', $targetTmp, "$filesDir/target.txt") -Action '写入目标包名'
 
     Write-Host '3) 重启采集与看护（先清旧进程）...'
-    # pkill 没有匹配进程时返回 1，后面跟一条 true 兜住，不让它算部署失败
-    Invoke-AdbChecked -Arguments @('shell', "pkill -f '^sh /data/local/tmp/fpsd_guard\.sh$'; pkill -f '^sh /data/local/tmp/fpsd\.sh$'; sleep 1; true") -Action '清理旧采集进程'
+    # pkill 没有匹配进程时返回 1，后面跟一条 true 兜住，不让它算部署失败。
+    # 1.8.14：改完等旧进程真的退干净（最多 3 秒）再起新的——原来只 sleep 1，旧 fpsd 还在做 cleanup
+    # 时新实例会撞上单实例自检（「已有采集进程…本实例退出」），自检报"采集进程：未运行"，要等 guard 20 秒后才回来。
+    Invoke-AdbChecked -Arguments @('shell', "pkill -f '^sh /data/local/tmp/fpsd_guard\.sh$'; pkill -f '^sh /data/local/tmp/fpsd\.sh$'; i=0; while [ `$i -lt 15 ] && pgrep -f '^sh /data/local/tmp/fpsd' >/dev/null 2>&1; do sleep 0.2; i=`$((i+1)); done; true") -Action '清理旧采集进程'
     Invoke-AdbChecked -Arguments @('shell', 'setsid sh /data/local/tmp/fpsd.sh >/data/local/tmp/fpsd.out 2>&1 < /dev/null & sleep 1; setsid sh /data/local/tmp/fpsd_guard.sh >/data/local/tmp/guard.out 2>&1 < /dev/null & echo started') -Action '启动采集与看护'
 
     Write-Host '4) 拉起浮层...'
