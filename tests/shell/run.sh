@@ -2408,6 +2408,46 @@ else
     printf 'SKIP  mksh 稳态进程数用例（本机没有 mksh；CI 会安装 mksh）\n'
 fi
 
+# ---------- 1.8.14：Android mksh 只有 32 位整数，uptime 毫秒会溢出 ----------
+# 开机满 2147484 秒（约 24.85 天）后 秒数*1000 超出 2^31-1，在 32 位 mksh 里变负数（prevt>0 恒假、
+# fps.txt 与 CSV 一行读数都写不出来，49.7 天回绕后才暂时恢复）。now_ms 必须返回"相对基点"的毫秒
+# （从 10000 起算），不能拿绝对 uptime 毫秒做算术；mono_ms 另行字符串拼接，仍是绝对值。
+sed -n '/^up_base_s=""/,/^}$/p' "$root/scripts/fpsd.sh" | sed "s#/proc/uptime#$tmp/clock_nowms#g" > "$tmp/now_ms.sh"
+printf '2147483.750\n' > "$tmp/clock_nowms"
+got=$(sh -c '. "$1"; now_ms; a=$ms_now; printf "2147484.250\n" > "$2"; now_ms; echo "$a $ms_now $mono_str"' \
+    _ "$tmp/now_ms.sh" "$tmp/clock_nowms" 2>/dev/null)
+eq '1.8.14 时钟：开机 24.85 天边界上毫秒按相对基点算（旧实现 秒数*1000 溢出成负数）' '10000 10500 2147484250' "$got"
+
+# 端到端：模拟时钟从 3000000.000s（开机约 34.7 天）起跑 12 拍，照常出读数；CSV mono_ms 仍是绝对毫秒
+sim_setup up30d
+sim_run up30d - 99999999999999 3000000.000 12
+got=$(grep -c ',ok,' "$sim_csv")
+[ "$got" -ge 5 ] && got='>=5'
+eq '1.8.14 开机 30 天：照常出读数' '>=5' "$got"
+got=$(awk '{ print ($1 ~ /^(110|120)$/ && $2==120 && $3==16 && $4=="0.0" && $5==27 && $6=="BAT") ? "ok" : $0 }' "$s/dlt/fps.txt")
+eq '1.8.14 开机 30 天：浮层读数正常' 'ok' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" { if ($11 !~ /^[0-9]+$/ || $11 < 3000000000 || $11 >= 3000100000) bad=1; if (p != "" && $11 < p) bad=1; p=$11; n++ }
+              END { print ((!bad && n >= 5) ? "ok" : "bad n=" n) }' "$sim_csv")
+eq '1.8.14 开机 30 天：CSV mono_ms 仍是绝对值（3000 秒段）且单调' 'ok' "$got"
+got=$(awk -F, 'NR>1{print NF}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '1.8.14 开机 30 天：数据行仍是十二列' '12 ' "$got"
+
+# 空闲期换基点：门槛降到 19 秒模拟时间（相对时钟从 10 秒起算）——离开游戏后的空闲拍（1010s，相对 20000ms）
+# 触发一次换基点（写日志），切回游戏后照常出读数，CSV 的 mono_ms 仍是绝对毫秒、不断档、不回退。
+# 原版没有 REBASE_MS / 换基点日志，会失败。
+sim_setup rebase
+sed -i 's|^REBASE_MS=.*|REBASE_MS=19000|' "$s/fpsd.sh"
+sim_run rebase 1001500 1001500 1000.000 200 - com.tencent.tmgp.dfm 1012000
+got=$(grep -c '空闲期时钟换基点' "$s/dlt/fpsd.log" 2>/dev/null)
+eq '1.8.14 空闲期换基点：空闲期触发一次（切回后不再触发）' '1' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" && $11>=1012000 {n++} END {print (n>=3) ? "yes" : "no"}' "$sim_csv" 2>/dev/null)
+eq '1.8.14 空闲期换基点：切回游戏后照常出读数' 'yes' "$got"
+got=$(awk '{ print ($1 ~ /^(110|120)$/ && $2==120 && $3==16 && $4=="0.0" && $5==27 && $6=="BAT") ? "ok" : $0 }' "$s/dlt/fps.txt")
+eq '1.8.14 空闲期换基点：浮层读数正常' 'ok' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" { if ($11 !~ /^[0-9]+$/) bad=1; if (p != "" && $11 < p) bad=1; p=$11; n++ }
+              END { print ((!bad && n >= 8) ? "ok" : "bad n=" n) }' "$sim_csv")
+eq '1.8.14 空闲期换基点：mono_ms 绝对毫秒始终单调（换基点不打断）' 'ok' "$got"
+
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh"; do
     if sh -n "$f" 2>/dev/null; then
         pass=$((pass + 1)); printf 'PASS  语法检查 %s\n' "$(basename "$f")"

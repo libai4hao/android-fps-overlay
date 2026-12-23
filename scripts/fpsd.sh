@@ -49,7 +49,7 @@
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.13
+SCRIPT_VER=1.8.14
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
@@ -336,11 +336,24 @@ file_age() {
 # 毫秒级时间：date +%s 只有秒精度，会把 120fps 算成 141fps。
 # 用 shell 内建 read 直接读 /proc/uptime（第一列是 "秒.小数"），不 fork awk；
 # 结果放全局 ms_now，调用方用 `now_ms; now=$ms_now`——`$(now_ms)` 这种命令替换本身也会 fork 一个子 shell（1.8.2 性能项）。
+#
+# 1.8.14：Android 的 sh（mksh）整数算术只有 32 位（有符号，上限 2147483647）。
+# 旧实现直接算 `开机秒数 * 1000`：开机满 2147484 秒（约 24.85 天）后溢出成负数，
+# 主循环里 [ "$prevt" -gt 0 ] 之类的判断恒假，fps.txt 与 CSV 一行读数都写不出来；
+# 到 4294968 秒（约 49.7 天）回绕成"正常"正数，之后仍周期性复发。
+# 因此 ms_now 只表示"相对脚本启动（最近一次换基点）的毫秒数"（从 10000 起算，0 留给未初始化哨兵），参与算术的永远是差值：
+#   ms_now   = (当前 uptime 秒 - 基点秒) * 1000 + 小数部分差
+#   mono_str = 绝对毫秒，字符串拼接（"秒" + "三位小数"），不进算术；CSV 的 mono_ms 仍写绝对值，App 不用改
+# 连续运行接近上限时由主循环在空闲期调用 clock_rebase 换基点（见 REBASE_MS）。
+up_base_s=""
+up_base_f=0
+ms_now=0
+mono_str=""
 now_ms() {
   # 注意别用 read 的退出码判失败：模拟时钟文件没有换行符，POSIX read 在 EOF 上返回非 0
   # 但变量已经读到了；/proc/uptime 正常有换行。按读到的值校验更稳。
   read -r _up _ < /proc/uptime 2>/dev/null
-  case "${_up:-}" in ''|*[!0-9.]*|.*|*.) ms_now=0; return 0 ;; esac
+  case "${_up:-}" in ''|*[!0-9.]*|.*|*.) ms_now=0; mono_str="0"; return 0 ;; esac
   _s=${_up%.*}
   _f=${_up#*.}
   if [ "$_f" = "$_up" ]; then _f=000; fi
@@ -350,8 +363,47 @@ now_ms() {
     2) _f=${_f}0 ;;
     *) _f=${_f%"${_f#???}"} ;;
   esac
-  # 1$_f 避免 08 这类前导零被 shell 当八进制
-  ms_now=$((_s * 1000 + 1$_f - 1000))
+  if [ -z "$up_base_s" ]; then
+    # 相对毫秒从 10000ms 起算（基点取 10 秒前），保留 0 给 st_at / *_at 这些"未初始化"哨兵
+    _bs=$((_s - 10))
+    [ "$_bs" -lt 0 ] && _bs=0
+    up_base_s=$_bs
+    up_base_f=$_f
+  fi
+  mono_str="$_s$_f"
+  # 1$_f 避免 08 这类前导零被 shell 当八进制；(秒差) 由 REBASE_MS 保证在 32 位余量内
+  ms_now=$(( (_s - up_base_s) * 1000 + 1$_f - 1$up_base_f ))
+}
+
+# 绝对 uptime 毫秒（timestats_select.awk 的 __end 标记给的是绝对值，可能是 3000000250 这类超出 32 位
+# 的字符串）→ 相对同一基点的毫秒。拆字符串取"秒"与"后三位小数"再算差值，不直接拿绝对毫秒参与算术。
+abs_ms_to_rel() {
+  _m=$1
+  case "$_m" in ''|*[!0-9]*) rel_ms=0; return 1 ;; esac
+  while [ ${#_m} -lt 4 ]; do _m="0$_m"; done
+  _as=${_m%???}
+  _af=${_m#"$_as"}
+  _as=${_as#0}; [ -n "$_as" ] || _as=0
+  rel_ms=$(( (_as - up_base_s) * 1000 + 1$_af - 1$up_base_f ))
+  return 0
+}
+
+# 空闲期换基点（1.8.14）：相对毫秒的 32 位上限约 24.85 天，这里在 11.57 天（1e9 ms）就先换，
+# 留一半余量。只在空闲分支（没有读数/统计窗口在途）做；mono_ms 仍是绝对毫秒，CSV 无断档。
+# 换完 now 从 10000 重新起算：所有"距上次检查过了多久"的节拍变量一并归零（0 视为未初始化、下一拍立即重查）。
+REBASE_MS=1000000000
+clock_rebase() {
+  up_base_s=""
+  up_base_f=0
+  now_ms
+  tick=$ms_now
+  fg_checked_at=0
+  collect_checked_at=0
+  pubfail_at=0
+  csv_fail_at=0
+  csv_sz_at=0
+  csv_sz_dl=0
+  csv_sz_hist=0
 }
 
 # 本拍的 wall clock：epoch 秒（心跳内容）/ HH:MM:SS（CSV 行首）/ YYYYMMDD（CSV 文件名）。
@@ -829,9 +881,10 @@ csv_write_fail() {
 csv_append() {
   # v4：末尾两列统一由这里追加，调用方只传前 10 列（含 leave/exit_game/switch 边界行），
   # 保证所有数据行都是 12 列：
-  #   mono_ms = 本拍单调毫秒（now，来自 /proc/uptime，不受系统改时影响）
+  #   mono_ms = 本拍单调毫秒（绝对 uptime 毫秒串，不受系统改时影响）
   #   session = 采集进程会话标识（启动时生成，进程存活期间不变；重启/换脚本就换新值）
-  _line="$1,${now:-0},${SESSION_ID:-}"
+  # 1.8.14：mono_ms 用 now_ms 拼好的绝对毫秒串（不参与 32 位算术）；直接调用（单测）没跑 now_ms 时退回 now
+  _line="$1,${mono_str:-${now:-0}},${SESSION_ID:-}"
   # 日期复用本拍 wall_now 的 wall_day（原来 csv_path/hist_path 各调一次 date + 命令替换）
   if csv_ensure "$LOGDIR/fps-$wall_day.csv"; then
     csv_append_line "$csv_target" "$_line" || { csv_write_fail "Download"; st_csv_err=$(( ${st_csv_err:-0} + 1 )); }
@@ -1160,6 +1213,13 @@ while true; do
         fi
       fi
     fi
+    # 1.8.14：连续运行到 REBASE_MS（约 11.57 天）后，趁空闲把毫秒时钟基点换到当前 uptime，
+    # 避免相对毫秒在 32 位 mksh 上溢出（上限约 24.85 天）。空闲期没有读数/统计窗口在途，
+    # mono_ms 仍是绝对毫秒串，CSV 与 App 都不受影响。
+    if [ "$now" -ge "$REBASE_MS" ]; then
+      echo "$(date +%T) 空闲期时钟换基点：已连续运行 ${now}ms（uptime ${_s:-?}s）" >> "$SLOG"
+      clock_rebase
+    fi
     # 游戏进程都不存在时放慢到 5 秒（启动游戏本身远超 5 秒）；进程在后台仍 2 秒，保证切回不迟钝。
     # proc_found 是 probe_fg 每拍入口清空、命中目标包时置 1 的显式输出（不直接用内部变量 found）。
     if [ "$PIDOF_OK" = "1" ] && [ "$proc_probe_ok" = "1" ] && [ -z "$proc_found" ]; then
@@ -1228,12 +1288,13 @@ while true; do
         awk -v pkg="$TARGET_PKG" -v prev="$prev_arg" -v last="$previd" -v snapout="$SNAPT" -f "$AWK_TS")
   prc=$?
   drc=""
+  dump_raw=""
   dump_at=""
   if [ -n "$res" ]; then
     # shellcheck disable=SC2086  # 故意按空格分词：前三个字段是 __end 标记
     set -- $res
     if [ "${1:-}" = "__end" ] && [ $# -ge 3 ]; then
-      drc=$2; dump_at=$3
+      drc=$2; dump_raw=$3
       shift 3
       res="$*"
     fi
@@ -1250,7 +1311,12 @@ while true; do
   # 差分用"取完快照"的时刻，而不是这一拍的起点：dump 本身要 150–300ms，
   # 用起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高（clamp 的主因）。
   # 标记行里的 uptime 就是 dumpsys 结束时刻；没有标记（awk 提前退出 / 老解析器）时退回当前时刻。
-  [ -n "$dump_at" ] || { now_ms; dump_at=$ms_now; }
+  # 1.8.14：标记给的是绝对毫秒（可能超出 32 位），必须转成与 now_ms 同一基点的相对毫秒再参与算术。
+  if [ -n "$dump_raw" ] && abs_ms_to_rel "$dump_raw"; then
+    dump_at=$rel_ms
+  else
+    now_ms; dump_at=$ms_now
+  fi
   # 1.8.7-B：解析与选层合并成一次 awk（timestats_select.awk）——
   # 它读本拍 dump 与上一拍快照，直接输出选中的图层行，并把本拍候选快照写进 SNAPT。
   # 是否有候选图层看 SNAPT 是否非空（等价于旧流程 timestats 输出非空）。

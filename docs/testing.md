@@ -68,7 +68,7 @@ stdout 是选中的图层一行（十列）：
 
 本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 35 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
 
-shell 侧（319 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
+shell 侧（328 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -101,6 +101,7 @@ shell 侧（319 条，全部不需要网络；其中 6 条 mksh 稳态进程数�
 - 温度列（第 5 列）与来源（第 6 列）：白名单命中 `battery`（27900 → 27，来源 `BAT`）、低温不放大（8500 → 8，旧版会算成 85）、白名单全没命中时退到 `batt_therm`（31500 → 31，仍是 `BAT`）、**有电池节点时 `socd` 不抢**（同机有 `battery` 与 `socd` 时取电池的 27）、**电池节点缺席但 `dumpsys battery` 读得到时用电池温度而不是 CPU 节点**（`31 BAT`）、**电池节点在但读数无效（`-273000` / `0` / 空文件）时继续回退**——`dumpsys battery` 有值就用它（`31 BAT`），它也没有才退 SoC / CPU（`45 CPU`；1.7.11 修）、电池什么都读不到才退 SoC / CPU 并如实标来源（`socd` → `46 SOC`、`cpuss-0` → `45 CPU`）、只有皮肤温度 `skin-msm-therm` 时写 `- -`（不当成任何来源）、精确名没命中时按名字兜底（`cpu-0-0-0` → `45 CPU`、`SoC_therm1` → `47 SOC`）、`0` 与 `-273000` 且没有其他来源时写 `-`；一个 thermal 节点都没有时退 `dumpsys battery`（279 → 27）、它给 0 时写 `-` 且读数仍是六列。假 sysfs 通过 `TEMP_ROOT` 注入，假 `dumpsys battery` 通过 `batt_temp` 文件设值，假 `/proc` 通过 `PROC_ROOT` 注入，都不依赖跑测试那台机器
 - TimeStats 生命周期（1.8.7-C）：假 `dumpsys` 默认 TimeStats 关闭，只有 `-enable` 后才吐图层、`-disable` 后立即停（没开统计就采样的回归会直接 dump 为空）。离开游戏的一次运行：进入时 `-enable`/`-clear` 各一次，退出 `-disable` 恰好一次、之后保持关闭；全程停在游戏前台、结束发 TERM 时 `cleanup` 再关一次；切屏离开再切回：`-disable` 一次，切回重新 `-enable`/`-clear`（共 `-enable`/`-clear` 各 2 次）；`collect=off` 首拍就收摊、`-enable` 0 次、`-disable` 恰好一次；首轮 `dumpsys activity` 被限流/超时（`NO_ACTIVITY`）回退 `fg=-1→1` 时显式 `-enable`/`-clear` 各一次且照常出读数；`/proc` 快路径可用（假 `pidof` + 可读 `oom_score_adj`）时游戏从后台切回，2s 空闲探测在 8 秒模拟时间内首次 dump（10s 节拍会晚到 11s 之后）；启动时游戏未起、第 5 秒才出现且 `PROC_ROOT/self/oom_score_adj` 可读（符号链接到真实 `/proc/self`）时同样在 8 秒内首次 dump；抽出 `cleanup()` 验证自身 PID+持有时 `-disable` 一次并删 pid、PID 被新进程接管时不误关也不动 pid、未持有时只删自己 pid 不关统计
 - 1.8.13 空闲减负：游戏进程在后台时保持 2 秒节拍、进程不存在时连续按 5 秒节拍（第 1006 秒启动的游戏最坏在 1010 秒这一拍被发现）；空闲期 `reset_baseline` 不再每拍 `rm`（启动与离开共 2 次）；长时空闲期间电池节点升温后重新进入游戏，首拍立即重读新温度（不会沿用空闲前的 27℃）。`OverlayService` 的 `setTextIfChanged` 由编译/真机验收覆盖，不进 JVM 单测
+- 1.8.14 时钟溢出（Android mksh 只有 32 位整数）：抽出 `now_ms` 在假时钟上分别取 `2147483.750` 与 `2147484.250`——相对毫秒从 10000 起算、跨过 2147484 秒后是 `10500`（不是溢出成负数的 `秒数*1000`），`mono_str` 仍是绝对毫秒 `2147484250`；模拟时钟从 `3000000.000` 秒（开机约 34.7 天）起跑 12 拍：照常出读数、浮层读数正常、CSV 十二列、`mono_ms` 仍是 3000 秒段的绝对毫秒且单调；`REBASE_MS` 降到 19 秒时离开游戏后的空闲拍（1010s，相对 20000ms）触发一次「空闲期时钟换基点」，切回游戏后照常出读数、`mono_ms` 绝对毫秒全程单调不回退（原版脚本的边界用例与换基点用例会失败；「开机 30 天」端到端在 64 位 shell 上旧代码也能过，是给真机/CI 留的路径覆盖）
 - 1.8.7-B 等价性验证：改前用旧五个 awk 对新脚本做过逐字段 golden 对比（82 组 timestats/选层夹具、1200 组 `fps_delta` 数值与分桶组合、21 组窗口 P95/卡顿/裁剪，覆盖 CRLF、空输入、多包名、重置与混合图层），全部一致后才删除旧实现
 - 停止采集（1.7.9）：`collect.txt` 写 `off` 后，采集侧第一拍就把 `fps.txt` 清成 `-- 0`、`SurfaceFlinger --timestats -disable` 恰好一次、一拍 `-dump` 都没有、日志留一条 `collect=off`，并且**首拍就退出**（不是跑满 30 拍）；文件不存在或写成别的值时照常采集
 - 游戏没起不再空转（1.7.9）：`pidof` 能用但一个 pid 都不给时，全程不出现 `dumpsys activity activities`，浮层仍是 `--`（以前每 10 秒 dump 一次）；`pidof` 查到进程但读不到 `oom_score_adj` 时照旧回退 dumpsys（模拟里走的就是这条）
