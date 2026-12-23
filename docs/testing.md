@@ -128,7 +128,7 @@ shell 侧（348 条，全部不需要网络；其中 6 条 mksh 稳态进程数�
 - 1.8.10 采集热路径减负：`publish()` 改用内建 `echo` + `mvf`（mksh 下内建 `rename`，其它 sh 回退 `mv -f`）+ `umask 022`，external 原地覆盖仅新建时 `chmod 664`——单测直接验证新建后 tmp `644` / external `664`、二次发布原地覆盖权限不变且无 `.tmp` 残留；管道标记（`timestats_select.awk` 先于预过滤识别 `__end <rc> <uptime秒>` 并输出毫秒，带标记与文件输入的选中图层/候选快照逐字节一致，只有标记、`!in_layer` 时也认得出）；`timeout` 非 0（非 124）计入 `dump_err` 而不计 `parse_err`；mksh 稳态进程数（纯内建假环境 40 拍、窗口第 10–34 拍）：读数 `120 120 16 0.0 27 BAT`、每拍外部进程均值 6.32 ≤ 7（1.8.9 基线 16.3）、窗口内 0 次外部 `printf` / `mv` / `chmod`、不生成 `fpsd-dump.tmp`、权限与 CSV 正常
 - 1.8.11 浮层文字定宽与 guard 小项：Java `overlayMinWidth` 断言三档与 `null` 的 `Reading.fpsMinWidthDp`（极简 24 / 标准与图表 64）与 `metaMinWidthDp`（极简 0 / 标准与图表 140）；`OverlayWindowController.applyMode()` 设置两个 `setMinWidth(dp(...))`，`OverlayService.applyModeUi` 切档时调用，标准/图表档第二行无内容时 `INVISIBLE` 占位；guard 既有用例（含去重、TERM 未生效补 KILL、列进程）继续覆盖 `list_daemons` 改内建 `echo` 与主循环单次快照后的行为
 - 1.8.17 TimeStats 持有与重试标记（code review 修复）：`stats_enable` 抽出用例补「调用前已持有（`OWNED0=1`）且本次 `-enable` 失败」→ `ts_owned` 仍为 1、`TSMARK` 仍在（旧实现会被清成 0）；nolayer 30 拍重试开启抽成 `ts_reenable` 单独验证：`-enable` 返回 0 时 `ts_enable_ok/ts_ready/ts_owned` 全 1 且补建 `TSMARK`，返回非 0 时不持有、不建标记、日志记「重新 -enable 失败 rc=…」
-- `sh -n` 语法检查；五个设备端文件不得含 CRLF
+- `sh -n` 语法检查；四个设备端文件不得含 CRLF
 
 Pester 侧（108 条）：
 
@@ -240,6 +240,10 @@ pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，�
 - 直方图窗口与 CSV：对局中 `/data/local/tmp/fpsd-hist.txt` 恰好 10 行、无 `.tmp` 残留；CSV 仍 12 列，P95 与卡顿列随拍刷新（如 `22:43:20,31,60,28.8,ok,0,0,50,33,...`）；`fps.txt` 读数合法（`30 60 33 0.0 33 BAT`），日志无新错误。
 - 单测：1.8.15 的 TimeStats 归属标记与 `state_field` 0 fork 用例并入 1.8.16 基线（见 `tests/shell/run.sh`「1.8.15」段）；1.8.16 直方图统计并入解析器——旧 `hist_stats.awk` 的全部 P95/卡顿/窗口裁剪断言改为通过 `timestats_select.awk`（造最小 dump 与上一拍快照）跑，断言逐条未改；端到端模拟里换层后窗口只剩新图层拍、连续 30 拍后窗口恰 10 行按生产路径（`fpsd-hist.tmp` 提交回 `fpsd-hist.txt`）验证；mksh 稳态模拟每拍外部进程上限从 6.3 收到 4.5（实测约 4.1），CRLF/换行检查随 `hist_stats.awk` 删除少 1 条脚本，总数 346 → 345；Java 518 / Pester 108 / docs 47 未减少。
 
+1.8.17 真机验收（同上 PKG110 / Android 17 / mksh R59，2026-12-24，端口 `192.168.18.240:43229`）：
+- 部署（debug 包覆盖安装 + `start-mobile.ps1` 推 1.8.17 脚本）：App `versionName=1.8.17` / `versionCode=53`、`fpsd.ver=1.8.17`，采集 pid 17669、guard 17705；`overlay.state` 为 `beat=1798045680 attached=1 retry=0 stopping=0 pos=top_left`；`verify-device.ps1 -SkipLifecycle` 6/6 通过（设备在线 / App 已安装 / overlay.state 可读 / 唤醒后心跳前进 / 浮层已挂载 / 读数格式合法）。
+- 两条 `fpsd.sh` TimeStats 修复（`ts_owned` 只增不减、`ts_reenable` 补建 `TSMARK`）仍只有静态 + 单测覆盖，未做真机注入（依赖 `dumpsys` 偶发失败）。
+
 Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己画的系统弹窗，脚本点不了，点完才会有 `moe.shizuku.manager.permission.API_V23` 的授权状态。所以这一条走人工验收（三态降级 / 6 秒内有心跳 / 杀进程 20 秒自恢复 / 关 Shizuku 不崩），口径见 [architecture.md](architecture.md#75-免电脑启动shizuku160)。
 
 ## 文档一致性（`tests/docs/check.ps1`）
@@ -266,7 +270,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 18. 位置命令只走 `WakeReceiver`：`MainActivity` 不许再往服务里塞 `pos`（它是 exported 的 launcher 入口，任何应用都能启动，兼作命令通道等于把"关浮层 / 改位置"开放给第三方），`WakeReceiver` 必须既 `PosFile.save` 落盘、又把 `pos` 转给服务——1.7.10 复查发现、1.7.11 收口，这条防它回潮
 19. `docs/architecture.md` 数据链路那一节写的"N 条单测"必须等于 `tests/java` 的实际用例数——这个数字长期没人回头改，读的人却会拿它当覆盖率依据
 20. `ShizukuBridge` 里那条启动命令的顺序必须保留：`pkill`(TERM) → 等旧 `fpsd` 退出 ≤3 秒（`[ $n -lt 15 ]`）→ `pkill -9` 兜底 → 再确认 ≤1 秒（`[ $m -lt 5 ]`）→ `setsid` 起守护；两个等待上限还得与 `architecture.md` 7.5 的"15 × 0.2 秒""1 秒确认"对得上。这条是 1.7.11 复审的教训：`pkill -9` 被顺手删掉后编译照过、单测全绿，只在真机点「启动采集」时表现为"6 秒没心跳"
-21. PC 端浮窗启动脚本（`tools/pc-overlay/手机帧率显示_启动.ps1`）必须推齐 `scripts/` 下 5 个设备端文件（2 个 sh + 3 个 awk，少一个 `fpsd.sh` 就会在解析器自检处退出），`pkill` / `pgrep` 必须锚定整行（`^sh /data/local/tmp/fpsd\.sh$`，宽匹配会杀掉或数到执行命令的 `sh -c` 自己），README 必须提到 `tools/pc-overlay/`。这条是 2026-12-16 code review 的教训：新脚本只推 2 个脚本、用宽匹配，干净设备上起不来，自检还永远报"运行中"
+21. PC 端浮窗启动脚本（`tools/pc-overlay/手机帧率显示_启动.ps1`）必须是转调 `start-mobile.ps1` 的薄包装：必须出现 `start-mobile.ps1`，且不许自带设备逻辑（`pkill -f` / `pgrep -f` / `am start` / `adb push`），README 必须提到 `tools/pc-overlay/`。`scripts/` 下 4 个设备端文件（2 个 sh + 2 个 awk）与 `pkill` / `pgrep` 锚定整行（`^sh /data/local/tmp/fpsd\.sh$`，宽匹配会杀掉或数到执行命令的 `sh -c` 自己）由 `start-mobile.ps1` 的部署清单一处负责。这条是 2026-12-16 code review 的教训（新脚本只推 2 个脚本、用宽匹配，干净设备上起不来，自检还永远报"运行中"），1.8.12 外审后改成薄包装，设备逻辑只留一处
 22. `tools/`、`tests/` 下所有 `.ps1` 必须以 UTF-8 BOM 开头：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 ANSI 解码中文，直接解析报错（`check.ps1` 与 `migrate-history.ps1` 都踩过，pwsh 7 下却一切正常）
 23. README 与 `tools/pc-overlay/` 脚本清单双向一致：目录里每个 `.ps1` / `.cmd` 都要在 README 里出现，README「PC 端替代方案」一节里点名的 `.ps1` 必须真实存在（防删了旧监视器，文档还留着引用）
 24. 应用内更新（1.8.0）：清单必须有 `INTERNET` / `REQUEST_INSTALL_PACKAGES` 与只读 `UpdateProvider`（`exported=false` + `grantUriPermissions=true`），`AppUpdate` 只允许 https 且用 `parseSha256` 核对下载内容，`UpdateProvider` 只放行 `"r"` 且用 canonical 路径钉死目标；README / `architecture.md` 有说明且 README 不再声称"不申请网络权限"

@@ -9,7 +9,7 @@
     CI 是 64 位 shell，复现不了这个溢出：tests/shell/run.sh 里的"3000000 秒"端到端旧代码也能过，
     真正的 32 位回归只能靠 now_ms 抽取值用例锁住；真机复验用本脚本（把 tests/shell/device-uptime-sim.sh 推上去跑）。
 
-    流程：把 scripts/ 下的 fpsd.sh、三个 awk 与 device-uptime-sim.sh 推到
+    流程：把 scripts/ 下的 fpsd.sh、两个 awk（timestats_select.awk、top_activity.awk）与 device-uptime-sim.sh 推到
     /data/local/tmp/fps-uptime-sim，在手机上用 sh 跑两个时钟各 12 拍，最后清理临时目录。
     只读、不改手机上的采集进程与 App 状态。退出码：0 通过；1 不通过。
 

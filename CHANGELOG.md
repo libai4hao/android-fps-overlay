@@ -2,14 +2,15 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
-## 未发布
+## 1.8.17（2026-12-24）
 
-**Code Review 修复（2026-12-24：导出健壮性 / 历史页状态条 / TimeStats 归属）**
+**Code Review 修复（导出健壮性 / 历史页状态条 / TimeStats 归属）**
 
 - **导出不再静默失败**：历史页导出的后台线程改为只读 `shown` 的快照（此前把主线程 `render()` 会 clear+重填的列表直接交给后台线程，迭代中途可能抛 `ConcurrentModificationException` 把线程打死，用户点了导出既不弹文件选择器也不弹提示）；拼 CSV 阶段抛异常也统一收口成「写入暂存失败」提示。
 - **切换筛选后状态条同步**：点「只看低帧」或切换游戏筛选后，状态条里的「N 局」立即与列表一致（此前只在整页加载完时刷新）。
 - **TimeStats 持有只增不减、重试开启补归属标记**：再次 `-enable` 失败不再清掉此前已开着（还没关掉）的 `ts_owned`；无图层 30 拍重试 `-enable` 成功（`ts_reenable`）同样写 `/data/local/tmp/fpsd.ts_owned`，被 `kill -9` 后下次启动仍能补 `-disable`。
 - **测试**：shell 345 → 348 条（已持有时 `-enable` 失败保留 `ts_owned`/标记、`ts_reenable` 成功补标记与失败只记日志），文档一致性 47 → 50 条（导出快照与 `make()` 收口、`render()` 重设状态条、`ts_owned` 只增不减与重试建标记）；Java 518 / Pester 108 不变。
+- **文档同步**：README / `docs/build.md` / `docs/testing.md` / `docs/architecture.md` / `tools/verify-uptime-sim.ps1` 的「5 个设备端文件（2 sh + 3 awk）」改为「4 个（2 sh + 2 awk）」（1.8.16 已删除 `hist_stats.awk`）；文档一致性第 21 条的说明与 `tests/docs/check.ps1` 实际断言对齐（薄包装转调 `start-mobile.ps1`、不自带设备逻辑）。
 
 ## 1.8.16（2026-12-23）
 

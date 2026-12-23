@@ -27,8 +27,8 @@
      19. architecture.md 里"N 条单测"必须等于 tests/java 的实际用例条数
      20. Shizuku 启动命令里 TERM → 等 3 秒 → KILL 兜底 → 确认 1 秒 → 起守护的顺序，
          与两个等待上限都必须保留，且与 architecture.md 7.5 的数字一致
-     21. PC 端浮窗启动脚本（tools/pc-overlay/手机帧率显示_启动.ps1）必须推齐 scripts/ 下
-         5 个设备端文件、pkill/pgrep 必须锚定整行，README 必须提到 tools/pc-overlay
+     21. PC 端浮窗启动脚本（tools/pc-overlay/手机帧率显示_启动.ps1）必须是转调 start-mobile.ps1
+         的薄包装（不许自带 pkill/pgrep/am start/adb push 设备逻辑），README 必须提到 tools/pc-overlay
      22. tools/、tests/ 下所有 .ps1 必须以 UTF-8 BOM 开头（Windows PowerShell 5.1 读无 BOM 的
           UTF-8 会按 ANSI 解码，中文乱码后直接解析报错）
      23. tools/pc-overlay/ 目录里的每个 .ps1/.cmd 都要在 README 里出现，README「PC 端替代方案」

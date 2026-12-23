@@ -412,7 +412,7 @@ app/res/values/colors.xml       ic_launcher_background = #10151B
 
 构建侧因此多了一步 `aapt2 compile --dir app\res -o build\res.zip`，link 时把 `res.zip` 与清单一起传进去（没有 `res/` 时退化为只打清单，与 1.4.8 及更早一致）。图标都是位图，不需要 `aapt2` 生成 `R` 类，Java 侧也没有引用资源 id 的地方。
 
-**assets 与依赖（1.6.0）**：`scripts/` 里的 2 个 shell + 3 个 awk（1.8.7-B 合并后）在构建时复制到 `build/assets/`，`aapt2 link` 追加 `-A`。仓库里只有 `scripts/` 一份真值，避免"手机跑的是哪一版脚本"说不清。
+**assets 与依赖（1.6.0）**：`scripts/` 里的 2 个 shell + 2 个 awk（1.8.7-B 合并后，1.8.16 再并入 `hist_stats.awk`）在构建时复制到 `build/assets/`，`aapt2 link` 追加 `-A`。仓库里只有 `scripts/` 一份真值，避免"手机跑的是哪一版脚本"说不清。
 
 资产刻意**平铺在 assets 根下**：Windows 版 aapt2 会用反斜杠拼子目录，打出 `assets/scripts\fpsd.sh` 这种条目名，`AssetManager.open("scripts/fpsd.sh")` 打不开，而 Linux/CI 上又是正斜杠——两边包内容还不一致。平铺之后没有分隔符可拼，两个平台同名。
 
