@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（43 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（50 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -741,7 +741,7 @@ Check '不抢焦点防冻结（1.8.4）：OverlayService 导出+DUMP、无读数
 # 离开只 -disable 一次；collect=off 只关一次；cleanup 只在仍持有且 PIDF 指向自己时才关。
 $lifeOk = ($fpsd -match '(?m)^stats_enable\(\)') -and
           ($fpsd -notmatch '(?m)^timeout 5 dumpsys SurfaceFlinger --timestats -enable') -and
-          ($fpsd -match 'ts_owned=\$ts_enable_ok') -and
+          ($fpsd -match 'if \[ "\$ts_enable_ok" = "1" \]; then ts_owned=1; fi') -and
           ($fpsd -match '(?s)cleanup\(\) \{.*?cat "\$PIDF".*?ts_owned.*?stats_disable') -and
           ($fpsd -match 'proc_probe_ok=1') -and
           ($fpsd -match 'probe_every=2000') -and
@@ -910,6 +910,33 @@ $histDirect = $histAct -match 'CsvExport\.start\(this,\s*\w+,\s*HistoryStore\.'
 $csvNoThread = $csvExp -notmatch '(?s)new Thread\(.*?stage\('
 Check '导出 CSV 在后台线程渲染与落盘（HistoryActivity 不再直接拼串传给 start）' $exportOffUi `
     "HistoryActivity 直接传串=$histDirect CsvExport 无线程=$csvNoThread"
+
+# 1.8.17：后台线程只读 shown 的快照（shown 由主线程 render() clear+重填，直接传会并发修改），
+# make() 阶段抛异常也必须收口成 staged=false，否则 csv-export 线程静默死掉、点了导出没反应。
+$exportSnap = ($histAct -match 'new ArrayList<HistoryStore\.Session>\(shown\)') -and
+              ($histAct -match 'HistoryStore\.detailCsv\(snap,') -and
+              ($histAct -match 'HistoryStore\.summaryCsv\(snap\)') -and
+              ($histAct -notmatch 'HistoryStore\.(detailCsv|summaryCsv)\(shown')
+$csvTryMake = $csvExp -match '(?s)try \{\s*ok = stage\(a, text\.make\(\)\);'
+Check 'CSV 导出：后台线程只读 shown 快照，make() 异常收口为 staged=false' ($exportSnap -and $csvTryMake) `
+    "快照=$exportSnap make 包 try=$csvTryMake"
+
+# 1.8.17：切换筛选也走 render()，状态条「N 局」要在 render() 末尾重设并沿用上次的 collecting
+$renderBody = [regex]::Match($histAct, '(?s)private void render\(\) \{.*?\n    \}').Value
+$stFresh = ($renderBody -match 'status\.setText\(statusText\(lastCollecting\)\)') -and
+           ($histAct -match 'lastCollecting = r\.collecting')
+Check '历史页 render() 末尾重设状态条（切换筛选后 N 局同步）' $stFresh `
+    "render 内刷新=$($renderBody -match 'status\.setText')"
+
+# 1.8.17：TimeStats 持有只增不减（再次 -enable 失败不能清掉此前已开着的持有）；
+# nolayer 重试开启成功要补归属标记（进入那拍 -enable 失败时没建过，kill -9 后靠它补 -disable）。
+$tsOwnGrow = ($fpsd -match 'if \[ "\$ts_enable_ok" = "1" \]; then ts_owned=1; fi') -and
+             ($fpsd -notmatch 'ts_owned=\$ts_enable_ok')
+$reBody = [regex]::Match($fpsd, '(?s)ts_reenable\(\) \{.*?\n\}').Value
+$reMark = ($reBody -match 'ts_owned=1; ts_ready=1') -and ($reBody -match ': > "\$TSMARK"') -and
+          ($fpsd -match '(?m)^\s+ts_reenable$')
+Check 'fpsd TimeStats：ts_owned 只增不减，nolayer 重试成功补归属标记' ($tsOwnGrow -and $reMark) `
+    "只增不减=$tsOwnGrow 重试建标记=$reMark"
 
 Write-Host ''
 if ($failed -gt 0) {

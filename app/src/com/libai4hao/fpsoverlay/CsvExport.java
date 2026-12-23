@@ -89,7 +89,15 @@ final class CsvExport {
     static void startAsync(final Activity a, final String name, final Text text) {
         new Thread(new Runnable() {
             public void run() {
-                final boolean staged = stage(a, text.make());
+                // make() 也要兜住：拼串阶段抛异常（如并发修改）若逃出线程，staged 回调永远不到，
+                // 用户点了导出既不弹选择器也不弹提示；这里按"写入暂存失败"统一收口。
+                boolean ok;
+                try {
+                    ok = stage(a, text.make());
+                } catch (Throwable t) {
+                    ok = false;
+                }
+                final boolean staged = ok;
                 a.runOnUiThread(new Runnable() {
                     public void run() {
                         if (!staged) {

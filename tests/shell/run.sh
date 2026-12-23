@@ -804,7 +804,8 @@ eq 'cleanup：pid 已被新进程接管时不误关 TimeStats、不动 pid' 'pid
 eq 'cleanup：未持有统计时只删自己的 pid、不 -disable' 'pid=gone tsmark=keep disable=0 ' "$(cleanup_case self 0)"
 
 # 1.8.9：TimeStats 开启/清零按 dumpsys 的返回码记账，不再"命令发出去了就算持有"。
-# 参数：$1 = -enable 退出码，$2 = -clear 退出码；输出 enable_ok clear_ok ready owned exit_cleared 日志行数
+# 参数：$1 = -enable 退出码，$2 = -clear 退出码，$3 = 调用前是否已持有（默认 0）；
+# 输出 enable_ok clear_ok ready owned exit_cleared 标记存在 日志行数
 te_fn=$(sed -n '/^stats_enable()/,/^}/p' "$root/scripts/fpsd.sh")
 ts_rc_case() {
     d=$(mktemp -d); mkdir -p "$d/bin"
@@ -822,10 +823,11 @@ esac
 exit 0
 FAKE
     chmod +x "$d/bin/timeout" "$d/bin/dumpsys"
-    ( cd "$d" && TSMARK="$d/tsmark" ENABLE_RC="$1" CLEAR_RC="$2" SLOG="$d/slog" PATH="$d/bin:$PATH" sh -c '
+    ( cd "$d" && TSMARK="$d/tsmark" ENABLE_RC="$1" CLEAR_RC="$2" OWNED0="${3:-0}" SLOG="$d/slog" PATH="$d/bin:$PATH" sh -c '
 '"$te_fn"'
-ts_owned=0; ts_enable_ok=0; ts_clear_ok=0; ts_ready=0; exit_cleared=1; idle_published=1
+ts_owned="$OWNED0"; ts_enable_ok=0; ts_clear_ok=0; ts_ready=0; exit_cleared=1; idle_published=1
 : > "$SLOG"
+[ "$OWNED0" = "1" ] && : > "$TSMARK"
 stats_enable
 printf "%s %s %s %s %s " "$ts_enable_ok" "$ts_clear_ok" "$ts_ready" "$ts_owned" "$exit_cleared"
 [ -f "$TSMARK" ] && printf "1 " || printf "0 "
@@ -835,6 +837,37 @@ grep -c "TimeStats 部分失败" "$SLOG" || true' ) 2>/dev/null
 eq 'TimeStats 状态：enable/clear 都成功才全 1，并重置 exit_cleared' '1 1 1 1 0 1 0' "$(ts_rc_case 0 0)"
 eq 'TimeStats 状态：-enable 失败不算持有/就绪，写部分失败日志' '0 1 0 0 0 0 1' "$(ts_rc_case 1 0)"
 eq 'TimeStats 状态：-clear 失败仍可就绪并持有（开启成功），单独记日志' '1 0 1 1 0 1 1' "$(ts_rc_case 0 1)"
+# 1.8.17：此前已持有（上一局 -disable 失败 / A→B 切换二次开启）时，本次 -enable 失败不能清零 ts_owned，
+# 否则离开与 cleanup 都不再 -disable，统计一直开着。
+eq 'TimeStats 持有：此前已持有且本次 -enable 失败时不清 ts_owned、保留归属标记' '0 1 0 1 0 1 1' "$(ts_rc_case 1 0 1)"
+
+# 1.8.17：nolayer 30 拍后的重试开启抽成 ts_reenable：成功要记持有并补归属标记（进入那拍 -enable 失败时没建过），
+# 失败只写日志、不持有不建标记。输出 enable_ok ready owned 标记存在 失败日志行数
+re_fn=$(sed -n '/^ts_reenable()/,/^}/p' "$root/scripts/fpsd.sh")
+ts_re_case() {
+    d=$(mktemp -d); mkdir -p "$d/bin"
+    cat > "$d/bin/timeout" <<'FAKE'
+#!/bin/sh
+shift
+exec "$@"
+FAKE
+    cat > "$d/bin/dumpsys" <<'FAKE'
+#!/bin/sh
+exit "$ENABLE_RC"
+FAKE
+    chmod +x "$d/bin/timeout" "$d/bin/dumpsys"
+    ( cd "$d" && TSMARK="$d/tsmark" ENABLE_RC="$1" SLOG="$d/slog" PATH="$d/bin:$PATH" sh -c '
+'"$re_fn"'
+ts_owned=0; ts_enable_ok=0; ts_ready=0
+: > "$SLOG"
+ts_reenable
+printf "%s %s %s " "$ts_enable_ok" "$ts_ready" "$ts_owned"
+[ -f "$TSMARK" ] && printf "1 " || printf "0 "
+grep -c "重新 -enable 失败" "$SLOG" || true' ) 2>/dev/null
+    rm -rf "$d"
+}
+eq 'TimeStats 重试：nolayer 重试 -enable 成功记持有并补归属标记' '1 1 1 1 0' "$(ts_re_case 0)"
+eq 'TimeStats 重试：nolayer 重试 -enable 失败只写日志、不持有不建标记' '0 0 0 0 1' "$(ts_re_case 1)"
 
 # -enable 失败：进入、离开、cleanup 都不应替别的使用者 -disable；第 30 拍 nolayer 回退重试也要看返回码
 sim_setup tsenablefail

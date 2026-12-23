@@ -65,6 +65,8 @@ public class HistoryActivity extends Activity {
     private int loadSeq = 0;
     /** 部分文件没读出来时的提示语（null = 全部读到），状态条上要一直看得见 */
     private String partialNote = null;
+    /** 上次加载回调里采集是否在运行；render() 重设状态条时沿用，不再 fork 一次读数 */
+    private boolean lastCollecting = false;
 
     private TextView status;
     private TextView dateBtn;
@@ -354,10 +356,10 @@ public class HistoryActivity extends Activity {
                 }
                 // 选中的游戏在新区间里没有了就退回"全部"
                 if (pkgFilter.length() > 0 && !r.pkgs().contains(pkgFilter)) pkgFilter = "";
+                lastCollecting = r.collecting;
                 render();
                 // 成功回调之后再记「已加载到哪个 stamp」：请求被取消时不再假装读过了
                 loadedStamp = HistorySource.stamp(HistoryActivity.this, fromAt, toAt);
-                status.setText(statusText(r.collecting));
             }
         });
     }
@@ -383,6 +385,8 @@ public class HistoryActivity extends Activity {
                 ? "这段时间还没有历史数据。\n进游戏跑一局，回来就能看到。"
                 : "当前筛选下没有对局（试试关掉「只看低帧」）");
         empty.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
+        // 切换筛选也会走这里：状态条里的"N 局"必须跟 shown 同步，不能只在整页加载完时才刷
+        status.setText(statusText(lastCollecting));
     }
 
     private String dateLabel() {
@@ -437,8 +441,12 @@ public class HistoryActivity extends Activity {
         String tag = from.equals(to) ? from : from + "-" + to;
         String name = "fps-" + pkgTag() + "-" + tag + (lowOnly ? "-low" : "") + ".csv";
         // 拼 CSV 与落盘都挪到后台线程：全量导出几千行，同步拼会卡住主线程
+        // 后台线程只读快照：shown 由主线程 render() clear+重填，直接传会在迭代中途抛
+        // ConcurrentModificationException，导出线程静默死掉、什么都不弹（1.8.17 修）
+        final List<HistoryStore.Session> snap = new ArrayList<HistoryStore.Session>(shown);
+        final boolean low = lowOnly;
         CsvExport.startAsync(this, name, new CsvExport.Text() {
-            public String make() { return HistoryStore.detailCsv(shown, lowOnly); }
+            public String make() { return HistoryStore.detailCsv(snap, low); }
         });
     }
 
@@ -448,9 +456,10 @@ public class HistoryActivity extends Activity {
             return;
         }
         // 文件名与明细导出同一套：带游戏筛选标签与 -low 后缀，不同筛选导出的汇总不再同名互盖
+        final List<HistoryStore.Session> snap = new ArrayList<HistoryStore.Session>(shown);
         CsvExport.startAsync(this, HistoryStore.summaryName(from, to, pkgTag(), lowOnly),
                 new CsvExport.Text() {
-                    public String make() { return HistoryStore.summaryCsv(shown); }
+                    public String make() { return HistoryStore.summaryCsv(snap); }
                 });
     }
 

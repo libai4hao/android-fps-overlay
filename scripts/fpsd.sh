@@ -750,10 +750,11 @@ next_stamp() {
 # 1.8.9：拆分状态，不再把“命令发出去了”当成成功——
 #   ts_enable_ok  最近一次 -enable 返回 0（本进程确实把统计打开）
 #   ts_clear_ok   最近一次 -clear 返回 0（累计记录清掉了）
-#   ts_ready      = ts_enable_ok：统计确认已开启、可以用于计算（观察值，不拦截采样：
+#   ts_ready      = ts_enable_ok：本次统计确认已开启、可以用于计算（观察值，不拦截采样：
 #                 有的 ROM 上 -enable 即使返回非 0，统计也可能本来就被别人开着）
-#   ts_owned      = ts_enable_ok：本进程成功开启过，离开/cleanup 才由本进程负责 -disable；
-#                 开启失败说明没改变系统状态，不能替别的使用者去关。
+#   ts_owned      持有状态（只增不减）：本进程成功开启过、还没关掉，离开/cleanup 才由本进程负责
+#                 -disable；再次 stats_enable 时 -enable 失败也不清零（此前已开着，不能当作
+#                 "没改变系统状态"），只有 stats_disable 成功才归零。
 # 注意：SurfaceFlinger TimeStats 是系统级共享统计资源。ts_owned 与 PIDF 租约只能说明本进程
 # 自己的采集生命周期，**不是系统资源独占锁**：别的 FPS 工具同时在跑时，本脚本的 -clear /
 # -disable 仍可能影响它们，反之亦然。产品说明与排障文档都按这个事实写。
@@ -769,9 +770,11 @@ stats_enable() {
   timeout 5 dumpsys SurfaceFlinger --timestats -clear >/dev/null 2>&1
   _ts_rc2=$?
   if [ "$_ts_rc2" = "0" ]; then ts_clear_ok=1; fi
-  ts_owned=$ts_enable_ok
   ts_ready=$ts_enable_ok
-  # 归属标记跟着"本进程确实把统计打开了"走：kill -9 时留给下次启动补 -disable
+  # 归属只增不减：只有本次 -enable 成功才置 1；失败时保留旧值——上一局离开 -disable 失败、
+  # 或 A→B 切换时二次 -enable 超时，统计其实还开着，清零后离开与 cleanup 都不会再 -disable。
+  if [ "$ts_enable_ok" = "1" ]; then ts_owned=1; fi
+  # 归属标记跟着"本进程持有统计"走：kill -9 时留给下次启动补 -disable
   [ "$ts_owned" = "1" ] && : > "$TSMARK" 2>/dev/null
   if [ "$ts_enable_ok" != "1" ] || [ "$ts_clear_ok" != "1" ]; then
     echo "$(date +%T) TimeStats 部分失败：-enable rc=$_ts_rc（ok=$ts_enable_ok） -clear rc=$_ts_rc2（ok=$ts_clear_ok）" >> "$SLOG"
@@ -793,6 +796,20 @@ stats_disable() {
     return 0
   fi
   return 1
+}
+
+# 无图层 30 拍后的重试开启。成功同样记为本进程持有并补归属标记：进入那拍 -enable 可能失败
+# 没建过标记，这里成功了却不建，kill -9 后下次启动就看不到标记、不会补 -disable。
+ts_reenable() {
+  timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
+  _ts_rc=$?
+  if [ "$_ts_rc" = "0" ]; then
+    ts_enable_ok=1; ts_owned=1; ts_ready=1
+    : > "$TSMARK" 2>/dev/null
+  else
+    echo "$(date +%T) 重新 -enable 失败 rc=$_ts_rc" >> "$SLOG"
+  fi
+  return 0
 }
 
 # 换到另一款目标游戏（A → B，中间没经过桌面）：这不是"切屏回来"，而是新的一局。
@@ -1580,13 +1597,7 @@ while true; do
     st_nolayer=$((st_nolayer + 1))
     if [ $((nolayer % 30)) -eq 0 ]; then
       echo "$(date +%T) 前台是 ${fg_pkg:-$PKG_DEFAULT} 但 timestats 里没有它的 SurfaceView（已连续 ${nolayer} 拍），重新 -enable" >> "$SLOG"
-      timeout 5 dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1
-      _ts_rc=$?
-      if [ "$_ts_rc" = "0" ]; then
-        ts_enable_ok=1; ts_owned=1; ts_ready=1
-      else
-        echo "$(date +%T) 重新 -enable 失败 rc=$_ts_rc" >> "$SLOG"
-      fi
+      ts_reenable
     fi
   fi
 

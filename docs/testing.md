@@ -69,7 +69,7 @@ stdout 是选中的图层一行（十列）：
 
 本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 35 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
 
-shell 侧（345 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
+shell 侧（348 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -127,6 +127,7 @@ shell 侧（345 条，全部不需要网络；其中 6 条 mksh 稳态进程数�
 - 1.8.9 采集侧减负与观测修正：`csv_ensure` 表头核对缓存（首次/换日新路径新建或核对，常规拍命中缓存不读首行，外部改成老表头要等分钟级大小检查复核后才留档重建）；TimeStats 状态按返回码记账（抽出 `stats_enable` 验证 enable/clear 都成功才全 1、`-enable` 失败不算持有/就绪、`-clear` 失败仍就绪；主循环里 `-enable` 失败写"部分失败"日志且离开与 cleanup 都不 `-disable`、nolayer 30 拍回退重试失败也记日志；`-clear` 失败照常出读数、离开正常 `-disable`；`-disable` 失败保留持有、cleanup 再试一次并写日志）
 - 1.8.10 采集热路径减负：`publish()` 改用内建 `echo` + `mvf`（mksh 下内建 `rename`，其它 sh 回退 `mv -f`）+ `umask 022`，external 原地覆盖仅新建时 `chmod 664`——单测直接验证新建后 tmp `644` / external `664`、二次发布原地覆盖权限不变且无 `.tmp` 残留；管道标记（`timestats_select.awk` 先于预过滤识别 `__end <rc> <uptime秒>` 并输出毫秒，带标记与文件输入的选中图层/候选快照逐字节一致，只有标记、`!in_layer` 时也认得出）；`timeout` 非 0（非 124）计入 `dump_err` 而不计 `parse_err`；mksh 稳态进程数（纯内建假环境 40 拍、窗口第 10–34 拍）：读数 `120 120 16 0.0 27 BAT`、每拍外部进程均值 6.32 ≤ 7（1.8.9 基线 16.3）、窗口内 0 次外部 `printf` / `mv` / `chmod`、不生成 `fpsd-dump.tmp`、权限与 CSV 正常
 - 1.8.11 浮层文字定宽与 guard 小项：Java `overlayMinWidth` 断言三档与 `null` 的 `Reading.fpsMinWidthDp`（极简 24 / 标准与图表 64）与 `metaMinWidthDp`（极简 0 / 标准与图表 140）；`OverlayWindowController.applyMode()` 设置两个 `setMinWidth(dp(...))`，`OverlayService.applyModeUi` 切档时调用，标准/图表档第二行无内容时 `INVISIBLE` 占位；guard 既有用例（含去重、TERM 未生效补 KILL、列进程）继续覆盖 `list_daemons` 改内建 `echo` 与主循环单次快照后的行为
+- 1.8.17 TimeStats 持有与重试标记（code review 修复）：`stats_enable` 抽出用例补「调用前已持有（`OWNED0=1`）且本次 `-enable` 失败」→ `ts_owned` 仍为 1、`TSMARK` 仍在（旧实现会被清成 0）；nolayer 30 拍重试开启抽成 `ts_reenable` 单独验证：`-enable` 返回 0 时 `ts_enable_ok/ts_ready/ts_owned` 全 1 且补建 `TSMARK`，返回非 0 时不持有、不建标记、日志记「重新 -enable 失败 rc=…」
 - `sh -n` 语法检查；五个设备端文件不得含 CRLF
 
 Pester 侧（108 条）：
@@ -243,7 +244,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 43 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 50 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -288,6 +289,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 41. 1.8.9：CSV 表头核对缓存与双目标独立大小检查（`csv_hdr_dl`/`csv_hdr_hist`、`csv_sz_dl`/`csv_sz_hist`）、发布成败分路径计数（`pub_tmp_ok` / `pub_ext_ok` / `pub_all_fail`）、TimeStats 状态按返回码记账（`ts_enable_ok` / `ts_clear_ok` / `ts_ready` / `stats_disable`）；`architecture.md` / `data-format.md` 写明 TimeStats 是共享资源不是独占锁与 `stat` 行新字段；shell 单测覆盖表头缓存、history 独立换号、两路发布都失败计数、`-enable` / `-clear` / `-disable` 失败分支
 42. 1.8.10 采集热路径减负：`fpsd.sh` 必须有 `umask 022`、`mvf()`（mksh `KSH_VERSION` + `rename` 优先）、内建 `echo` 发布 `/data/local/tmp` 与 external 两份读数、CSV/心跳不再 `printf`、不再出现 `DUMPT` / `printf --`、`__end $_drc` 管道标记与 `mvf "$SNAPT" "$SNAP"`；`timestats_select.awk` 先识别 `/^__end /` 再预过滤 `!in_layer && !/^[ld]/ { next }`、`END` 开头输出 `if (has_end) print "__end", end_rc, end_ms`；`ci.yml` 装 `mksh`；shell 单测含 `__end` 管道标记用例与 mksh 稳态每拍外部进程 ≤ 7 用例；`architecture.md` / `data-format.md`（不再列 `fpsd-dump.tmp`、写明 `__end`）/ `testing.md` 同步
 43. 1.8.11 浮层定宽与 guard 小项：`Reading` 有 `FPS_MIN_WIDTH_MINIMAL_DP = 24` / `FPS_MIN_WIDTH_WITH_HZ_DP = 64` / `META_MIN_WIDTH_DP = 140` 与 `fpsMinWidthDp` / `metaMinWidthDp`；`OverlayWindowController` 有 `applyMode(String mode)` 并设两个 `setMinWidth(dp(...))`，`OverlayService.applyModeUi` 调 `win.applyMode(mode)`、第二行无内容时为 `View.INVISIBLE`；`Tests.java` 有 `overlayMinWidth()`；`fpsd_guard.sh` 不再出现 `printf`，主循环有 `daemons=$(list_daemons)` 单次快照；`architecture.md` / `testing.md` 含 1.8.11 说明
+44. 1.8.17 code review 修复：历史页导出在后台线程只读 `shown` 快照（`new ArrayList<HistoryStore.Session>(shown)`，`detailCsv(snap, low)` / `summaryCsv(snap)`，不再把 `shown` 直接传进后台线程）且 `CsvExport.startAsync` 用 try/catch 包住 `text.make()` 收口为 `staged=false`；`HistoryActivity.render()` 末尾重设状态条（`status.setText(statusText(lastCollecting))`）且加载回调把 `r.collecting` 记入 `lastCollecting`；`fpsd.sh` 的 `ts_owned` 只增不减（`if [ "$ts_enable_ok" = "1" ]; then ts_owned=1; fi`，不再出现 `ts_owned=$ts_enable_ok`），`ts_reenable()` 重试成功写 `TSMARK` 且主循环调用它
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 
