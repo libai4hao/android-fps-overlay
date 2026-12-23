@@ -160,12 +160,14 @@ tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
   export-logs.ps1 / .cmd     导出 CSV 并汇总
   keepalive.ps1 / .cmd       电脑侧看门狗：采集进程被 ROM 清掉时自动拉起
   verify-device.ps1 / .cmd   设备侧回归冒烟：心跳、挂载、关闭不复活、再拉起恢复
+  verify-uptime-sim.ps1 / .cmd 真机 32 位复验：手机 mksh 上用 1000s / 3000000s 假时钟跑真实 fpsd.sh（1.8.14）
   install-apk.ps1 / .cmd     装包并保住数据：能覆盖就覆盖，换签名时自动备份/恢复 files/
   update.ps1 / .cmd          一条命令更新：取最新 Release 覆盖安装，装完自检权限与配置
   publish-lanzou.ps1 / .cmd  发版后把 Release 资产镜像到蓝奏云，链接回写 Release 正文
   pc-overlay/     PC 端独立浮窗与一键部署（不装 App，只经 adb 读 timestats；见"PC 端替代方案"）
 tests/          单测（不需要真机）
   shell/run.sh            awk/sh：解析、钳制、丢弃、换行、跨端读数契约
+  shell/device-uptime-sim.sh 设备端假时钟 harness（由 tools/verify-uptime-sim.ps1 推到手机跑）
   powershell/*.Tests.ps1  Pester：设备选择、日志汇总、路径探测、浮层启动分类
   java/src/.../Tests.java Java 纯函数：帧时间/卡顿/温度列、颜色分档、目录回退、pos.txt 与 mode.txt 原子写、pos 白名单、历史切局与导出文件名、更新/生命周期状态机
   contracts/              跨端共享夹具（读数选择 TSV）

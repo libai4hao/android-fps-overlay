@@ -385,12 +385,20 @@ abs_ms_to_rel() {
   _af=${_m#"$_as"}
   _as=${_as#0}; [ -n "$_as" ] || _as=0
   rel_ms=$(( (_as - up_base_s) * 1000 + 1$_af - 1$up_base_f ))
+  # 标记早于基点（uptime 倒退、或拿到换基点前的旧标记）时钳到 0：调用方按无效时间窗处理，不把负数带进统计
+  [ "$rel_ms" -lt 0 ] && rel_ms=0
   return 0
 }
 
 # 空闲期换基点（1.8.14）：相对毫秒的 32 位上限约 24.85 天，这里在 11.57 天（1e9 ms）就先换，
 # 留一半余量。只在空闲分支（没有读数/统计窗口在途）做；mono_ms 仍是绝对毫秒，CSV 无断档。
 # 换完 now 从 10000 重新起算：所有"距上次检查过了多久"的节拍变量一并归零（0 视为未初始化、下一拍立即重查）。
+# 需要重置的节拍变量清单（新增"存 now/ms_now 再拿 now 相减"的变量时同步加到这里）：
+#   tick / fg_checked_at / collect_checked_at / pubfail_at / csv_fail_at / csv_sz_at / csv_sz_dl / csv_sz_hist
+# 不需要重置的（已逐个核对）：
+#   st_t0 / td0 / parse_end / pub_start —— 拍内临时量，跨拍不留值；
+#   st_at / prevt —— 离开游戏时 stat_flush 已刷窗口、reset_baseline 已清 0，进入空闲分支时本就是 0；
+#   stallprobe / just_resumed —— 布尔标志，不是时间戳；wall_* / last_stamp 来自 date，与 uptime 基点无关。
 REBASE_MS=1000000000
 clock_rebase() {
   up_base_s=""
