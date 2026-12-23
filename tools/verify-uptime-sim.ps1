@@ -51,7 +51,6 @@ $files = @(
     'scripts\fpsd.sh',
     'scripts\timestats_select.awk',
     'scripts\top_activity.awk',
-    'scripts\hist_stats.awk',
     'tests\shell\device-uptime-sim.sh'
 )
 

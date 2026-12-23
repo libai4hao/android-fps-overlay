@@ -840,7 +840,7 @@ $hotOk = ($fpsd -match '(?m)^umask 022') -and
          ($tsAwk -match 'if \(has_end\) print "__end", end_rc, end_ms') -and
          ($ciYml -match 'mksh') -and
          ($shellTest.Contains('管道标记：__end 在预过滤前识别并换算成毫秒')) -and
-         ($shellTest.Contains('mksh 模拟：稳态每拍外部进程 ≤ 7')) -and
+         ($shellTest.Contains('mksh 模拟：稳态每拍外部进程 ≤ 4.5')) -and
          ($shellTest.Contains('mksh 模拟：稳态窗口里没有外部 printf / mv / chmod')) -and
          ($arch -match '1\.8\.10') -and ($arch -match '内建 `echo`') -and ($arch -match '__end') -and
          ($dataFmt -notmatch 'fpsd-dump\.tmp') -and ($dataFmt -match '__end') -and

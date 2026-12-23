@@ -1,11 +1,18 @@
 # 解析一次 `dumpsys SurfaceFlinger --timestats -dump` 快照，并直接从候选图层里挑出"正在出帧"的那一层。
 #
 # 用法：awk -v pkg=<目标包名，可空格分隔多个> [-v prev=<上一拍快照文件>] [-v last=<上次选中的图层id>] \
-#           [-v snapout=<本拍快照写出文件>] -f timestats_select.awk < snapshot.txt
+#           [-v snapout=<本拍快照写出文件>] \
+#           [-v hist=<直方图窗口文件> -v histtmp=<裁剪后的新窗口写这里> -v histmax=<窗口行数> -v histid=<窗口归属图层>] \
+#           -f timestats_select.awk < snapshot.txt
 # 输出：选中图层一行（十列，字段含义与 select_layer 一致）：
 #   <图层id> <总帧数> <刷新率:帧数,...> <合并 averageFPS> <droppedFrames> <帧差|-> <该图层上一拍的分桶|->
 #   <上一拍 dropped|-> <p2p 直方图|-> <d2p 直方图|->
 #   没有候选图层时不输出任何内容。
+# 1.8.16：带上 hist 参数时，在选中图层行后面再附五列直方图统计
+#   <帧间隔P95|-> <上屏延迟P95|-> <卡顿帧|-> <本秒新增帧|-> <基准ms|->
+#   （规则与原 hist_stats.awk 完全一致：读 hist 里已有的窗口行，把本拍 `<图层id> <p2p> <d2p>` 接在后面、
+#   裁到最近 histmax 行写进 histtmp；是否把 histtmp 提交回 hist 由 fpsd.sh 决定——只有这一拍出了合法
+#   读数才提交，保证"无效拍不进窗口"与旧流程一致）。不传 hist 时输出仍是十列，旧夹具用例不受影响。
 # 1.8.10 管道模式：fpsd.sh 把 dump 直接管道进本脚本，在 dump 结束后补一行 `__end <rc> <uptime秒>`。
 # 若输入里有这一行，在 END 最前面原样输出 `__end <rc> <结束毫秒>`（供 shell 解析退出码与结束时刻）；
 # 没有这一行的文件输入行为完全不变（fixture 单测不受影响）。
@@ -54,6 +61,9 @@
 !in_layer && !/^[ld]/ { next }
 
 BEGIN {
+    if (histmax == "") histmax = 10
+    histmax += 0
+    if (histmax < 1) histmax = 1
     if (pkg == "") {
         pkg_re = "^$"
     } else {
@@ -89,6 +99,148 @@ BEGIN {
 }
 
 # 把 `0ms=0 1ms=0 16ms=2692 ...` 里的非零桶并进累计表 H[id,kind,bucket]。
+# 1.8.16：直方图统计（原 hist_stats.awk：P95 + 本秒卡顿帧 + 窗口裁剪）并进同一次 awk。
+# 真机实测（PKG110/Android 17/mksh R59）单独起第二个 awk 每次约 25ms 实时，其中约 22ms 是
+# one-true-awk 进程启动本身、算法只占约 3.8ms——合并后每拍只启动一次 awk，省掉一个进程。
+# 下面的 h_pct / h_wmedian / h_parse 与 hist_stats.awk 算法逐条一致，口径注释见 docs/architecture.md。
+function h_parse(s, arr,   n, i, kv, x) {
+    n = split(s, kv, ",")
+    for (i = 1; i <= n; i++) {
+        split(kv[i], x, ":")
+        if (x[2] + 0 > 0) arr[x[1] + 0] = x[2] + 0
+    }
+}
+
+function h_pct(first, last,   fa, la, k, d, tot, keys, nk, i, j, t, cum) {
+    if (first == "-" || last == "-" || first == "" || last == "") return "-"
+    h_parse(first, fa)
+    h_parse(last, la)
+
+    tot = 0
+    nk = 0
+    for (k in la) {
+        d = la[k] - ((k in fa) ? fa[k] : 0)
+        if (d < 0) return "-"
+        if (d > 0) { keys[nk++] = k + 0; tot += d }
+    }
+    for (k in fa) {
+        if (k in la) continue
+        if (fa[k] + 0 > 0) return "-"
+    }
+    if (tot < 20) return "-"
+
+    for (i = 1; i < nk; i++) {
+        t = keys[i]
+        j = i - 1
+        while (j >= 0 && keys[j] > t) { keys[j + 1] = keys[j]; j-- }
+        keys[j + 1] = t
+    }
+
+    cum = 0
+    for (i = 0; i < nk; i++) {
+        k = keys[i]
+        cum += la[k] - ((k in fa) ? fa[k] : 0)
+        if (cum * 100 >= tot * 95) return k
+    }
+    return keys[nk - 1]
+}
+
+function h_wmedian(arr, tot,   m, keys, i, j, t, acc, b) {
+    m = 0
+    for (b in arr) if (arr[b] + 0 > 0) keys[m++] = b + 0
+    for (i = 1; i < m; i++) {
+        t = keys[i]
+        j = i - 1
+        while (j >= 0 && keys[j] + 0 > t) { keys[j + 1] = keys[j]; j-- }
+        keys[j + 1] = t
+    }
+    acc = 0
+    for (i = 0; i < m; i++) {
+        acc += arr[keys[i]] + 0
+        if (acc * 2 >= tot) return keys[i] + 0
+    }
+    return 0
+}
+
+# 读窗口并追加本拍行：histid 与选中图层不同（换层）时丢弃旧窗口行，等价于旧流程先 rm HIST 再追加
+function h_load(   ln) {
+    h_n = 0
+    if (histid != best_id) return
+    if (hist == "") return
+    while ((getline ln < hist) > 0) {
+        sub(/\r$/, "", ln)
+        if (ln != "") { h_n++; h_lines[h_n] = ln }
+    }
+    close(hist)
+}
+
+# 在 h_lines 上算 P95/卡顿并裁剪写 histtmp；输出通过全局 h_po1/h_po2/h_jo/h_jnow/h_jbase 带回
+function h_run(cur_line,   start, k, m, i, b, ff, ll, jf, j_parts, j_kv, jn, j_lids, j_cnt, j_bucket, jo, jnow_s, jbase_s, cur, now, win, neg, c, p, f, d, w, base, thr, j, po1, po2) {
+    h_n++
+    h_lines[h_n] = cur_line
+    start = h_n - histmax + 1
+    if (start < 1) start = 1
+    if (histtmp != "") for (k = start; k <= h_n; k++) printf "%s\n", h_lines[k] > histtmp
+
+    po1 = "-"; po2 = "-"
+    if (h_n - start + 1 >= 3) {
+        split(h_lines[start], ff, " ")
+        split(h_lines[h_n], ll, " ")
+        if (ff[1] == ll[1]) {
+            po1 = h_pct(ff[2], ll[2])
+            po2 = h_pct(ff[3], ll[3])
+        }
+    }
+
+    jn = 0
+    for (k = start; k <= h_n; k++) {
+        m = split(h_lines[k], jf, " ")
+        if (m < 2) continue
+        if (best_id != "" && jf[1] != best_id) continue
+        jn++
+        j_lids[jn] = jf[1]
+        m = split(jf[2], j_parts, ",")
+        for (i = 1; i <= m; i++) {
+            if (split(j_parts[i], j_kv, ":") < 2) continue
+            b = j_kv[1] + 0
+            j_cnt[jn, b] = j_kv[2] + 0
+            j_bucket[b] = 1
+        }
+    }
+    jo = "-"; jnow_s = "-"; jbase_s = "-"
+    if (jn >= 2 && j_lids[jn] == j_lids[jn - 1]) {
+        cur = 0; now = 0; win = 0; neg = 0
+        for (b in j_bucket) {
+            c = ((jn, b) in j_cnt ? j_cnt[jn, b] : 0)
+            p = ((jn - 1, b) in j_cnt ? j_cnt[jn - 1, b] : 0)
+            f = ((1, b) in j_cnt ? j_cnt[1, b] : 0)
+            d = c - p
+            if (d < 0) { neg = 1; d = 0 }
+            w = c - f
+            if (w < 0) w = 0
+            j_dnow[b] = d
+            j_dwin[b] = w
+            cur += c
+            now += d
+            win += w
+        }
+        if (!(neg || cur <= 0)) {
+            base = 0
+            if (now >= 3) base = h_wmedian(j_dnow, now)
+            else if (win >= 3) base = h_wmedian(j_dwin, win)
+            if (base > 0) {
+                thr = 1.5 * base
+                j = 0
+                for (b in j_dnow) if (b + 0 > thr) j += j_dnow[b] + 0
+                jo = j
+                jnow_s = now
+                jbase_s = sprintf("%.1f", base)
+            }
+        }
+    }
+    h_po1 = po1; h_po2 = po2; h_jo = jo; h_jnow = jnow_s; h_jbase = jbase_s
+}
+
 function add_hist(s, id, kind,   n, i, kv, x, ms) {
     n = split(s, kv, " ")
     for (i = 1; i <= n; i++) {
@@ -232,6 +384,16 @@ END {
         if (best_delta >= 0 && (best_id in prev_dropped)) { dout = prev_dropped[best_id] + 0 }
         ph = (c_p2p[best_id] == "" ? "-" : c_p2p[best_id])
         dh = (c_d2p[best_id] == "" ? "-" : c_d2p[best_id])
-        print best_id, frames[best_id], c_buckets[best_id], c_avg[best_id], c_dropped[best_id], delta_out, pout, dout, ph, dh
+        if (hist != "") {
+            if (ph != "-" && ph != "") {
+                h_load()
+                h_run(best_id " " ph " " dh)
+                print best_id, frames[best_id], c_buckets[best_id], c_avg[best_id], c_dropped[best_id], delta_out, pout, dout, ph, dh, h_po1, h_po2, h_jo, h_jnow, h_jbase
+            } else {
+                print best_id, frames[best_id], c_buckets[best_id], c_avg[best_id], c_dropped[best_id], delta_out, pout, dout, ph, dh, "-", "-", "-", "-", "-"
+            }
+        } else {
+            print best_id, frames[best_id], c_buckets[best_id], c_avg[best_id], c_dropped[best_id], delta_out, pout, dout, ph, dh
+        }
     }
 }

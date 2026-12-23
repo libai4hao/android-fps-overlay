@@ -22,7 +22,8 @@
 | `/data/local/tmp/fps.txt` | 同一份内容的另一份（`0644`，1.8.10 起 `umask 022` 新建即 0644、mksh 内建 `rename` 原子替换），绕开部分 ROM 对 external files 的 FUSE/SELinux 限制 |
 | `/data/local/tmp/fpsd.beat` | 采集心跳：内容是本拍开始时设备的 epoch 秒，每拍覆盖写一次；守护脚本看它的 mtime 判活 |
 | `/data/local/tmp/fpsd.ver` | 脚本版本（1.8.2 起）：`fpsd.sh` 起守护时写下的 `SCRIPT_VER`（`0644`，App 可读），与 APK 的 `versionName` 对齐；设置页拿它判断「采集脚本需重新部署」 |
-| `/data/local/tmp/fpsd-hist.txt` | 直方图滑动窗口：最近 10 拍各一行 `<图层id> <p2p> <d2p>`，用来算 P95 与卡顿帧（1.8.7-B 起由 `hist_stats.awk` 每次算完后原地裁剪）；换层/退后台时清空 |
+| `/data/local/tmp/fpsd-hist.txt` | 直方图滑动窗口：最近 10 拍各一行 `<图层id> <p2p> <d2p>`，用来算 P95 与卡顿帧；1.8.16 起由 `timestats_select.awk` 随本拍解析一起裁剪（先写 `fpsd-hist.tmp`，本拍出了合法读数才由 `fpsd.sh` 内建 rename 提交回本文件）；换层/退后台时清空 |
+| `/data/local/tmp/fpsd-hist.tmp` | 1.8.16：上面窗口的待提交副本（内部临时文件，无效拍不会提交、可随时删除） |
 | `/data/local/tmp/fpsd.pid` | 当前采集进程 pid，启动时自检"是否已有实例在跑" |
 | `/data/local/tmp/fpsd-wall.tmp` | 1.8.2 性能项：每拍一次 `date '+%s %H:%M:%S %Y%m%d'` 的输出暂存，供 shell 内建 `read` 读入后分别写心跳、CSV 行首时间与文件名（内部临时文件，可随时删除） |
 | `/sdcard/Android/data/<app>/files/pos.txt` | App 写入的位置（`top_left` 等）或 `off`；看护脚本读它，`off` 时不再拉起浮层（**只隐藏浮层，采集照常**） |
@@ -99,12 +100,12 @@ App 不认固定优先级：两份都看，**按 `lastModified` 取最新的那�
 `timestats` 的 `droppedFrames` 与 `present2present` / `desired2present` 直方图都是**自统计开始起的累计值**，直接用会得到"从开机到现在"的分布，所以都要差分：
 
 - 丢帧：每秒与同一图层的上一拍 `droppedFrames` 相减，得到这一秒的增量；
-- 卡顿帧（1.7.6 起，1.7.9 改口径）：`scripts/hist_stats.awk` 拿 `/data/local/tmp/fpsd-hist.txt` 裁剪后的最后两行（同一图层的累计 `present2present` 直方图）**求差**，得到这一秒新增帧在各桶上的分布，再把**间隔 > 1.5 × 基准**的桶加起来。基准取这一秒自己的加权中位数（帧数 < 3 时退回窗口分布的中位数）。
+- 卡顿帧（1.7.6 起，1.7.9 改口径）：`scripts/timestats_select.awk`（1.8.16 起并入原 `hist_stats.awk`）拿 `/data/local/tmp/fpsd-hist.txt` 裁剪后的最后两行（同一图层的累计 `present2present` 直方图）**求差**，得到这一秒新增帧在各桶上的分布，再把**间隔 > 1.5 × 基准**的桶加起来。基准取这一秒自己的加权中位数（帧数 < 3 时退回窗口分布的中位数）。
   - 为什么不先用累计直方图套阈值再相减（1.7.6–1.7.8 的做法）：那个阈值是从累计 `averageFPS` 反推的，本身每拍都在漂。一旦漂过某个桶的边界，整桶历史帧会在这一拍一次性被算进来或踢出去，卡顿率凭空跳变——30fps 锁帧、每秒只新增 30 个正常 33ms 帧的场景，实测会报出"这一拍卡顿 66.7%"甚至 133%，而实际一帧没卡。局打得越久，跳得越大。
   - 为什么基准不用屏幕刷新率：60Hz 屏上游戏自己锁 30 帧时每帧都是 33ms，按刷新率算会把整局都判成卡顿；
   - 为什么基准不用 10 秒窗口：窗口里混着 120Hz 与 60Hz（系统切刷新率、或换到结算界面）时，换挡那一秒的正常 16ms 帧会被整秒判成卡顿。这一秒自己数不出中位数（< 3 帧）时才退回窗口；
   - 换层、计数器被 `-clear`、帧数为负增量时输出 `-`（"判不出"），不写 0；
-- P95：`fpsd.sh` 把最近 10 拍的直方图（`<图层id> <p2p> <d2p>`）存进 `/data/local/tmp/fpsd-hist.txt`，`hist_stats.awk` 拿首末两拍相减，按帧数累计到 95% 落在哪个 1ms 桶，并在同一次调用里把窗口裁剪到最近 10 行。窗口不足 3 拍、窗口内换过图层、计数器被重置时不出数（`-`）。
+- P95：最近 10 拍的直方图（`<图层id> <p2p> <d2p>`）存在 `/data/local/tmp/fpsd-hist.txt`，`timestats_select.awk` 随本拍解析拿首末两拍相减，按帧数累计到 95% 落在哪个 1ms 桶，并在同一次调用里把窗口裁剪到最近 10 行（由 `fpsd.sh` 在本拍合法时提交）。窗口不足 3 拍、窗口内换过图层、计数器被重置时不出数（`-`）。
 
 为什么是 10 秒：1 秒窗口只有 30–120 帧，第 95 帧随一帧抖动就换桶；10 秒窗口有几百到上千帧才稳定。代价是数值反应慢 10 秒左右——**看瞬时卡顿用 `fps`/`note`，看整体手感用 P95**。
 

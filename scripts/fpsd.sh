@@ -49,7 +49,7 @@
 # 脚本版本号：必须与 app/AndroidManifest.xml 的 versionName 相同，tests/docs/check.ps1 会核对。
 # 每次起守护时写到 /data/local/tmp/fpsd.ver（0644，App 可读）。App 内更新只换 APK，
 # /data/local/tmp 里的脚本要靠 Shizuku 或电脑端重新部署；两边版本对不上，设置页会提示。
-SCRIPT_VER=1.8.15
+SCRIPT_VER=1.8.16
 # 要统计的目标应用包名，空格分隔可以写多个（同一时刻只采当前在前台的那个）。
 # 默认是某款射击手游，换成你自己的即可：TARGET_PKG="com.a.game com.b.game"
 TARGET_PKG=com.tencent.tmgp.dfm
@@ -58,13 +58,13 @@ TARGET_PKG=com.tencent.tmgp.dfm
 PKG_DEFAULT=${TARGET_PKG%% *}
 # 浮层 App 包名，同时决定共享文件目录
 APP_PKG=com.libai4hao.fpsoverlay
-# 三个 awk 解析器（与脚本一起推到 /data/local/tmp）。
+# 两个 awk 解析器（与脚本一起推到 /data/local/tmp）。
 # 1.8.7-B：原来的 timestats + select_layer 合并成 timestats_select（解析完直接选层），
 # frame_pct + jank_delta 合并成 hist_stats（同时把窗口裁剪回 HIST），fps_delta 的整数
 # 逻辑内联成 shell 函数 calc_fps_delta——每拍少 5 次 fork 和一次中间文件读写。
+# 1.8.16：hist_stats 也算进 timestats_select 同一次调用（每拍只起一个 awk），见下方 HIST 注释。
 AWK_TS=/data/local/tmp/timestats_select.awk
 AWK_ACT=/data/local/tmp/top_activity.awk
-AWK_HIST=/data/local/tmp/hist_stats.awk
 # 温度：按 thermal_zone 的 type 匹配，顺序即优先级，只在 1–120℃ 之间认。
 # 真机（PKG110 / Android 17）有 100+ 个 zone，读数里混着 0 和 -273000（传感器未接）。
 # 名字因厂商而异：高通常见 battery / cpuss-0 / skin-msm-therm，MTK 常见 mtktsbattery /
@@ -134,6 +134,8 @@ SLOG=/data/local/tmp/fpsd.log
 # 直方图滑动窗口：每拍一行"<图层id> <present2present> <desired2present>"，只留最近 10 行。
 # 1 秒窗口里只有几十到一百来帧，算 P95 会随一帧抖动跳桶，10 秒窗口才稳定。
 HIST=/data/local/tmp/fpsd-hist.txt
+# 1.8.16：timestats_select.awk 算完裁剪窗口先写这里，本拍合法读数成立后才 rename 提交到 HIST
+HISTT=/data/local/tmp/fpsd-hist.tmp
 HIST_MAX=10
 # 单实例自检用的 pid 文件
 PIDF=/data/local/tmp/fpsd.pid
@@ -226,7 +228,7 @@ publish() {
 # 清掉差分基线：退到后台、计数器被 -clear 重置之后，累计帧数不是同一个基数。
 # 直方图窗口同理必须一起清：换层/重置后首末两拍不是同一条累计曲线，差分会得到负数。
 reset_baseline() {
-  rm -f "$SNAP" "$HIST"
+  rm -f "$SNAP" "$HIST" "$HISTT"
   previd=""
   hist_id=""
   prevt=0
@@ -323,8 +325,8 @@ perm_fix
 renice 10 $$ >/dev/null 2>&1
 
 # 解析器缺失时直接退出，避免每秒钟静默空转
-if [ ! -f "$AWK_TS" ] || [ ! -f "$AWK_ACT" ] || [ ! -f "$AWK_HIST" ]; then
-  echo "$(date +%T) missing awk parser: $AWK_TS / $AWK_ACT / $AWK_HIST" >> "$SLOG"
+if [ ! -f "$AWK_TS" ] || [ ! -f "$AWK_ACT" ]; then
+  echo "$(date +%T) missing awk parser: $AWK_TS / $AWK_ACT" >> "$SLOG"
   exit 1
 fi
 
@@ -1380,7 +1382,8 @@ while true; do
           read -r _up _ < /proc/uptime 2>/dev/null
           echo
           echo "__end $_drc ${_up:-0}"; } |
-        awk -v pkg="$TARGET_PKG" -v prev="$prev_arg" -v last="$previd" -v snapout="$SNAPT" -f "$AWK_TS")
+        awk -v pkg="$TARGET_PKG" -v prev="$prev_arg" -v last="$previd" -v snapout="$SNAPT" \
+            -v hist="$HIST" -v histtmp="$HISTT" -v histmax="$HIST_MAX" -v histid="$hist_id" -f "$AWK_TS")
   prc=$?
   drc=""
   dump_raw=""
@@ -1425,7 +1428,8 @@ while true; do
   # 该图层上一拍的分桶 / 该图层上一拍的 dropped / 本拍两条直方图
   # （第 5 列只进 CSV 不进计算；第 6 列为 - 表示上一拍没有这个图层，基线待建）
   id=""; bk=""; avg=""; df=""; pb=""
-  dropped=""; pdropped=""; cp2p=""; cd2p=""
+  dropped=""; pdropped=""; cp2p=""
+  hip=""; hlp=""; hjank=""
   snap_has=""
   [ -s "$SNAPT" ] && snap_has=1
   if [ -n "$snap_has" ] && [ -n "$res" ]; then
@@ -1433,7 +1437,9 @@ while true; do
     set -- $res
     id=$1; bk=$3; avg=$4; dropped=$5; df=$6; pb=$7
     # 两位数位置参数必须带花括号：$10 在 sh 里是"$1 后面跟 0"
-    pdropped=$8; cp2p=$9; cd2p=${10}
+    pdropped=$8; cp2p=$9
+    # 1.8.16：第 11–13 列起是随本拍一起算好的直方图统计（P95 ×2 / 卡顿帧）
+    hip=${11:-}; hlp=${12:-}; hjank=${13:-}
   fi
 
   # 基线按图层各取各的（第 7 列就是这个图层上一拍的分桶），所以换图层那一拍也能直接
@@ -1493,18 +1499,14 @@ while true; do
       fi
       ip95="-"; lp95="-"
       if [ -n "$cp2p" ] && [ "$cp2p" != "-" ]; then
-        echo "$id $cp2p $cd2p" >> "$HIST" 2>/dev/null
-        # 1.8.7-B：P95、卡顿帧（先差后套阈值，1.5×这一秒的中位数，帧数<3 时退回窗口基准）
-        # 与窗口裁剪（只留最近 HIST_MAX 行）一次 awk 完成。输出五列：
-        #   <帧间隔P95|-> <上屏延迟P95|-> <卡顿帧|-> <本秒新增帧|-> <基准ms|->
-        # 原先这里是 tail|mv + frame_pct + jank_delta 三个进程。
-        hr=$(awk -v id="$id" -v max="$HIST_MAX" -v out="$HIST" -f "$AWK_HIST" "$HIST" 2>/dev/null)
-        if [ -n "$hr" ]; then
-          # shellcheck disable=SC2086  # 故意按空格分词：五个字段
-          set -- $hr
-          ip95=$1; lp95=$2
-          [ "$3" != "-" ] && jcol=$3
-        fi
+        # 1.8.16：P95 / 卡顿帧 / 窗口裁剪已经并进 timestats_select.awk 同一次调用
+        # （单独再起一个 awk 每拍约 25ms，其中约 22ms 只是进程启动）。结果就在第 11–13 列；
+        # 裁剪后的新窗口（HISTT）只有这一拍出了合法读数才提交回 HIST——无效拍不进窗口，
+        # 与旧流程"进了 if 才追加"完全一致。
+        [ -n "$hip" ] && ip95=$hip
+        [ -n "$hlp" ] && lp95=$hlp
+        [ -n "$hjank" ] && [ "$hjank" != "-" ] && jcol=$hjank
+        mvf "$HISTT" "$HIST" 2>/dev/null
       fi
 
       # 卡顿占比：这一秒新增的卡顿帧 / 这一秒新增的总帧数（jcol / df）。

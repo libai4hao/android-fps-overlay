@@ -2,6 +2,15 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.16（2026-12-23）
+
+**直方图统计并进同一次 awk 调用（采样节拍、CSV 与读数口径不变）**
+
+- **每拍少起一个 awk**：真机把 `hist_stats.awk` 的每次调用拆开量——一次约 25ms 实时，其中约 22ms 只是 one-true-awk 进程启动（裸 `awk 'BEGIN{print 1}'` 也要约 22ms），P95/卡顿/窗口裁剪算法只占约 3.8ms。现在算法原样并进 `timestats_select.awk`（解析选层后同一次调用输出 P95/卡顿五列并把裁剪后的新窗口写进 `fpsd-hist.tmp`），`fpsd.sh` 只在出了合法读数且 p2p 有效时才用内建 `rename` 提交回 `fpsd-hist.txt`——无效拍不进窗口，与旧流程完全一致；换层时 awk 丢弃旧窗口行重起，等价于旧的先删再追加。
+- **`hist_stats.awk` 删除**：scripts 少一个文件，部署清单（`start-mobile.ps1` / `verify-uptime-sim.ps1` / `ShizukuBridge`）从 3 个 awk 减到 2 个，`fpsd.sh` 启动检查相应简化。
+- **测试**：旧 `hist_stats.awk` 的 P95/卡顿/窗口裁剪断言全部保留，改为通过合并后的 `timestats_select.awk` 跑（造最小 dump + 上一拍快照，期望值逐条不变）；mksh 稳态模拟每拍外部进程上限从 ≤7（实测 6.3）改为 ≤4.5（实测约 4.1）；`hist_stats.awk` 移出换行/文件清单少 1 条检查，shell 346 → 345 条。`CHANGELOG.md` / `docs/architecture.md` / `docs/data-format.md` / `docs/testing.md` / `docs/troubleshooting.md` / `README.md` 同步；Java 518 / Pester 108 / docs 47 条不变（App 只改注释与随包脚本清单）。
+- **版本与真机**：`versionName` / `SCRIPT_VER` 1.8.15 → 1.8.16、`versionCode` 51 → 52；真机部署与 `stat` 对比记录见 `docs/testing.md`。
+
 ## 1.8.15（2026-12-23）
 
 **给采集与守护减负，并清理被强杀后残留的 TimeStats（采样节拍、CSV 与读数口径不变）**

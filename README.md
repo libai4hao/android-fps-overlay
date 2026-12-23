@@ -146,8 +146,7 @@ libs/           第三方纯字节码依赖：Shizuku 的四个 classes.jar（�
 scripts/        推到手机 /data/local/tmp 后常驻
   fpsd.sh         采集：读 timestats → 写共享文件 + CSV（含丢帧/卡顿/P95），另写采集心跳
   fpsd_guard.sh   看护：进程不在 / 心跳停了就重启，去重后回读确认
-  timestats_select.awk 解析 timestats 快照，直接按两拍帧差挑出当前出帧的图层（1.8.7-B 合并）
-  hist_stats.awk   一次算窗口首末差分 P95 与这一秒卡顿帧，并把直方图窗口裁剪到最近 10 行
+  timestats_select.awk 解析 timestats 快照、按两拍帧差挑出当前出帧的图层，并（1.8.16 起）在同一次调用里算 P95/这一秒卡顿帧、裁剪直方图窗口
   top_activity.awk 从 dumpsys activity 里取前台 Activity（topResumedActivity 优先）
 tools/          电脑侧 PowerShell（自动探测 adb / 设备，跨平台）
   lib/Common.ps1  兼容加载入口（dot-source 下面 5 个主题文件）

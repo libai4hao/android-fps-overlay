@@ -3,7 +3,7 @@
 #
 #   bash tests/shell/run.sh
 #
-# 覆盖解析器（scripts/timestats_select.awk、scripts/hist_stats.awk）、前台 Activity
+# 覆盖解析器（scripts/timestats_select.awk 含直方图统计、scripts/top_activity.awk）、前台 Activity
 # 解析（scripts/top_activity.awk）、fpsd.sh 内联的 calc_fps_delta，以及两个 shell 脚本的
 # 语法与换行（CRLF 会让 #!/system/bin/sh 失效）。
 
@@ -12,7 +12,6 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 tsawk="$root/scripts/timestats_select.awk"
-histawk="$root/scripts/hist_stats.awk"
 actawk="$root/scripts/top_activity.awk"
 
 pass=0
@@ -98,7 +97,7 @@ got=$(parse_of timestats_a.txt)
 eq '真机样本：两个刷新率桶累加' '5564 1636 120:1588,60:48 111.8 0 - -' "$got"
 
 # 卡顿帧不在这里算：累计直方图 + 漂移阈值会让整桶历史帧进出（1.7.9 修），
-# 改由 fpsd.sh 用两拍直方图求差后调用 hist_stats.awk。这里只验直方图原样透传。
+# 改由直方图统计（1.8.16 起在 timestats_select.awk 里）用两拍直方图求差。这里只验直方图原样透传。
 got=$(parse_of timestats_hist.txt)
 eq '直方图原样透传、不再输出累计卡顿帧' \
    '4100 1000 120:1000 60.0 5 16:900,33:95,50:5 10:500,20:450,40:50' "$got"
@@ -213,15 +212,47 @@ eq '分桶推刷新率：帧数没变的高刷桶不参与' '60 ok 60' "$(calc_b
 eq '分桶推刷新率：高刷桶新增帧时钳制到高刷' '120 clamp 120' "$(calc_b 130 1000 '120:100,60:50' '120:200,60:50')"
 eq '分桶推刷新率：分桶为空时按 0 不钳制' '130 ok 0' "$(calc_b 130 1000 '' '')"
 
-# ---------- hist_stats.awk：一次算 P95 + 卡顿帧，并裁剪窗口 ----------
+# ---------- 直方图统计（1.8.16 起并在 timestats_select.awk 里）：一次算 P95 + 卡顿帧，并裁剪窗口 ----------
 #
 # 直方图是累计值，必须首末两拍相减才是窗口内的分布；直接用末拍算会得到"从开机到现在"
 # 的 P95，看不出这一局的变化。
+# 1.8.16：算法从 hist_stats.awk 原样并进 timestats_select.awk 同一次调用（单独起第二个 awk
+# 每次约 25ms，其中约 22ms 是 awk 启动本身）。这里把历史窗口行写进 HIST、把最后一个参数
+# 当作这一拍选中的图层（造一份最小 dump），按生产口径调用合并后的 awk，取第 11–15 列。
 
 # 五列输出原样返回：<帧间隔P95|-> <上屏延迟P95|-> <卡顿帧|-> <新增帧|-> <基准ms|->
 hist5() {
-    printf '%s\n' "$@" > "$tmp/h.in"
-    awk -v id=42 -v max=10 -v out="$tmp/h.out" -f "$histawk" "$tmp/h.in"
+    n=$#; i=0; last=""
+    : > "$tmp/h.win"
+    for a in "$@"; do
+        i=$((i + 1))
+        if [ "$i" -lt "$n" ]; then printf '%s\n' "$a" >> "$tmp/h.win"; else last=$a; fi
+    done
+    # shellcheck disable=SC2086  # 故意按空格分词：<图层id> <p2p> <d2p>
+    set -- $last
+    hid=$1; hp=$2; hd=$3
+    histid=$hid
+    if [ -s "$tmp/h.win" ]; then histid=$(head -n 1 "$tmp/h.win" | cut -d' ' -f1); fi
+    printf '%s\n' "$hid 1 120:1 120.0 0 - -" > "$tmp/h.prev"
+    {
+        printf 'displayRefreshRate = 120.00\n'
+        printf 'layerName = SurfaceView[com.tencent.tmgp.dfm]#%s\n' "$hid"
+        printf 'totalFrames = 100\n'
+        printf 'droppedFrames = 0\n'
+        printf 'averageFPS = 120.00\n'
+        if [ "$hp" != "-" ]; then
+            printf 'present2present histogram is as below:\n'
+            printf '%s\n' "$hp" | tr ',' ' ' | sed 's/\([0-9]*\):\([0-9]*\)/\1ms=\2/g'
+        fi
+        if [ "$hd" != "-" ]; then
+            printf 'desired2present histogram is as below:\n'
+            printf '%s\n' "$hd" | tr ',' ' ' | sed 's/\([0-9]*\):\([0-9]*\)/\1ms=\2/g'
+        fi
+    } > "$tmp/h.dump"
+    rm -f "$tmp/h.out"
+    awk -v pkg='com.tencent.tmgp.dfm' -v prev="$tmp/h.prev" -v snapout="$tmp/h.snap" \
+        -v hist="$tmp/h.win" -v histtmp="$tmp/h.out" -v histmax=10 -v histid="$histid" \
+        -f "$tsawk" "$tmp/h.dump" | awk '{for (i = 11; i <= 15; i++) printf "%s%s", $i, (i < 15 ? " " : "\n")}'
 }
 # 只取 P95 两列（同旧 frame_pct.awk 用例的观察面）
 win() {
@@ -271,7 +302,7 @@ hist5 "$@" >/dev/null
 eq '窗口裁剪：12 行输入只保留最近 10 行' '10' "$(wc -l < "$tmp/h.out" | tr -d ' ')"
 eq '窗口裁剪：裁掉的是最旧两行' '300' "$(head -n 1 "$tmp/h.out" | cut -d' ' -f2 | cut -d: -f2)"
 
-# ---------- hist_stats.awk：先差后套阈值（同原 jank_delta.awk 口径） ----------
+# ---------- 直方图统计：先差后套阈值（同原 jank_delta.awk 口径） ----------
 #
 # 1.7.6–1.7.8 的算法是"累计直方图套阈值、再两拍相减"。阈值来自累计 averageFPS，
 # 一旦漂过桶边界，整桶历史帧会一次性进/出，凭空冒出几十个卡顿帧。下面第一条就是
@@ -387,7 +418,7 @@ sim_setup() {
     # 真机上这个目录有 100+ 个 zone、单位各不相同，单测里必须自己造，否则读数随 CI 机器变。
     mk_zone thermal_zone0 battery 27900
     cp "$root"/scripts/timestats_select.awk "$root"/scripts/top_activity.awk \
-       "$root"/scripts/hist_stats.awk "$s/dlt/"
+       "$s/dlt/"
     sed -e "s#/data/local/tmp#$s/dlt#g" -e "s#/sdcard#$s/sdcard#g" \
         -e "s#/proc/uptime#$s/clock_s#g" "$root/scripts/fpsd.sh" > "$s/fpsd.sh"
     # 前台判断读 $PROC_ROOT/<pid>/oom_score_adj：默认那个 pid 读不到（回退 dumpsys 分支），
@@ -2368,7 +2399,8 @@ perm_eq 'publish：新建 tmp 0644 / external 0664，二次发布原地覆盖且
 
 # mksh 稳态每拍外部进程数（Android /system/bin/sh 是 mksh：printf / mv / chmod 都会 fork 外部进程，
 # CI 的 bash 自带内建 printf 所以测不出来）。纯内建假环境跑 40 拍，窗口取第 10–34 拍（25 拍）：
-#   - 每拍外部命令均值 ≤ 7（date 1 + awk 2 + timeout 1 + dumpsys 1 + sleep 1 + pidof/cat 摊 0.3 ≈ 6.3）
+#   - 每拍外部命令均值 ≤ 4.5（1.8.15 实测 6.3：timeout + dumpsys + 2 个 awk + sleep + pidof/cat；
+#     1.8.16 去掉每拍 date 与第二个 awk 后实测约 4.1）
 #   - 稳态窗口里 printf / mv / chmod 一次都不出现
 #   - 读数与 CSV 正常、不留 fpsd-dump.tmp
 if command -v mksh >/dev/null 2>&1; then
@@ -2380,7 +2412,7 @@ if command -v mksh >/dev/null 2>&1; then
     echo 0 > "$m/n"
     echo 1000.000 > "$m/clock_s"
     echo 0 > "$m/frames"
-    cp "$root"/scripts/timestats_select.awk "$root"/scripts/top_activity.awk "$root"/scripts/hist_stats.awk "$m/dlt/"
+    cp "$root"/scripts/timestats_select.awk "$root"/scripts/top_activity.awk "$m/dlt/"
     sed -e "s#/data/local/tmp#$m/dlt#g" -e "s#/sdcard#$m/sdcard#g" \
         -e "s#/proc/uptime#$m/clock_s#g" "$root/scripts/fpsd.sh" > "$m/fpsd.sh"
     sed -i "s|^PROC_ROOT=.*|PROC_ROOT=$m/proc|" "$m/fpsd.sh"
@@ -2448,8 +2480,8 @@ WRAP
         mksh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
     got=$(head -1 "$m/dlt/fps.txt")
     eq 'mksh 模拟：读数正常（管道 __end + 内建 echo/rename 全链路）' '120 120 16 0.0 27 BAT' "$got"
-    got=$(awk '$2>=10 && $2<=34 {n++} END { print (n >= 125 && n/25 <= 7.0) ? "pass" : "fail " n }' "$m/ext.log")
-    eq 'mksh 模拟：稳态每拍外部进程 ≤ 7（1.8.9 基线 16.3，目标 6.3）' 'pass' "$got"
+    got=$(awk '$2>=10 && $2<=34 {n++} END { print (n >= 75 && n/25 <= 4.5) ? "pass" : "fail " n }' "$m/ext.log")
+    eq 'mksh 模拟：稳态每拍外部进程 ≤ 4.5（1.8.14 6.3 → 1.8.16 约 4.1）' 'pass' "$got"
     got=$(awk '($1=="printf" || $1=="mv" || $1=="chmod") && $2>=10 && $2<=34 {n++} END {print n+0}' "$m/ext.log")
     eq 'mksh 模拟：稳态窗口里没有外部 printf / mv / chmod' '0' "$got"
     got=$([ -e "$m/dlt/fpsd-dump.tmp" ] && echo exists || echo absent)
@@ -2582,8 +2614,7 @@ done
 
 # 设备端按 LF 解析，CRLF 会让 shebang 变成 "/system/bin/sh\r"
 for f in "$root/scripts/fpsd.sh" "$root/scripts/fpsd_guard.sh" \
-         "$root/scripts/timestats_select.awk" "$root/scripts/top_activity.awk" \
-         "$root/scripts/hist_stats.awk"; do
+         "$root/scripts/timestats_select.awk" "$root/scripts/top_activity.awk"; do
     if grep -q "$(printf '\r')" "$f"; then
         fail=$((fail + 1)); printf 'FAIL  换行检查 %s（存在 CRLF）\n' "$(basename "$f")"
     else

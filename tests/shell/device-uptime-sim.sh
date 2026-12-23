@@ -4,7 +4,7 @@
 # 1.8.13 及更早版本在 3000000s 下会 0 行产出（秒数*1000 溢出成负数，prevt>0 恒假）；1.8.14 起两种时钟都出数。
 #
 # 用法（在手机上）：sh device-uptime-sim.sh <脚本目录>
-#   <脚本目录> 需含 fpsd.sh 与 timestats_select.awk / top_activity.awk / hist_stats.awk；
+#   <脚本目录> 需含 fpsd.sh 与 timestats_select.awk / top_activity.awk；
 #   由 tools/verify-uptime-sim.ps1 推到 /data/local/tmp/fps-uptime-sim/src 后调用。
 # 退出码：0 通过；1 至少一项不通过。
 base=/data/local/tmp/fps-uptime-sim
@@ -25,9 +25,9 @@ sim_setup() {
     rm -rf "$s"; mkdir -p "$s/bin" "$s/dlt" "$s/sdcard/Download"
     mk_zone thermal_zone0 battery 27900
     cp "$root"/scripts/timestats_select.awk "$root"/scripts/top_activity.awk \
-       "$root"/scripts/hist_stats.awk "$s/dlt/" 2>/dev/null || \
+       "$s/dlt/" 2>/dev/null || \
     cp "$root"/timestats_select.awk "$root"/top_activity.awk \
-       "$root"/hist_stats.awk "$s/dlt/"
+       "$s/dlt/"
     sed -e "s#/data/local/tmp#$s/dlt#g" -e "s#/sdcard#$s/sdcard#g" \
         -e "s#/proc/uptime#$s/clock_s#g" "$root/fpsd.sh" > "$s/fpsd.sh"
     mkdir -p "$s/proc"

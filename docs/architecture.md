@@ -40,7 +40,7 @@ fps = (totalFrames_now - totalFrames_prev) / (t_now - t_prev)
 - 采样间隔 `dt` 必须落在 400ms–4000ms，否则丢弃（dumpsys 卡顿时不写脏数据）
 - 结果超过 180fps 直接丢弃（只可能是采样抖动）；读数高于**本窗口内有新增帧的最高刷新率桶**时钳到该刷新率（不是直接拿 `displayRefreshRate` 字段：同一图层会按刷新率拆块，帧数不涨的高刷块说明这段时间其实跑在低刷上；该字段缺失时记 0，等于不钳制）；低于 5fps 不丢，记为 `stall` 并计入导出汇总
 
-解析与算速率拆成了几个脚本：`scripts/timestats_select.awk` 解析快照并选活跃图层（1.8.7-B 合并了原 `timestats.awk` + `select_layer.awk`）、`scripts/hist_stats.awk` 一次算 P95/卡顿并裁剪窗口，速率与钳制由 `fpsd.sh` 的 `calc_fps_delta` 内联计算（原 `fps_delta.awk`），`fpsd.sh` 负责调度与落盘。拆开的原因不只是好读：awk 文件可以用真实快照在电脑上直接跑单测，不需要手机（见 [testing.md](testing.md)）。
+解析与直方图统计都收在两个 awk 里：`scripts/timestats_select.awk` 解析快照、选活跃图层（1.8.7-B 合并了原 `timestats.awk` + `select_layer.awk`），1.8.16 起还在同一次调用里用窗口算 P95/卡顿帧并裁剪窗口（原 `scripts/hist_stats.awk`，单独起第二个 awk 每拍约 25ms 里约 22ms 只是进程启动）；速率与钳制由 `fpsd.sh` 的 `calc_fps_delta` 内联计算（原 `fps_delta.awk`），`fpsd.sh` 负责调度与落盘。拆开的原因不只是好读：awk 文件可以用真实快照在电脑上直接跑单测，不需要手机（见 [testing.md](testing.md)）。
 
 ## 3. 图层匹配
 
@@ -97,7 +97,7 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 
 协议是一行 `"<fps> <hz> <帧间隔P95> <卡顿%> <温度℃> <温度来源>"`（1.6.0 起五列、1.7.7 起六列；P95 还没算出来时第三列是 `-`，卡顿占比与温度取不到时也是 `-`，老版本采集脚本只有前三列），游戏不在前台时写 `"-- 0"`。退出游戏之后空闲分支继续跑：游戏进程存在但在后台时 2 秒一拍，进程不存在时放慢到 5 秒一拍（`/proc` 回退路径保持 10 秒）；`-- 0` **只在这次退出时写一次**（`idle_published` 标记，回到游戏时复位）：内容不变，重复 `cp/chmod/mv` 只是白刷 mtime，而 App 读到 `--` 就隐藏，慢半拍看不出差别。基线（`SNAP` / `HIST` / `prevt` 等）也只在离开游戏的首拍清一次（1.8.13；此前空闲期每拍都会 fork 一次 `rm`）。
 
-第 4 列是这一秒的卡顿帧（`scripts/hist_stats.awk` 算的直方图差）÷ 这一秒新增帧数，是"这一秒"的口径；第 3 列是 10 秒窗口的分布，两者刻意不混。卡顿帧的阈值取"这一秒自己的加权中位数 × 1.5"（1.7.9 起），换 60/120Hz 的那一秒不会被整秒判成卡顿。第 5 列按 `battery` → `mtktsbattery` → `battery_therm` → `*batt*` → `dumpsys battery` 的顺序认电池温度，全都没有才退 SoC / CPU 节点（精确名优先，其次名字里带 `soc` / `cpu` 的，如 `cpu-0-0-0`），并把这个来源写进第 6 列（`BAT` / `SOC` / `CPU`）——没有来源标签时，浮层会把 SoC 的 45℃ 写成电池温度。皮肤温度 `skin-msm-therm` 不认。内核 thermal 的 `temp` 一律按**毫摄氏度**解释（`battery` 给 `27900` → 27℃，`8500` → 8℃），÷1000 后只认 1–120℃，读不到写 `-`。
+第 4 列是这一秒的卡顿帧（`timestats_select.awk` 随本拍直方图一起算的直方图差）÷ 这一秒新增帧数，是"这一秒"的口径；第 3 列是 10 秒窗口的分布，两者刻意不混。卡顿帧的阈值取"这一秒自己的加权中位数 × 1.5"（1.7.9 起），换 60/120Hz 的那一秒不会被整秒判成卡顿。第 5 列按 `battery` → `mtktsbattery` → `battery_therm` → `*batt*` → `dumpsys battery` 的顺序认电池温度，全都没有才退 SoC / CPU 节点（精确名优先，其次名字里带 `soc` / `cpu` 的，如 `cpu-0-0-0`），并把这个来源写进第 6 列（`BAT` / `SOC` / `CPU`）——没有来源标签时，浮层会把 SoC 的 45℃ 写成电池温度。皮肤温度 `skin-msm-therm` 不认。内核 thermal 的 `temp` 一律按**毫摄氏度**解释（`battery` 给 `27900` → 27℃，`8500` → 8℃），÷1000 后只认 1–120℃，读不到写 `-`。
 
 这里刻意**不再按量级猜单位**。旧版为了兼容"百分之一度"的节点（把 `vbat` 的 4185 mV 误当成温度），在 `1000 ≤ v < 10000` 时按 ÷100 处理，结果电池真实温度 1–12℃（raw 1000–12000 的毫摄氏度）全部放大 10 倍——冬天、空调房、室外导航会整屏 50–120℃ 假高温。白名单里的节点本来就是 milli-degree，`4185 mV` 那种值根本不在白名单里，没有为它猜单位的必要；越界就写 `-`，宁可不说也不说错。
 
@@ -299,7 +299,7 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 
 ## 8. 采样节拍
 
-1 秒一拍，用**绝对锚点**推进（`tick += 1000`，睡到下一个 tick），不是"每轮补差额（1000 - 本轮耗时）"。补差额会把每轮的 fork/sleep 开销（约 50–60ms）累加进去：实测周期变成 1.06 秒，约 18 秒就越过一个整秒，CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响；某一拍超时就直接跳到下一个整秒，不补拍（补拍会产生重复时间戳）。1.8.2 性能项把热路径的 fork 从每拍约 35 个降到约 19 个（`now_ms` 改内建 `read`、wall clock 每拍一次 `date` 复用、`next_stamp`/卡顿占比/睡眠秒数改 shell 算术、`publish` 直接写 tmpfs 镜像——**1.8.10 更正**：mksh 没有内建 `printf`，这一步当时仍每拍 fork `/system/bin/printf`，1.8.10 才改成内建 `echo` + `rename`、温度读取改内建 `read`）：真机 PKG110 实测游戏内 `fpsd` 从 112 → 86 jiffies/30s（约 3.7% → 2.9% 单核），空闲从约 1.6% 降到约 0.5%；剩下的主要是 `dumpsys SurfaceFlinger --timestats -dump` 与解析/统计子进程，暂不值当改常驻 awk（先把 P95/卡顿/差分合并进一个常驻进程是大改）。1.8.7-B 又把五个 awk 合并成两个并内联速率计算：`timestats_select.awk` 一次完成解析与选层（省掉中间快照的落盘再读回），`hist_stats.awk` 一次算 P95/卡顿并把窗口裁剪回 `HIST`，`calc_fps_delta` 直接写在 shell 里——每拍少 5 次 fork 与一次中间文件读写。
+1 秒一拍，用**绝对锚点**推进（`tick += 1000`，睡到下一个 tick），不是"每轮补差额（1000 - 本轮耗时）"。补差额会把每轮的 fork/sleep 开销（约 50–60ms）累加进去：实测周期变成 1.06 秒，约 18 秒就越过一个整秒，CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响；某一拍超时就直接跳到下一个整秒，不补拍（补拍会产生重复时间戳）。1.8.2 性能项把热路径的 fork 从每拍约 35 个降到约 19 个（`now_ms` 改内建 `read`、wall clock 每拍一次 `date` 复用、`next_stamp`/卡顿占比/睡眠秒数改 shell 算术、`publish` 直接写 tmpfs 镜像——**1.8.10 更正**：mksh 没有内建 `printf`，这一步当时仍每拍 fork `/system/bin/printf`，1.8.10 才改成内建 `echo` + `rename`、温度读取改内建 `read`）：真机 PKG110 实测游戏内 `fpsd` 从 112 → 86 jiffies/30s（约 3.7% → 2.9% 单核），空闲从约 1.6% 降到约 0.5%；剩下的主要是 `dumpsys SurfaceFlinger --timestats -dump` 与解析/统计子进程，暂不值当改常驻 awk（先把 P95/卡顿/差分合并进一个常驻进程是大改）。1.8.7-B 又把五个 awk 合并成两个并内联速率计算：`timestats_select.awk` 一次完成解析与选层（省掉中间快照的落盘再读回），`hist_stats.awk` 一次算 P95/卡顿并把窗口裁剪回 `HIST`，`calc_fps_delta` 直接写在 shell 里——每拍少 5 次 fork 与一次中间文件读写。1.8.16 起 `hist_stats.awk` 也并进 `timestats_select.awk`（见下一段 1.8.16）：每拍只剩一个 awk 进程。
 
 1.8.7 性能项先把"到底慢在哪"做成常驻观测：`fpsd.sh` 每 60 秒向 `fpsd.log` 写一行 `stat`（字段定义见 `docs/data-format.md`），记录拍数 / 有基线 / 有效读数 / 发布成功（1.8.9 起按 `/data/local/tmp` 与 `external files` 两条路径分开计数：`pub_tmp_ok` / `pub_ext_ok` / `pub_all_fail`）/ 跳槽 / dump 超时与失败 / 解析失败 / CSV 失败 / 无图层，以及整拍最大耗时、dump / parse / calc / write 分阶段均值与进程树 CPU%。`dumpsys ... -dump` 的退出码与结束时刻用内建命令拼成 `__end <rc> <uptime秒>` 标记行随管道带回（1.8.7 曾先落 `/data/local/tmp/fpsd-dump.tmp`，1.8.10 起不再落盘），以拿到退出码区分超时（124）与失败；`proc_cpu_ticks()` 读 `/proc/<pid>/stat` 的 utime+stime+cutime+cstime（含已回收子进程）折算单核占用百分比。口径提醒：`dumpsys cpuinfo` 不计每拍这些短命子进程，1.8.5 基线复算（40 条样本、跨度 626.6s）里 fpsd 父进程列均值 3.055%、awk 子进程列 40/40 为 0.0%，只能当父进程近似口径；`stat` 行的 `cpu` 与 1.8.2 的 jiffies 测量同口径。观测本身只写日志，不改读数与 CSV 列。
 
@@ -313,7 +313,9 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 
 1.8.14 时钟溢出修复（不改采样节拍、CSV v4 字段与读数口径，详见第 1 节「时间精度」）：真机（PKG110 / Android 17，mksh R59）实测 `$((2147483647+1))` = -2147483648、`$((3000000*1000))` = -1294967296（32 位整数）；用自带模拟框架在真机 mksh 上跑真实 `fpsd.sh`：1.8.13 在时钟 3000000.000s 时 12 拍 dump 一次不少但 `fps.txt` / CSV 全空，1000.000s 正常；修复后两者都正常（`mono_ms` = 3000001000 起）。shell 单测 319 → 329 条（含 `abs_ms_to_rel` 换算/钳 0/拒绝非数字；真机 32 位复验用 `tools/verify-uptime-sim.ps1` 在手机 mksh 上对比 1000s 与 3000000s 时钟）。真机已部署 1.8.14 并回归（记录见 `docs/testing.md`）。
 
-1.8.15 性能与残留清理（不改采样节拍、CSV v4 字段、读数口径与 App 行为）：① 去掉每拍 `date` fork——`wall_now()` 改用 mksh 内建 `$EPOCHREALTIME`，每 60 秒（跨本地日/校时立即）用一次 `date` 校准（见第 1 节）；按 1.8.14 真机实测 `date` 约 28ms/次，这一项把每拍一个 ~28ms 的外部进程去掉，`$EPOCHREALTIME` 实测 0.03ms。② TimeStats 残留：`stats_enable` 成功建 `/data/local/tmp/fpsd.ts_owned`、`stats_disable` 成功删；启动时若标记还在说明上次被 `kill -9` 没收到尾，补一次 `-disable`（成功删标记并写日志，失败保留待下次）。③ `fpsd_guard.sh` 的 `state_field()` 原来 `tr | tr | sed | head` 每调一次 fork 4 个进程（真机静态计数一轮 18 个外部进程里占 4 个），改成内建 `read` + 参数展开切词（`CR` 在 guard 启动时取一次），0 fork。`-dump -maxlayers 8` 真机实测无耗时收益（已记入 `docs/testing.md`，不采用）；`hist_stats.awk` 合并与否待单测 CPU 后再定。
+1.8.15 性能与残留清理（不改采样节拍、CSV v4 字段、读数口径与 App 行为）：① 去掉每拍 `date` fork——`wall_now()` 改用 mksh 内建 `$EPOCHREALTIME`，每 60 秒（跨本地日/校时立即）用一次 `date` 校准（见第 1 节）；按 1.8.14 真机实测 `date` 约 28ms/次，这一项把每拍一个 ~28ms 的外部进程去掉，`$EPOCHREALTIME` 实测 0.03ms。② TimeStats 残留：`stats_enable` 成功建 `/data/local/tmp/fpsd.ts_owned`、`stats_disable` 成功删；启动时若标记还在说明上次被 `kill -9` 没收到尾，补一次 `-disable`（成功删标记并写日志，失败保留待下次）。③ `fpsd_guard.sh` 的 `state_field()` 原来 `tr | tr | sed | head` 每调一次 fork 4 个进程（真机静态计数一轮 18 个外部进程里占 4 个），改成内建 `read` + 参数展开切词（`CR` 在 guard 启动时取一次），0 fork。`-dump -maxlayers 8` 真机实测无耗时收益（已记入 `docs/testing.md`，不采用）；`hist_stats.awk` 合并与否按真机单测结果定（见下一条 1.8.16）。
+
+1.8.16 第二次合并 awk（不改采样节拍、CSV v4 字段、读数口径与 App 行为）：真机单测把 `hist_stats.awk` 的每次调用拆开——总耗时约 25ms 实时（约 17–18ms CPU），其中单独起一次 one-true-awk 的固定开销约 21–22ms 实时 / 14ms CPU，算法本身（10 行窗口 × 两列 P95 + 卡顿 + 裁剪）只占约 3.8ms 实时 / 3.5ms CPU。也就是说 `calc_avg` 里的大头不是算，而是第二个 awk 进程的启动。1.8.16 把直方图统计（`hist_stats.awk` 的 `pct` / `wmedian` / 窗口裁剪，逐条照搬）并进 `timestats_select.awk` 的 END，选中图层行后面附五列统计结果；裁剪后的新窗口先写 `fpsd-hist.tmp`，`fpsd.sh` 只在"这一拍出了合法读数且 p2p 有效"时才用内建 `rename`（`mvf`）提交回 `fpsd-hist.txt`——无效拍不进窗口，与旧流程的追加时机完全一致；`histid` 与选中图层不同（换层）时 awk 丢弃旧窗口行重新起窗，等价于旧的先 `rm` 再追加。`hist_stats.awk` 文件删除，部署清单（`start-mobile.ps1` / `verify-uptime-sim.ps1` / `ShizukuBridge`）从 3 个 awk 减到 2 个。真机与 mksh 稳态模拟：每拍外部进程从约 6.3 降到约 4.1（`docs/testing.md` 有实测记录）；对局 `stat` 的 `calc_avg` 随之从 25–28ms 降到个位数毫秒（见 `docs/testing.md`）。
 
 帧数差分的时间窗取"两次 dump 各自完成的时刻"，不是这一拍的起点。`dumpsys --timestats -dump` 本身要 150–300ms，拿起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高、撞上刷新率上限被钳制（CSV 里 `clamp`）。
 
@@ -330,15 +332,15 @@ APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
 `timestats` 每个图层除了 `totalFrames`，还给 `droppedFrames`、`jankyFrames` 和七条 1ms 分桶的累计直方图（`present2present` / `desired2present` / `latch2present` / `acquire2present` / `post2present` / `post2acquire` / `present2presentDelta`）。**没有现成的百分位**，也全是累计值，所以只能差分。
 
 - 丢帧：`timestats_select.awk` 连同 `droppedFrames` 一起报出并把选中图层的上一拍这个值带出，`fpsd.sh` 相减写进 CSV 的 `dropped`。取不到上一拍（换层、`-clear`、老 ROM 缺字段）时留空而不是 0。
-- 卡顿帧：**先差再套阈值**（1.7.9 起）。`fpsd.sh` 每拍把 `<图层id> <p2p> <d2p>` 追加进同一个 10 行窗口，然后交给 `scripts/hist_stats.awk`：它取最后两行相减，得到"这一秒新增的帧"在各桶上的分布，再以这一秒自己的加权中位数为基准，把间隔 > 1.5 × 基准的桶加起来；同一次调用顺手把窗口裁剪到最近 10 行。以前是"累计直方图套一个由累计 averageFPS 推出来的阈值、再两拍相减"，阈值一旦漂过桶边界，那个桶里整局的历史帧会一次性算进来或踢出去——30fps 锁帧、每秒只新增 30 个正常帧的场景下实测会报出 `jank 40 / 30 帧 = 133%`，而实际一帧没卡（1.7.6–1.7.8 的数据不能拿来下结论）。
+- 卡顿帧：**先差再套阈值**（1.7.9 起）。`fpsd.sh` 维护同一个 10 行窗口（每拍一行 `<图层id> <p2p> <d2p>`，存在 `fpsd-hist.txt`），1.8.16 起交给 `scripts/timestats_select.awk` 在同一次选层解析里算（原 `scripts/hist_stats.awk`）：它取最后两行相减，得到"这一秒新增的帧"在各桶上的分布，再以这一秒自己的加权中位数为基准，把间隔 > 1.5 × 基准的桶加起来；同一次调用顺手把窗口裁剪到最近 10 行（写进 `fpsd-hist.tmp`，本拍合法才提交）。以前是"累计直方图套一个由累计 averageFPS 推出来的阈值、再两拍相减"，阈值一旦漂过桶边界，那个桶里整局的历史帧会一次性算进来或踢出去——30fps 锁帧、每秒只新增 30 个正常帧的场景下实测会报出 `jank 40 / 30 帧 = 133%`，而实际一帧没卡（1.7.6–1.7.8 的数据不能拿来下结论）。
 - 基准为什么用"这一秒自己的中位数"而不是 10 秒窗口的：窗口里混着 120Hz 和 60Hz（系统在对局中切刷新率、或换到结算界面）时，拿窗口基准去判换挡那一秒，会把整整一秒的正常 16ms 帧全判成卡顿。这一秒帧数少于 3 帧（判断不出中位数）时才退回窗口分布的中位数。
-- P95：`timestats_select.awk` 把两条必需直方图压成"只含非零桶"的稀疏串（`16:2692,33:22437`）并原样透传。`fpsd.sh` 每拍追加一行 `<图层id> <p2p> <d2p>` 到 `/data/local/tmp/fpsd-hist.txt`，只留 10 行；`hist_stats.awk` 拿首末两拍相减，按帧数累计到 95% 落在哪个桶，写进 `interval_p95`/`latency_p95`。
+- P95：`timestats_select.awk` 把两条必需直方图压成"只含非零桶"的稀疏串（`16:2692,33:22437`）并原样透传；1.8.16 起窗口首末两拍的差分也在同一次调用里一起算（`fpsd.sh` 只在合法拍把裁剪后的窗口提交回 `/data/local/tmp/fpsd-hist.txt`，只留 10 行），按帧数累计到 95% 落在哪个桶，写进 `interval_p95`/`latency_p95`。
 
 直方图必须**按桶累加**，和 `totalFrames` 一个口径。同一图层会按刷新率切块（120Hz 一块、60Hz 一块），每块各带一份直方图；如果逐块解析时后一块覆盖前一块，真机上最后那块往往是个几乎不出帧的 60Hz 块（累计 4 帧），窗口里只剩 4 个永不变化的桶，差分恒为 0 → 帧数不够 20 → P95 永远 `- -`（2026-12-10 真机遇到，测试用 `timestats_blocks.txt` 复刻）。
 
 为什么是 10 秒而不是 1 秒：1 秒窗口只有 30–120 帧，第 95 帧随一帧抖动就换桶；10 秒窗口有几百到上千帧才稳定。代价是数值慢 10 秒左右，所以 `fps`/`note` 负责"刚刚这一下"，P95 负责"整体手感"。
 
-窗口的生命周期跟基线绑在一起：`reset_baseline()` 同时删掉帧数快照与直方图窗口。换层、退后台、计数器重建之后再拿首末两拍相减，得到的会是两条不同累计曲线的差（负数或荒谬的大值），必须一起清。窗口不足 3 拍、窗口内换过图层、或差分出现负数时，`hist_stats.awk` 的 P95 两列输出 `- -`，`fpsd.sh` 写进 CSV 的 `-`。
+窗口的生命周期跟基线绑在一起：`reset_baseline()` 同时删掉帧数快照与直方图窗口。换层、退后台、计数器重建之后再拿首末两拍相减，得到的会是两条不同累计曲线的差（负数或荒谬的大值），必须一起清。窗口不足 3 拍、窗口内换过图层、或差分出现负数时，`timestats_select.awk` 的 P95 两列输出 `- -`，`fpsd.sh` 写进 CSV 的 `-`。
 
 差分必须按**两份直方图键的并集**做。直方图是稀疏编码，计数器被 `-clear` 重置后，首拍有的桶可能整桶消失、末拍里根本不再出现这个键；只遍历末拍的键就会把"旧桶消失"当成没发生，把新桶的累计值当成整段增量（首拍 16/33ms 各上百帧、末拍只剩 50ms 桶时，会得出 `50` 而不是无效）。所以只要任何一个桶出现负增量——包括"首拍有、末拍没有"——整个窗口就判无效。
 
