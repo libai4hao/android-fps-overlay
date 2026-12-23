@@ -233,10 +233,11 @@ pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，�
 - 墙钟路径：新进程运行期间 CSV 行首时间与日志 `date` 时间一致（22:10:29 进入 → `stat 60030ms` → 22:11:59 行）；`stat` 同时段 n=60：`cycle_avg` 110–141ms（22:12:38 那条 110.1ms：dump 51.8 / parse 11.1 / calc 25.3 / write 7.6，cpu 11.5%），对比 1.8.14 同晚 141–158ms —— 不是同一局对照，但少掉每拍 `date`（约 28ms）的量级对得上。
 - TimeStats 归属标记：游戏内 `/data/local/tmp/fpsd.ts_owned` 存在，22:12:53 退出游戏 `-disable` 后消失；随后手工 `: > fpsd.ts_owned` 并 `kill -9` 采集进程，guard 于 22:13:55 拉起新实例（pid 18374），日志写「发现上次残留的 TimeStats 归属标记，已补 -disable 并清理标记」，标记被删，浮层进程仍在（1 个）。
 
-- 1.8.15（已并入 1.8.16 的测试基线）：TimeStats 归属标记的创建/删除、启动补 `-disable` 与失败保留；`state_field` 的 0 fork 等，见 `tests/shell/run.sh` 中「1.8.15」段
-- 1.8.16 直方图统计并入解析器：旧 `hist_stats.awk` 的全部 P95/卡顿/窗口裁剪用例改为通过 `timestats_select.awk`（带 `hist` 参数、造一份最小 dump 与上一拍快照）跑，断言逐条未改；端到端模拟里换层后窗口只剩新图层拍、连续 30 拍后窗口恰 10 行按生产路径（`fpsd-hist.tmp` 提交回 `fpsd-hist.txt`）验证；mksh 稳态模拟每拍外部进程上限从 6.3 收到 4.5（实测约 4.1），CRLF/换行检查随 `hist_stats.awk` 删除少 1 条脚本，总数 346 → 345；Java 518 / Pester 108 / docs 未减少
-
-1.8.16 真机验收：见下方「1.8.16 真机验收」一节（部署后补）。
+1.8.16 真机验收（同上 PKG110 / Android 17 / mksh R59，2026-12-23 晚，端口 `192.168.18.240:43229`）：
+- 部署（debug 包原地覆盖安装 + `start-mobile.ps1` 推 1.8.16 脚本，清单只剩 2 个 awk）：App `versionName=1.8.16` / `versionCode=52`、`fpsd.ver=1.8.16`，采集 pid 16296、guard 16326；旧 `/data/local/tmp/hist_stats.awk` 已从设备清掉，未运行也未见 `fpsd-hist.tmp` 残留；`verify-device.ps1 -SkipLifecycle` 6/6 通过。
+- 真实对局 `stat`（22:42:39，60,010ms，n=60 / exp=58 / valid=58 / missed=0 / nolayer=1）：`cycle_avg` **100.0ms**（之前 1.8.15 同晚 110–141ms），`dump_avg` 54.1ms、`parse_avg` 18.0ms、`calc_avg` **5.8ms**、`write_avg` 5.3ms、cpu 11.0%。对比 1.8.15（parse 11–25 / calc 22–28ms）：第二个 awk 的算法并进解析器后 parse 涨约 4–6ms，calc 从 22–28ms 降到 5.8ms，两项合计约 40–43 → 23.8ms，每拍省约 16–19ms；整拍 100ms 与量级对得上（不是同一局对照）。
+- 直方图窗口与 CSV：对局中 `/data/local/tmp/fpsd-hist.txt` 恰好 10 行、无 `.tmp` 残留；CSV 仍 12 列，P95 与卡顿列随拍刷新（如 `22:43:20,31,60,28.8,ok,0,0,50,33,...`）；`fps.txt` 读数合法（`30 60 33 0.0 33 BAT`），日志无新错误。
+- 单测：1.8.15 的 TimeStats 归属标记与 `state_field` 0 fork 用例并入 1.8.16 基线（见 `tests/shell/run.sh`「1.8.15」段）；1.8.16 直方图统计并入解析器——旧 `hist_stats.awk` 的全部 P95/卡顿/窗口裁剪断言改为通过 `timestats_select.awk`（造最小 dump 与上一拍快照）跑，断言逐条未改；端到端模拟里换层后窗口只剩新图层拍、连续 30 拍后窗口恰 10 行按生产路径（`fpsd-hist.tmp` 提交回 `fpsd-hist.txt`）验证；mksh 稳态模拟每拍外部进程上限从 6.3 收到 4.5（实测约 4.1），CRLF/换行检查随 `hist_stats.awk` 删除少 1 条脚本，总数 346 → 345；Java 518 / Pester 108 / docs 47 未减少。
 
 Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己画的系统弹窗，脚本点不了，点完才会有 `moe.shizuku.manager.permission.API_V23` 的授权状态。所以这一条走人工验收（三态降级 / 6 秒内有心跳 / 杀进程 20 秒自恢复 / 关 Shizuku 不崩），口径见 [architecture.md](architecture.md#75-免电脑启动shizuku160)。
 
