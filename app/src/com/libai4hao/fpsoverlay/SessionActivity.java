@@ -250,9 +250,12 @@ public class SessionActivity extends Activity {
             Toast.makeText(this, "还没读到这一局", Toast.LENGTH_SHORT).show();
             return;
         }
-        java.util.List<HistoryStore.Session> one = new java.util.ArrayList<HistoryStore.Session>();
+        final java.util.List<HistoryStore.Session> one = new java.util.ArrayList<HistoryStore.Session>();
         one.add(session);
         String name = HistoryStore.sessionName(session.date, session.pkg, session.startText);
-        CsvExport.start(this, name, HistoryStore.detailCsv(one, false));
+        // 逐秒明细可能很长：在后台线程拼（startAsync 的 make() 跑在后台），别卡 UI
+        CsvExport.startAsync(this, name, new CsvExport.Text() {
+            @Override public String make() { return HistoryStore.detailCsv(one, false); }
+        });
     }
 }

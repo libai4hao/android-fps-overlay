@@ -45,6 +45,13 @@ public class SettingsActivity extends Activity {
     private static final int C_WARN = 0xFFFFB86B;
     private static final int C_DANGER = 0xFFFF7B72;
 
+    // 半透明底色（按钮/选中态）：集中命名，避免同一个 ARGB 字面量在十几处散落、改色要挨个找。
+    private static final int C_DANGER_BG = 0x2AFF7B72;
+    private static final int C_ACCENT_BG = 0x227BD88F;
+    private static final int C_ACCENT_BG_SEL = 0x337BD88F;
+    private static final int C_NEUTRAL_BG = 0x22FFFFFF;
+    private static final int C_NEUTRAL_BG_SOFT = 0x14FFFFFF;
+
     private String[][] items = new String[][]{
             {"左上角", "top_left"},
             {"右上角", "top_right"},
@@ -153,6 +160,10 @@ public class SettingsActivity extends Activity {
                 getResources().getDisplayMetrics());
     }
 
+    // 设置写盘会 fsync（FUSE 上可能几十毫秒），挪到后台单线程，别卡 UI
+    private final java.util.concurrent.ExecutorService io =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
     @Override
     protected void onCreate(Bundle b) {
         repo = new SettingsRepository(OverlayService.dataDir(this), new File(SettingsRepository.DEFAULT_TMP_DIR));
@@ -178,6 +189,7 @@ public class SettingsActivity extends Activity {
             Shizuku.removeBinderReceivedListener(binderListener);
         } catch (Throwable ignored) { }
         if (updScreen != null && updScreen.get() == this) updScreen = null;
+        io.shutdownNow();
         super.onDestroy();
     }
 
@@ -235,17 +247,22 @@ public class SettingsActivity extends Activity {
         body.addView(modeRow);
 
         // ---- 关闭
-        TextView off = btn("关闭浮层", C_DANGER, 0x2AFF7B72, new View.OnClickListener() {
+        TextView off = btn("关闭浮层", C_DANGER, C_DANGER_BG, new View.OnClickListener() {
             @Override public void onClick(View v) {
-                boolean saved = repo.writePos("off");
-                startForegroundService(new Intent(SettingsActivity.this, OverlayService.class)
-                        .putExtra("pos", "off"));
-                if (!saved) {
-                    Toast.makeText(SettingsActivity.this, "pos.txt 没写成功，重启后浮层可能会回来",
-                            Toast.LENGTH_LONG).show();
-                } else {
-                    Toast.makeText(SettingsActivity.this, "浮层已关闭", Toast.LENGTH_SHORT).show();
-                }
+                final SettingsActivity self = SettingsActivity.this;
+                startForegroundService(new Intent(self, OverlayService.class).putExtra("pos", "off"));
+                io.execute(new Runnable() {
+                    @Override public void run() {
+                        final boolean saved = repo.writePos("off");
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                Toast.makeText(self, saved ? "浮层已关闭"
+                                        : "pos.txt 没写成功，重启后浮层可能会回来",
+                                        saved ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                });
             }
         });
         off.setPadding(0, dp(12), 0, dp(12));
@@ -265,20 +282,30 @@ public class SettingsActivity extends Activity {
                 12, C_DIM, false);
         cdesc.setPadding(0, 0, 0, dp(8));
         colCard.addView(cdesc);
-        collectBtn = btn("停止采集", C_DANGER, 0x2AFF7B72, new View.OnClickListener() {
+        collectBtn = btn("停止采集", C_DANGER, C_DANGER_BG, new View.OnClickListener() {
             @Override public void onClick(View v) {
-                boolean wasOff = curCollectOff;
-                String next = wasOff ? "on" : "off";
-                if (!repo.writeCollect(next)) {
-                    Toast.makeText(SettingsActivity.this, "collect.txt 没写成功，采集状态没变",
-                            Toast.LENGTH_LONG).show();
-                    return;
-                }
-                curCollectOff = "off".equals(next);
-                Toast.makeText(SettingsActivity.this, wasOff
-                        ? "已恢复采集：采集进程最多 20 秒后自己回来"
-                        : "已停止采集：5 秒内退出并关掉 TimeStats", Toast.LENGTH_LONG).show();
-                refresh();
+                final SettingsActivity self = SettingsActivity.this;
+                final boolean wasOff = curCollectOff;
+                final String next = wasOff ? "on" : "off";
+                io.execute(new Runnable() {
+                    @Override public void run() {
+                        final boolean ok = repo.writeCollect(next);
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                if (!ok) {
+                                    Toast.makeText(self, "collect.txt 没写成功，采集状态没变",
+                                            Toast.LENGTH_LONG).show();
+                                    return;
+                                }
+                                curCollectOff = "off".equals(next);
+                                Toast.makeText(self, wasOff
+                                        ? "已恢复采集：采集进程最多 20 秒后自己回来"
+                                        : "已停止采集：5 秒内退出并关掉 TimeStats", Toast.LENGTH_LONG).show();
+                                refresh();
+                            }
+                        });
+                    }
+                });
             }
         });
         colCard.addView(collectBtn);
@@ -293,7 +320,7 @@ public class SettingsActivity extends Activity {
                 12, C_DIM, false);
         sdesc.setPadding(0, 0, 0, dp(8));
         shz.addView(sdesc);
-        shz.addView(btn("用 Shizuku 启动采集", C_TEXT, 0x227BD88F, new View.OnClickListener() {
+        shz.addView(btn("用 Shizuku 启动采集", C_TEXT, C_ACCENT_BG, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startCollect();
             }
@@ -320,14 +347,14 @@ public class SettingsActivity extends Activity {
         upd.addView(updStatus);
         LinearLayout updRow = new LinearLayout(this);
         updRow.setOrientation(LinearLayout.HORIZONTAL);
-        updBtn = btn("检查更新", C_TEXT, 0x227BD88F, new View.OnClickListener() {
+        updBtn = btn("检查更新", C_TEXT, C_ACCENT_BG, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 onUpdateClick();
             }
         });
         updRow.addView(updBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        updBtn2 = btn("重新检查", C_TEXT, 0x14FFFFFF, new View.OnClickListener() {
+        updBtn2 = btn("重新检查", C_TEXT, C_NEUTRAL_BG_SOFT, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startCheck();
             }
@@ -427,18 +454,26 @@ public class SettingsActivity extends Activity {
             }
             final String label = items[i][0], pos = items[i][1];
             boolean on = pos.equals(curPos);
-            TextView t = btn(label + (on ? " ✓" : ""), C_TEXT, on ? 0x337BD88F : 0x22FFFFFF,
+            TextView t = btn(label + (on ? " ✓" : ""), C_TEXT, on ? C_ACCENT_BG_SEL : C_NEUTRAL_BG,
                     new View.OnClickListener() {
                         @Override public void onClick(View v) {
-                            boolean saved = repo.writePos(pos);
-                            startForegroundService(new Intent(SettingsActivity.this, OverlayService.class)
-                                    .putExtra("pos", pos));
-                            if (!saved) {
-                                Toast.makeText(SettingsActivity.this,
-                                        "位置没能保存（重启后可能失效），浮层本轮仍会切换",
-                                        Toast.LENGTH_LONG).show();
-                            }
-                            refresh();
+                            final SettingsActivity self = SettingsActivity.this;
+                            startForegroundService(new Intent(self, OverlayService.class).putExtra("pos", pos));
+                            io.execute(new Runnable() {
+                                @Override public void run() {
+                                    final boolean saved = repo.writePos(pos);
+                                    runOnUiThread(new Runnable() {
+                                        @Override public void run() {
+                                            if (!saved) {
+                                                Toast.makeText(self,
+                                                        "位置没能保存（重启后可能失效），浮层本轮仍会切换",
+                                                        Toast.LENGTH_LONG).show();
+                                            }
+                                            refresh();
+                                        }
+                                    });
+                                }
+                            });
                         }
                     });
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0,
@@ -457,7 +492,7 @@ public class SettingsActivity extends Activity {
         for (int i = 0; i < modes.length; i++) {
             final String label = modes[i][0], mode = modes[i][1];
             boolean on = mode.equals(curMode);
-            TextView t = btn(label + (on ? " ✓" : ""), C_TEXT, on ? 0x337BD88F : 0x22FFFFFF,
+            TextView t = btn(label + (on ? " ✓" : ""), C_TEXT, on ? C_ACCENT_BG_SEL : C_NEUTRAL_BG,
                     new View.OnClickListener() {
                         @Override public void onClick(View v) {
                             writeMode(mode);
@@ -677,22 +712,22 @@ public class SettingsActivity extends Activity {
         String txt = updMsg;
         String btnText = "检查更新";
         int color = C_TEXT;
-        int bg = 0x227BD88F;
+        int bg = C_ACCENT_BG;
         switch (state) {
             case UPD_CHECKING:
-                txt = "正在检查更新…"; btnText = "检查中…"; color = C_DIM; bg = 0x14FFFFFF; break;
+                txt = "正在检查更新…"; btnText = "检查中…"; color = C_DIM; bg = C_NEUTRAL_BG_SOFT; break;
             case UPD_LATEST:
                 btnText = "重新检查"; break;
             case UPD_FOUND:
                 btnText = "下载并安装 " + (updRelease != null ? updRelease.version : "新版本"); break;
             case UPD_DOWNLOADING:
-                btnText = "取消下载"; color = C_DANGER; bg = 0x2AFF7B72; break;
+                btnText = "取消下载"; color = C_DANGER; bg = C_DANGER_BG; break;
             case UPD_DOWNLOADED:
                 btnText = "安装 " + updCachedVersion; break;
             case UPD_ERROR:
                 btnText = "重试"; break;
             case UPD_BLOCKED:
-                btnText = "重新检查"; color = C_WARN; bg = 0x14FFFFFF; break;
+                btnText = "重新检查"; color = C_WARN; bg = C_NEUTRAL_BG_SOFT; break;
             default:
                 break;
         }
@@ -888,9 +923,19 @@ public class SettingsActivity extends Activity {
      * 服务没在跑而报错（文件留着，下次起来照样是图表）。
      */
     private void writeMode(String mode) {
-        if (!repo.writeMode(mode)) {
-            Toast.makeText(this, "显示形态没保存成功（重启后可能失效）", Toast.LENGTH_LONG).show();
-        }
+        final String m = mode;
+        io.execute(new Runnable() {
+            @Override public void run() {
+                if (!repo.writeMode(m)) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(SettingsActivity.this, "显示形态没保存成功（重启后可能失效）",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        });
     }
 
     /** 「停止采集 / 恢复采集」按钮：文案与配色随 collect.txt 变 */
@@ -899,7 +944,7 @@ public class SettingsActivity extends Activity {
         collectBtn.setText(off ? "恢复采集" : "停止采集");
         collectBtn.setTextColor(off ? C_TEXT : C_DANGER);
         GradientDrawable g = new GradientDrawable();
-        g.setColor(off ? 0x227BD88F : 0x2AFF7B72);
+        g.setColor(off ? C_ACCENT_BG : C_DANGER_BG);
         g.setCornerRadius(dp(10));
         collectBtn.setBackground(g);
     }
@@ -1074,7 +1119,7 @@ public class SettingsActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(10), dp(7), dp(10), dp(7));
         GradientDrawable g = new GradientDrawable();
-        g.setColor(0x22FFFFFF);
+        g.setColor(C_NEUTRAL_BG);
         g.setCornerRadius(dp(9));
         t.setBackground(g);
         t.setOnClickListener(click);

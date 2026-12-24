@@ -23,6 +23,11 @@ final class Reading {
     static final int TOKEN_IDLE = 0;
     static final int TOKEN_INVALID = -1;
 
+    /** 满帧比例阈值：帧率数字（fpsColor）与折线（FrameSparklineView）共用同一套，
+     *  ≥0.90 绿 / ≥0.70 黄 / 其余红。抽出来免得两处各写一份、改一处漏一处。 */
+    static final float FULL_FRAME_GOOD = 0.90f;
+    static final float FULL_FRAME_WARN = 0.70f;
+
     /**
      * 解析 fps.txt 首行的第一个空白分隔字段。App 与 fpsd_guard.sh 的 reading_active()
      * 必须按同一套规则判定，跨端契约用例在 tests/contracts/reading_selection.tsv：
@@ -168,8 +173,8 @@ final class Reading {
     static String fpsColor(int fps, int hz) {
         if (hz > 0) {
             float ratio = fps / (float) hz;
-            if (ratio >= 0.90f) return "#8CFFA8";
-            if (ratio >= 0.70f) return "#FFD166";
+            if (ratio >= FULL_FRAME_GOOD) return "#8CFFA8";
+            if (ratio >= FULL_FRAME_WARN) return "#FFD166";
             return "#FF8A80";
         }
         if (fps >= 110) return "#8CFFA8";

@@ -112,7 +112,8 @@ public class FrameSparklineView extends View {
             // 切回来之后旧点的颜色也不会跟着跳（pushSample 里存了 hzOf）
             float base = hzOf[i] > 0 ? hzOf[i] : Math.max(targetHz, 60f);
             float ratio = cur / base;
-            line.setColor(ratio >= 0.90f ? C_GOOD : (ratio >= 0.70f ? C_WARN : C_BAD));
+            line.setColor(ratio >= Reading.FULL_FRAME_GOOD ? C_GOOD
+                    : (ratio >= Reading.FULL_FRAME_WARN ? C_WARN : C_BAD));
             float x1 = (i - 1) * step;
             float x2 = i * step;
             float y1 = bottom - (Math.min(prev, scale) / scale) * (bottom - top);

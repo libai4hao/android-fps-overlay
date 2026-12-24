@@ -164,13 +164,13 @@ else
   mvf() { mv -f "$1" "$2"; }
 fi
 
-# 落盘：两份文件都由本拍内容各自独立发布，互不依赖（有 $1 时直接写，不经 $TMP 中间文件；
-# 只有调用方没给内容时才回退到 $TMP）。不能拿已经发布的 $OUT 复制出备用文件：$OUT 替换失败时
+# 落盘：两份文件都由本拍内容各自独立发布，互不依赖（每拍都以参数直接写目标文件，不经中间文件）。
+# 不能拿已经发布的 $OUT 复制出备用文件：$OUT 替换失败时
 # 那份还是上一轮的内容，复制过去顺手刷新了 mtime，App 按新鲜度挑文件，就会把旧读数当成这一秒的读数。
 #
-# $1（可选）= 这一行的内容。external 那份写不进去时（Android 11+ 上 shell 进不去别的 App 的
+# $1 = 这一行的内容（所有调用点都传入）。external 那份写不进去时（Android 11+ 上 shell 进不去别的 App 的
 # Android/data 是常见形态；files/ 被系统重建后也可能只读），用它直接把同一行写进镜像——
-# 以前只有"cp $TMP"一条路，$TMP 写不出来就两份一起断，浮层彻底没有读数，日志里还只看到 CSV 报错。
+# 两条路径互不影响，一条写不进去不会拖垮另一条。
 publish() {
   # 1.8.9：两条发布路径各自记录成败（pub_tmp_ok / pub_ext_ok），调用方据此统计
   # pub_tmp_ok / pub_ext_ok / pub_all_fail；下面用两者是否都为 1 做发布失败日志限流。
@@ -179,38 +179,22 @@ publish() {
 
   # /data/local/tmp（0644，App 优先读这份，绕开部分 ROM 对 external files 的 FUSE 限制）。
   # 1.8.10：内建 echo 写临时文件（umask 022 下新建即 0644，不用逐拍 chmod），内建 rename 原子替换。
-  if [ -n "${1:-}" ]; then
-    if echo "$1" > "$TMP2" 2>/dev/null &&
-       mvf "$TMP2" "$OUT2" 2>/dev/null; then
-      pub_tmp_ok=1
-    else
-      rm -f "$TMP2" 2>/dev/null
-    fi
+  if echo "${1:-}" > "$TMP2" 2>/dev/null &&
+     mvf "$TMP2" "$OUT2" 2>/dev/null; then
+    pub_tmp_ok=1
   else
-    if cp -f "$TMP" "$TMP2" 2>/dev/null &&
-       mvf "$TMP2" "$OUT2" 2>/dev/null; then
-      pub_tmp_ok=1
-    else
-      rm -f "$TMP2" 2>/dev/null
-    fi
+    rm -f "$TMP2" 2>/dev/null
   fi
 
   # external files（历史路径）：1.8.10 起原地覆盖（不再 rename 覆盖，少一次 FUSE 目录项操作），
   # 只在新建时 chmod 664——脚本是 shell（uid 2000），App 是另一个 uid，而在 ColorOS / Android 17
   # 上 /sdcard/Android/data 走的是 unix 权限（不看包名），660 会让 App 读不到这份读数。
   # 读方撞上截断窗口时 OverlayReader 会换读 tmpfs 那份（先写的镜像），写不进去只影响这一份。
-  if [ -n "${1:-}" ]; then
-    _out_new=0
-    [ -e "$OUT" ] || _out_new=1
-    if echo "$1" > "$OUT" 2>/dev/null; then
-      [ "$_out_new" = "1" ] && chmod 664 "$OUT" 2>/dev/null
-      pub_ext_ok=1
-    fi
-  else
-    if mvf "$TMP" "$OUT" 2>/dev/null; then
-      chmod 664 "$OUT" 2>/dev/null
-      pub_ext_ok=1
-    fi
+  _out_new=0
+  [ -e "$OUT" ] || _out_new=1
+  if echo "${1:-}" > "$OUT" 2>/dev/null; then
+    [ "$_out_new" = "1" ] && chmod 664 "$OUT" 2>/dev/null
+    pub_ext_ok=1
   fi
 
   # 发布失败时就到此为止：不复制、不刷新任何旧文件的时间戳，让 App 按 6 秒新鲜度自己隐藏，
@@ -575,6 +559,9 @@ TEMP_KIND=""
 # 不能直接塞进 TEMP_ZONE —— 那会让 dumpsys battery 这条真电池温度被 SoC 抢先。
 TEMP_OTHER_ZONE=""
 TEMP_OTHER_KIND=""
+# 电池 thermal 节点存在但读数无效的 ROM：dumpsys battery 也会失败。失败后缓存"电池不可用"，
+# 退避这么多拍再重试（read_temp 每 TEMP_EVERY=5 拍调一次，10Hz 下约 0.5s/次，120 次约 60s）。
+TEMP_DS_SKIP=0
 
 # thermal 白名单一个都没命中时的兜底：问 battery service。
 # dumpsys battery 的 temperature 单位是 0.1℃（Android 官方口径，跨机型统一），
@@ -604,13 +591,17 @@ read_temp_dumpsys() {
 match_zone() {
   kind=$1
   shift
-  for want in "$@"; do
-    for f in "$TEMP_ROOT"/thermal_zone*/type; do
-      [ -r "$f" ] || continue
-      [ "$(cat "$f" 2>/dev/null)" = "$want" ] || continue
-      TEMP_ZONE=${f%/type}
-      TEMP_KIND=$kind
-      return 0
+  # 内建 read 每个 zone 只读一次 type（不开子进程），再在 shell 内比较整个白名单，
+  # 避免 100+ 个 zone × 每个白名单项都 cat 一次。
+  for f in "$TEMP_ROOT"/thermal_zone*/type; do
+    [ -r "$f" ] || continue
+    IFS= read -r _zt < "$f" 2>/dev/null
+    for want in "$@"; do
+      if [ "$_zt" = "$want" ]; then
+        TEMP_ZONE=${f%/type}
+        TEMP_KIND=$kind
+        return 0
+      fi
     done
   done
   return 1
@@ -649,9 +640,9 @@ read_temp() {
       # 只在白名单全空时才退到名字里带 batt 的第一个 zone，单位与范围仍走同一套过滤。
       for f in "$TEMP_ROOT"/thermal_zone*/type; do
         [ -r "$f" ] || continue
-        t=$(tr 'A-Z' 'a-z' < "$f" 2>/dev/null)
-        case "$t" in
-          *batt*) TEMP_ZONE=${f%/type}; TEMP_KIND=BAT; break ;;
+        IFS= read -r _zt < "$f" 2>/dev/null
+        case "$_zt" in
+          *[Bb][Aa][Tt][Tt]*) TEMP_ZONE=${f%/type}; TEMP_KIND=BAT; break ;;
         esac
       done
     fi
@@ -672,18 +663,18 @@ read_temp() {
     if [ -z "$TEMP_OTHER_ZONE" ]; then
       for f in "$TEMP_ROOT"/thermal_zone*/type; do
         [ -r "$f" ] || continue
-        t=$(tr 'A-Z' 'a-z' < "$f" 2>/dev/null)
-        case "$t" in
-          *soc*) TEMP_OTHER_ZONE=${f%/type}; TEMP_OTHER_KIND=SOC; break ;;
+        IFS= read -r _zt < "$f" 2>/dev/null
+        case "$_zt" in
+          *[Ss][Oo][Cc]*) TEMP_OTHER_ZONE=${f%/type}; TEMP_OTHER_KIND=SOC; break ;;
         esac
       done
     fi
     if [ -z "$TEMP_OTHER_ZONE" ]; then
       for f in "$TEMP_ROOT"/thermal_zone*/type; do
         [ -r "$f" ] || continue
-        t=$(tr 'A-Z' 'a-z' < "$f" 2>/dev/null)
-        case "$t" in
-          *cpu*) TEMP_OTHER_ZONE=${f%/type}; TEMP_OTHER_KIND=CPU; break ;;
+        IFS= read -r _zt < "$f" 2>/dev/null
+        case "$_zt" in
+          *[Cc][Pp][Uu]*) TEMP_OTHER_ZONE=${f%/type}; TEMP_OTHER_KIND=CPU; break ;;
         esac
       done
     fi
@@ -698,7 +689,14 @@ read_temp() {
     return 0
   fi
   # 第二优先：dumpsys battery —— 它给的是真电池温度，比 SoC 温度更贴这一栏的本意
-  if read_temp_dumpsys; then return 0; fi
+  # 电池 thermal 节点存在但读数无效的 ROM（传感器未接）会落到这里：dumpsys 同样失败的话，
+  # 每次温度采样都白起 3 个 fork。失败后缓存"电池不可用"，退避约 60 秒再试。
+  if [ "$TEMP_DS_SKIP" -le 0 ]; then
+    if read_temp_dumpsys; then TEMP_DS_SKIP=0; return 0; fi
+    TEMP_DS_SKIP=120
+  else
+    TEMP_DS_SKIP=$((TEMP_DS_SKIP - 1))
+  fi
   # 第三优先：SoC / CPU 节点（带来源标签）
   if [ -n "$TEMP_OTHER_ZONE" ] && zone_temp "$TEMP_OTHER_ZONE"; then
     TEMP_SRC=$TEMP_OTHER_KIND
@@ -1331,6 +1329,9 @@ while true; do
     # 避免相对毫秒在 32 位 mksh 上溢出（上限约 24.85 天）。空闲期没有读数/统计窗口在途，
     # mono_ms 仍是绝对毫秒串，CSV 与 App 都不受影响。
     if [ "$now" -ge "$REBASE_MS" ]; then
+      # 若退出游戏那一拍还留着未关闭的统计窗口（见 1.8.7-A），先按当前时刻结掉，
+      # 否则换基点后下一拍 stat_flush 会算出 now-旧基点 的负/巨大窗口（脏 stat 行）。
+      if [ "$st_at" -ne 0 ]; then stat_flush "$now"; fi
       echo "$(date +%T) 空闲期时钟换基点：已连续运行 ${now}ms（uptime ${_s:-?}s）" >> "$SLOG"
       clock_rebase
     fi

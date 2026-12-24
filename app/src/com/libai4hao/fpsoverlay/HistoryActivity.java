@@ -57,7 +57,10 @@ public class HistoryActivity extends Activity {
     private List<HistoryStore.Session> all = new ArrayList<HistoryStore.Session>();
     private final List<HistoryStore.Session> shown = new ArrayList<HistoryStore.Session>();
     /** 上次读到的数据变更戳，onResume 时比对，没变就不重读 */
-    private String loadedStamp = "";
+    private volatile String loadedStamp = "";
+    // 状态条与变更戳都要读文件，放后台单线程，别卡 UI
+    private final java.util.concurrent.ExecutorService io =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
     /**
      * 加载请求序号：每次 reload 自增，回调只认最后一次。快速连点日期时，
      * 先发的请求可能后回来，会把新区间的结果覆盖成旧区间的（1.7.10 复查修）。
@@ -98,13 +101,28 @@ public class HistoryActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // 从设置页回来可能刚授权/刚关浮层，状态条要跟着变
-        if (status != null) status.setText(statusText());
-        // 打完一局再点回这一页，CSV 已经多了一段：按变更戳判断要不要重读。
-        // 没变就不动，重读会把列表重建、顶掉当前位置（去设置页看一眼再回来也会清空）。
-        if (status != null && !HistorySource.stamp(this, from, to).equals(loadedStamp)) {
-            reload();
-        }
+        // 从设置页回来可能刚授权/刚关浮层；状态条与变更戳都读文件，放后台别卡 UI
+        io.execute(new Runnable() {
+            @Override public void run() {
+                final String text = statusText();
+                final String st = HistorySource.stamp(HistoryActivity.this, from, to);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing()) return;
+                        if (Build.VERSION.SDK_INT >= 17 && isDestroyed()) return;
+                        if (status != null) status.setText(text);
+                        // 打完一局再回来，CSV 多了一段：变更戳不同才重读，避免无谓重建顶掉当前位置
+                        if (status != null && !st.equals(loadedStamp)) reload();
+                    }
+                });
+            }
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        io.shutdownNow();
     }
 
     @Override
@@ -358,8 +376,19 @@ public class HistoryActivity extends Activity {
                 if (pkgFilter.length() > 0 && !r.pkgs().contains(pkgFilter)) pkgFilter = "";
                 lastCollecting = r.collecting;
                 render();
-                // 成功回调之后再记「已加载到哪个 stamp」：请求被取消时不再假装读过了
-                loadedStamp = HistorySource.stamp(HistoryActivity.this, fromAt, toAt);
+                // 成功回调之后再记「已加载到哪个 stamp」：请求被取消时不再假装读过了。
+                // stamp 要扫目录 mtime，放后台算完回 UI 再落账。
+                final String fAt = fromAt, tAt = toAt;
+                io.execute(new Runnable() {
+                    @Override public void run() {
+                        final String st = HistorySource.stamp(HistoryActivity.this, fAt, tAt);
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                if (fAt.equals(from) && tAt.equals(to)) loadedStamp = st;
+                            }
+                        });
+                    }
+                });
             }
         });
     }
@@ -481,62 +510,90 @@ public class HistoryActivity extends Activity {
 
         @Override
         public View getView(int i, View convert, ViewGroup parent) {
-            LinearLayout box = new LinearLayout(HistoryActivity.this);
-            box.setOrientation(LinearLayout.VERTICAL);
-            box.setPadding(dp(12), dp(11), dp(12), dp(11));
-            GradientDrawable g = new GradientDrawable();
-            g.setColor(C_CARD);
-            g.setCornerRadius(dp(12));
-            box.setBackground(g);
+            Holder h;
+            if (convert == null) {
+                h = new Holder();
+                LinearLayout box = new LinearLayout(HistoryActivity.this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setPadding(dp(12), dp(11), dp(12), dp(11));
+                GradientDrawable g = new GradientDrawable();
+                g.setColor(C_CARD);
+                g.setCornerRadius(dp(12));
+                box.setBackground(g);
+
+                h.top = new LinearLayout(HistoryActivity.this);
+                h.top.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                lp.weight = 1;
+                h.t1 = tv("", 15, C_TEXT, true);
+                h.top.addView(h.t1, lp);
+                h.t2 = tv("", 12, C_DIM, false);
+                h.top.addView(h.t2);
+                box.addView(h.top);
+
+                h.mid = tv("", 13, C_DIM, false);
+                h.mid.setPadding(0, dp(5), 0, 0);
+                box.addView(h.mid);
+
+                h.ct = tv("", 12, C_DIM, false);
+                h.ct.setPadding(0, dp(3), 0, 0);
+                box.addView(h.ct);
+
+                h.foot = new LinearLayout(HistoryActivity.this);
+                h.foot.setOrientation(LinearLayout.HORIZONTAL);
+                h.foot.setPadding(0, dp(5), 0, 0);
+                LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                fp.weight = 1;
+                h.f1 = tv("", 12, C_DIM, false);
+                h.foot.addView(h.f1, fp);
+                h.f2 = tv("", 12, C_DIM, false);
+                h.foot.addView(h.f2);
+                box.addView(h.foot);
+
+                h.lr = tv("", 12, C_WARN, false);
+                h.lr.setPadding(0, dp(3), 0, 0);
+                box.addView(h.lr);
+
+                box.setTag(h);
+                convert = box;
+            } else {
+                h = (Holder) convert.getTag();
+            }
 
             HistoryStore.Session s = shown.get(i);
-
-            LinearLayout top = new LinearLayout(HistoryActivity.this);
-            top.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.weight = 1;
-            top.addView(tv(s.startText + "–" + s.endText, 15, C_TEXT, true), lp);
-            top.addView(tv(HistoryStore.shortPkg(s.pkg), 12, C_DIM, false));
-            box.addView(top);
-
-            // 列表里显示对局口径（排除局首 / 局尾大厅，大厅与结算统一算大厅），与低帧段、告警色同一套口径
-            String stat = "对局均 " + Math.round(s.avgFps) + " · 最低 " + s.minFps
-                    + " · 卡顿 " + s.jank;
-            TextView mid = tv(stat, 13, C_DIM, false);
-            mid.setPadding(0, dp(5), 0, 0);
-            box.addView(mid);
-
+            h.t1.setText(s.startText + "–" + s.endText);
+            h.t2.setText(HistoryStore.shortPkg(s.pkg));
+            h.mid.setText("对局均 " + Math.round(s.avgFps) + " · 最低 " + s.minFps + " · 卡顿 " + s.jank);
             // 1.8.7-C 采集完整率：有效样本 / 时长、缺失秒数、采集异常（零帧/恢复/重启/改时）
-            String comp = "完整率 " + s.completenessPct() + "% · 有效 " + s.frames + "/" + s.durationSec
-                    + " 秒 · 缺失 " + s.missingSec + " 秒 · 异常：" + HistoryStore.anomalyText(s);
-            TextView ct = tv(comp, 12, s.hasCollectionIssue() ? C_WARN : C_DIM, false);
-            ct.setPadding(0, dp(3), 0, 0);
-            box.addView(ct);
-
-            LinearLayout foot = new LinearLayout(HistoryActivity.this);
-            foot.setOrientation(LinearLayout.HORIZONTAL);
-            foot.setPadding(0, dp(5), 0, 0);
+            h.ct.setText("完整率 " + s.completenessPct() + "% · 有效 " + s.frames + "/" + s.durationSec
+                    + " 秒 · 缺失 " + s.missingSec + " 秒 · 异常：" + HistoryStore.anomalyText(s));
+            h.ct.setTextColor(s.hasCollectionIssue() ? C_WARN : C_DIM);
             String p95 = s.maxIntervalP95 < 0 ? "P95 --" : "P95 " + s.maxIntervalP95 + "ms";
-            LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            fp.weight = 1;
-            foot.addView(tv(p95 + " · " + s.durationSec + " 秒"
-                    + (s.offSeconds > 0 ? "（大厅 " + s.offSeconds + "s）" : ""), 12, C_DIM, false), fp);
+            h.f1.setText(p95 + " · " + s.durationSec + " 秒"
+                    + (s.offSeconds > 0 ? "（大厅 " + s.offSeconds + "s）" : ""));
             if (s.hasLow()) {
-                foot.addView(tv("⚠ " + s.segments.size() + " 段低帧 · " + s.lowSeconds() + "s",
-                        12, C_WARN, false));
+                h.f2.setText("⚠ " + s.segments.size() + " 段低帧 · " + s.lowSeconds() + "s");
+                h.f2.setTextColor(C_WARN);
             } else {
-                foot.addView(tv("✓ 无低帧", 12, C_ACCENT, false));
+                h.f2.setText("✓ 无低帧");
+                h.f2.setTextColor(C_ACCENT);
             }
-            box.addView(foot);
             if (s.hasLow()) {
                 // 历史页直接给低帧区间（最多列两段），完整时间段与最低帧在局详情里
-                TextView lr = tv("低帧区间 " + HistoryStore.lowRangesText(s, 2), 12, C_WARN, false);
-                lr.setPadding(0, dp(3), 0, 0);
-                box.addView(lr);
+                h.lr.setText("低帧区间 " + HistoryStore.lowRangesText(s, 2));
+                h.lr.setVisibility(View.VISIBLE);
+            } else {
+                h.lr.setVisibility(View.GONE);
             }
-            return box;
+            return convert;
+        }
+
+        private final class Holder {
+            LinearLayout top;
+            TextView t1, t2, mid, ct, f1, f2, lr;
+            LinearLayout foot;
         }
     }
 }
