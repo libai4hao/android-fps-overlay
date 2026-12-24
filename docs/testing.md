@@ -242,7 +242,10 @@ pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，�
 
 1.8.17 真机验收（同上 PKG110 / Android 17 / mksh R59，2026-12-24，端口 `192.168.18.240:43229`）：
 - 部署（debug 包覆盖安装 + `start-mobile.ps1` 推 1.8.17 脚本）：App `versionName=1.8.17` / `versionCode=53`、`fpsd.ver=1.8.17`，采集 pid 17669、guard 17705；`overlay.state` 为 `beat=1798045680 attached=1 retry=0 stopping=0 pos=top_left`；`verify-device.ps1 -SkipLifecycle` 6/6 通过（设备在线 / App 已安装 / overlay.state 可读 / 唤醒后心跳前进 / 浮层已挂载 / 读数格式合法）。
-- 两条 `fpsd.sh` TimeStats 修复（`ts_owned` 只增不减、`ts_reenable` 补建 `TSMARK`）仍只有静态 + 单测覆盖，未做真机注入（依赖 `dumpsys` 偶发失败）。
+- 两条 `fpsd.sh` TimeStats 修复（`ts_owned` 只增不减、`ts_reenable` 补建 `TSMARK`）当晚做了真机注入验证（无线端口 `192.168.18.240:39709`）：临时把 `dumpsys` 替换为 PATH 前置 shim（记录每次 `--timestats -enable/-clear/-disable` 调用，并用 `inject-fail-enable` / `inject-empty-dump` 两个开关让 `-enable` 返回 1、`-dump` 输出空），验证后删除 shim 与开关：
+  - 场景 A（已持有 + 再次 `-enable` 失败）：临时把 `target.txt` 写成两个包名（DFM + 抖音极速版）→ 进入 DFM 时 `-enable/-clear` 成功并建 `fpsd.ts_owned`（17:51:30）→ 放失败开关后切到抖音极速版，`switch_target` 触发的 `-enable` 返回 1，日志「切换目标 com.tencent.tmgp.dfm → com.ss.android.yumme.video…」「TimeStats 部分失败：-enable rc=1（ok=0） -clear rc=0（ok=1）」（17:52:13），`fpsd.ts_owned` 仍在（旧实现会把 `ts_owned` 清成 0）→ 回桌面日志「已退出 com.ss.android.yumme.video，关闭 TimeStats（-disable…）」（17:52:34），shim 记录 `disable` 一次、标记已删（旧实现不会再补 `-disable`）。
+  - 场景 B（nolayer 重试 `ts_reenable` 补建标记）：放失败开关 + 空 dump 开关进 DFM，进入那拍 `-enable` 失败（「进入 com.tencent.tmgp.dfm，TimeStats 未就绪…」）不建标记；每拍 `-dump` 为空累计 nolayer，第 30 拍（17:52:51，开关仍在）「重新 -enable 失败 rc=1」、仍无标记；撤掉失败开关后第 60 拍（17:53:21）`ts_reenable` 成功（shim `enable ok`）并补建 `fpsd.ts_owned` → `kill -9` 该进程后启动 guard，新实例（20827）启动自检日志「发现上次残留的 TimeStats 归属标记，已补 -disable 并清理标记」（17:53:49），随后按仍在前台的 DFM 正常重新进入。
+  - 收尾：`target.txt` 恢复单包名 `com.tencent.tmgp.dfm`、回桌面、杀临时 guard/fpsd、删 `inject-*`；`start-mobile.ps1 -Serial … -Package com.tencent.tmgp.dfm` 恢复后采集 pid 21960 / guard 21986（正常 PATH，无 `inject-bin`），`fpsd.ts_owned` 不存在，浮层自检运行中、读数 `-- 0`。
 
 Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己画的系统弹窗，脚本点不了，点完才会有 `moe.shizuku.manager.permission.API_V23` 的授权状态。所以这一条走人工验收（三态降级 / 6 秒内有心跳 / 杀进程 20 秒自恢复 / 关 Shizuku 不崩），口径见 [architecture.md](architecture.md#75-免电脑启动shizuku160)。
 
