@@ -2296,6 +2296,68 @@ FA
 } > "$fa_sh"
 eq '文件年龄：未来 mtime 钳成 0 而不是负数' '0' "$(sh "$fa_sh")"
 
+# 看护判活/权限函数隔离单测（1.8.18）：is_frozen 与 overlay_perm 是恢复分支的入口，
+# 之前只靠整体 guard 流程间接覆盖，这里把判定表单独钉住。
+frz_fn="$tmp/is_frozen.sh"
+sleep 60 & fpid=$!
+fuid=$(awk '/^Uid:/{print $2; exit}' "/proc/$fpid/status")
+mkdir -p "$tmp/cg/apps/uid_$fuid/pid_$fpid"
+{
+    printf 'APP_PKG=x.Fake\nCGROUP_ROOT="%s"\n' "$tmp/cg"
+    sed -n '/^is_frozen()/,/^}/p' "$root/scripts/fpsd_guard.sh"
+    cat <<'F'
+pidof() { [ -n "$FAKE_PID" ] && echo "$FAKE_PID"; }
+if is_frozen; then echo frozen; else echo not; fi
+F
+} > "$frz_fn"
+echo 1 > "$tmp/cg/apps/uid_$fuid/pid_$fpid/cgroup.freeze"
+eq 'is_frozen：cgroup.freeze=1 判为冻结' 'frozen' "$(FAKE_PID=$fpid sh "$frz_fn")"
+echo 0 > "$tmp/cg/apps/uid_$fuid/pid_$fpid/cgroup.freeze"
+eq 'is_frozen：cgroup.freeze=0 判为未冻结' 'not' "$(FAKE_PID=$fpid sh "$frz_fn")"
+eq 'is_frozen：进程缺失判为未冻结' 'not' "$(FAKE_PID= sh "$frz_fn")"
+kill -9 "$fpid" 2>/dev/null
+
+op_fn="$tmp/overlay_perm.sh"
+{
+    printf 'APP_PKG=x.Fake\n'
+    sed -n '/^overlay_perm()/,/^}/p' "$root/scripts/fpsd_guard.sh"
+    cat <<'F'
+appops() { [ -n "$FAKE_APPOP" ] && echo "$FAKE_APPOP"; }
+overlay_perm
+F
+} > "$op_fn"
+eq 'overlay_perm：deny' 'deny' "$(FAKE_APPOP='SYSTEM_ALERT_WINDOW: deny' sh "$op_fn")"
+eq 'overlay_perm：allow' 'allow' "$(FAKE_APPOP='SYSTEM_ALERT_WINDOW: allow' sh "$op_fn")"
+eq 'overlay_perm：查不到按 unknown' 'unknown' "$(FAKE_APPOP='' sh "$op_fn")"
+
+# 权限被拒且服务心跳过期：不能反复 am start 闪选择器，只记一条跳过（1.8.18 分支树）
+guard_setup permdeny
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/am" <<'FAKE'
+#!/bin/sh
+echo "$@" >> "$GUARDROOT/am.log"
+FAKE
+cat > "$g/bin/appops" <<'FAKE'
+#!/bin/sh
+echo 'SYSTEM_ALERT_WINDOW: deny'
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/am" "$g/bin/appops"
+printf '47 120 12\n' > "$g/dlt/fps.txt"
+touch "$g/dlt/fpsd.beat"
+wstate $(( $(date +%s) - 120 )) 0 40 0
+guard_run
+got=$(grep -c '悬浮窗权限未授予' "$g_log")
+[ "$got" -ge 1 ] && got='>=1'
+eq '悬浮窗权限被拒时记一条跳过日志' '>=1' "$got"
+got=$(grep -c 'start-foreground-service' "$g/am.log" 2>/dev/null | tr -d ' ')
+eq '悬浮窗权限被拒时不拉起服务' '0' "${got:-0}"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
 # ---------- 1.8.7-A 采集侧耗时/健康统计 ----------
 # proc_cpu_ticks：从 /proc/<pid>/stat 最后一个 ") " 之后数 utime/stime/cutime/cstime（字段 14–17）。
 # 用假 PROC_ROOT + 当前 shell 的 $$/stat 造数，不依赖跑测试的机器。

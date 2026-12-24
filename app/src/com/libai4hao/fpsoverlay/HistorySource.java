@@ -36,8 +36,8 @@ final class HistorySource {
     private static final String TAG = "FpsOverlay";
     /** fps.txt 超过这个时长没更新就认为采集没在跑（采集每 2 秒写一次） */
     private static final long COLLECTING_MS = 15000;
-    /** 单文件行数保护：一天最多 86400 行，读到 4 万行说明文件不对，别把内存吃光 */
-    private static final int MAX_LINES_PER_FILE = 40000;
+    /** 单文件行数上限：定义在 HistorySelect，判定逻辑与读历史分片一起做 JVM 单测 */
+    private static final int MAX_LINES_PER_FILE = HistorySelect.MAX_LINES_PER_FILE;
 
     interface Callback {
         void onLoaded(Result r);
@@ -226,27 +226,24 @@ final class HistorySource {
                     return a.getName().compareTo(b.getName());
                 }
             });
-            String curDate = null;
-            // 每个文件单独一个行列表：文件内按行序还原（大幅回拨顺延），跨文件再按有效秒稳定合并。
-            // 文件名排序只用于让同一天的文件聚在一起、按日期递增分组，不再代表同一天内的先后。
-            List<List<String>> dayFiles = new ArrayList<List<String>>();
-            for (File f : files) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException("superseded");
-                String date = dateOf(f.getName());
-                if (date == null) continue;
-                if (date.compareTo(from) < 0 || date.compareTo(to) > 0) continue;
-                if (curDate != null && !curDate.equals(date)) {
-                    out.addAll(HistoryStore.sessions(curDate, HistoryStore.parseDay(dayFiles)));
-                    dayFiles = new ArrayList<List<String>>();
+            // 选择/分组是纯逻辑（HistorySelect）：区间过滤、同日聚组、越界丢弃都在那里单测。
+            List<String> names = new ArrayList<String>();
+            for (File f : files) names.add(f.getName());
+            java.util.Map<String, File> byName = new java.util.HashMap<String, File>();
+            for (File f : files) byName.put(f.getName(), f);
+            List<List<String>> groups = HistorySelect.groupByDate(names, from, to);
+            for (List<String> group : groups) {
+                // 每个文件单独一个行列表：文件内按行序还原（大幅回拨顺延），跨文件再按有效秒稳定合并。
+                List<List<String>> dayFiles = new ArrayList<List<String>>();
+                for (String name : group) {
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException("superseded");
+                    List<String> lines = new ArrayList<String>();
+                    read(byName.get(name), lines, failed);
+                    dayFiles.add(lines);
+                    attempted++;
                 }
-                curDate = date;
-                List<String> lines = new ArrayList<String>();
-                read(f, lines, failed);
-                dayFiles.add(lines);
-                attempted++;
-            }
-            if (curDate != null) {
-                out.addAll(HistoryStore.sessions(curDate, HistoryStore.parseDay(dayFiles)));
+                out.addAll(HistoryStore.sessions(HistoryNaming.dateOf(group.get(0)),
+                        HistoryStore.parseDay(dayFiles)));
             }
         }
         // 新的在前：日期倒序，同一天按开局时间倒序
@@ -304,7 +301,7 @@ final class HistorySource {
             boolean truncated = false;
             while ((line = r.readLine()) != null) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException("superseded");
-                if (n >= MAX_LINES_PER_FILE) { truncated = true; break; }
+                if (HistorySelect.exceedsCap(n)) { truncated = true; break; }
                 out.add(line);
                 n++;
             }

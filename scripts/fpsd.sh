@@ -179,7 +179,7 @@ publish() {
 
   # /data/local/tmp（0644，App 优先读这份，绕开部分 ROM 对 external files 的 FUSE 限制）。
   # 1.8.10：内建 echo 写临时文件（umask 022 下新建即 0644，不用逐拍 chmod），内建 rename 原子替换。
-  if echo "${1:-}" > "$TMP2" 2>/dev/null &&
+  if echo "$1" > "$TMP2" 2>/dev/null &&
      mvf "$TMP2" "$OUT2" 2>/dev/null; then
     pub_tmp_ok=1
   else
@@ -192,7 +192,7 @@ publish() {
   # 读方撞上截断窗口时 OverlayReader 会换读 tmpfs 那份（先写的镜像），写不进去只影响这一份。
   _out_new=0
   [ -e "$OUT" ] || _out_new=1
-  if echo "${1:-}" > "$OUT" 2>/dev/null; then
+  if echo "$1" > "$OUT" 2>/dev/null; then
     [ "$_out_new" = "1" ] && chmod 664 "$OUT" 2>/dev/null
     pub_ext_ok=1
   fi

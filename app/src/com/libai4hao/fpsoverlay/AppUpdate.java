@@ -141,10 +141,8 @@ final class AppUpdate {
                 }
             }
         }
-        if (apkUrl == null || apkUrl.length() == 0) throw new IOException("这个发布里没有 app.apk");
-        if (shaUrl == null || shaUrl.length() == 0) {
-            throw new IOException("这个发布缺少 app.apk.sha256，没法校验，已放弃");
-        }
+        String assetProblem = UpdatePolicy.assetPickProblem(apkUrl, shaUrl);
+        if (assetProblem != null) throw new IOException(assetProblem);
         return new Release(tag, version, apkUrl, shaUrl, root.optString("published_at", ""), size);
     }
 
@@ -209,8 +207,7 @@ final class AppUpdate {
             }
             out.flush();
             out.getFD().sync();
-            String actual = UpdatePolicy.toHex(md.digest());
-            if (!expected.equals(actual)) {
+            if (!UpdatePolicy.sha256Matches(expected, md.digest())) {
                 throw new IOException("安装包 sha256 与发布值不一致，已丢弃");
             }
             out.close();
@@ -271,19 +268,9 @@ final class AppUpdate {
             if (theirs == null) return "安装包读不出来（文件损坏），请重新下载";
             long mineCode = Build.VERSION.SDK_INT >= 28 ? mine.getLongVersionCode() : mine.versionCode;
             long theirCode = Build.VERSION.SDK_INT >= 28 ? theirs.getLongVersionCode() : theirs.versionCode;
-            String pkg = UpdatePolicy.packageProblem(c.getPackageName(), theirs.packageName,
-                    downloadedVersion(c), theirs.versionName, mineCode, theirCode);
-            if (pkg != null) return pkg;
-            List<String> a = signerDigests(mine);
-            List<String> b = signerDigests(theirs);
-            if (a.isEmpty() || b.isEmpty()) return "读不到签名信息，无法确认能否覆盖安装";
-            String pin = UpdatePolicy.releaseSignerProblem(b);
-            if (pin != null) return pin;
-            if (!a.equals(b)) {
-                return "安装包签名与本机版本不一致，系统会拒绝覆盖安装（调试包或改过的包）。"
-                        + "请改用电脑端 tools/install.ps1 安装";
-            }
-            return null;
+            return UpdatePolicy.checkDownloadedApk(c.getPackageName(), theirs.packageName,
+                    downloadedVersion(c), theirs.versionName, mineCode, theirCode,
+                    signerDigests(theirs), signerDigests(mine));
         } catch (Throwable t) {
             return "安装包校验出错：" + describe(t);
         }

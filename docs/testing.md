@@ -69,7 +69,7 @@ stdout 是选中的图层一行（十列）：
 
 本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 35 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
 
-shell 侧（348 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
+shell 侧（356 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -130,7 +130,7 @@ shell 侧（348 条，全部不需要网络；其中 6 条 mksh 稳态进程数�
 - 1.8.17 TimeStats 持有与重试标记（code review 修复）：`stats_enable` 抽出用例补「调用前已持有（`OWNED0=1`）且本次 `-enable` 失败」→ `ts_owned` 仍为 1、`TSMARK` 仍在（旧实现会被清成 0）；nolayer 30 拍重试开启抽成 `ts_reenable` 单独验证：`-enable` 返回 0 时 `ts_enable_ok/ts_ready/ts_owned` 全 1 且补建 `TSMARK`，返回非 0 时不持有、不建标记、日志记「重新 -enable 失败 rc=…」
 - `sh -n` 语法检查；四个设备端文件不得含 CRLF
 
-Pester 侧（108 条）：
+Pester 侧（117 条）：
 
 - `adb devices` 输出解析：表头、守护进程日志、`offline` / `unauthorized` 都要正确处理
 - 设备选择：唯一在线、指定序列号、指定了离线设备、无设备、多台在线（后三种必须报错）
@@ -147,7 +147,7 @@ Pester 侧（108 条）：
 - `Resolve-OverlayServiceStart`（1.8.5）：正常启动 → `none`；`not exported` / `Permission Denial` / `SecurityException` / `Requires permission` → `silent_activity` 且标记 `OldService`；`Not found; no service started`、空输出、非零退出、普通 Error/Exception → `fail`（不拉界面）；多行输出压成单行 `Trimmed`
 - 应用内更新 / 一键安装的纯函数（1.8.0）：GitHub 发布直链（`latest` 与指定标签两种形态；仓库名带 `..`、不是 `owner/repo`、标签或资产名想拼路径都抛错）；sha256 侧车文本取首 token、大写转小写，太短 / 非十六进制 / 空 / `$null` 一律空串（调用方据此拒装）；`appops get … SYSTEM_ALERT_WINDOW` 输出只认 `allow`（`deny` / `ignore` / `No operations.` / 空 都不算授权）
 
-Java 侧（519 条，不需要设备与 `android.jar`）：
+Java 侧（548 条，不需要设备与 `android.jar`）：
 
 - 读数首 token 与选择契约（1.8.5）：`Reading.readingTokenState` 区分有效（整数/小数/前后空白与 Tab）、空闲（精确 `--`）与非法（空/文本/`--foo`/负数/`.5`/`5.`/`1.2.3`/`NaN`）；`OverlayReader` 读取 `tests/contracts/reading_selection.tsv` 全部 12 个用例并与 guard 结果一致
 - `OverlayLifecycle`（1.8.5）：无权限时持续等待、可重试时返回 RETRY、达到上限返回 STOP_SELF；`pos=off` 关闭而正常位置不关闭；guard 恢复矩阵覆盖服务健康/状态未知/用户停止/权限拒绝/不在对局/退避窗口/无焦点拉起/进程缺失/进程冻结与 `pos=off`

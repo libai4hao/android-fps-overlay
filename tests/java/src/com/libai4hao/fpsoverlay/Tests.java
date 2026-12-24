@@ -48,7 +48,9 @@ public final class Tests {
             historyLowWithDroppedBeats();
             historyExport();
             historyV4();
+            historySelect();
             updatePolicy();
+            updateDownloadPolicy();
             shizukuPolicy();
             lifecyclePolicy();
             overlayStateStore();
@@ -1349,6 +1351,71 @@ public final class Tests {
         ok("loadGate: 跨 lane 互不作废",
                 g.accepts(laneHistory, h2) && g.accepts(laneSession, s1));
         ok("loadGate: 未知 lane 不接受", !g.accepts("nope", 1));
+    }
+
+    /** 历史文件选择纯逻辑（#9）：区间过滤、单文件上限判定、按日分组 */
+    private static void historySelect() {
+        ok("histSel/range_in", HistorySelect.inRange("20261225", "20261220", "20261230"));
+        ok("histSel/range_lower_edge", HistorySelect.inRange("20261220", "20261220", "20261230"));
+        ok("histSel/range_upper_edge", HistorySelect.inRange("20261230", "20261220", "20261230"));
+        ok("histSel/range_below", !HistorySelect.inRange("20261219", "20261220", "20261230"));
+        ok("histSel/range_above", !HistorySelect.inRange("20261231", "20261220", "20261230"));
+        ok("histSel/range_null", !HistorySelect.inRange(null, "20261220", "20261230"));
+
+        ok("histSel/cap_below", !HistorySelect.exceedsCap(39999));
+        ok("histSel/cap_at", HistorySelect.exceedsCap(40000));
+        ok("histSel/cap_over", HistorySelect.exceedsCap(40001));
+
+        List<String> names = Arrays.asList(
+                "fps-20261219.csv",
+                "fps-20261220.csv",
+                "fps-20261220-2.csv",
+                "fps-20261222-v1.csv",
+                "notes.txt",
+                "fps-20261231.csv");
+        List<List<String>> g = HistorySelect.groupByDate(names, "20261220", "20261225");
+        eq("histSel/group_count", 2, g.size());
+        eq("histSel/group0_size", 2, g.get(0).size());
+        eq("histSel/group0_first", "fps-20261220.csv", g.get(0).get(0));
+        eq("histSel/group0_second", "fps-20261220-2.csv", g.get(0).get(1));
+        eq("histSel/group1_size", 1, g.get(1).size());
+        eq("histSel/group1_first", "fps-20261222-v1.csv", g.get(1).get(0));
+    }
+
+    /** 应用内更新下载判定纯逻辑（#12）：资产选择、sha256 校验、下载包身份+签名综合 */
+    private static void updateDownloadPolicy() {
+        eq("upd/asset_ok", null, UpdatePolicy.assetPickProblem(
+                "https://x/app.apk", "https://x/app.apk.sha256"));
+        ok("upd/asset_missing_apk", UpdatePolicy.assetPickProblem(null, "https://x/app.apk.sha256") != null);
+        ok("upd/asset_empty_apk", UpdatePolicy.assetPickProblem("", "https://x/app.apk.sha256") != null);
+        ok("upd/asset_missing_sha", UpdatePolicy.assetPickProblem("https://x/app.apk", null) != null);
+
+        byte[] data = "abc".getBytes(Charset.forName("UTF-8"));
+        String abcSha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        ok("upd/sha_match_ok", UpdatePolicy.sha256Matches(abcSha, data));
+        ok("upd/sha_match_case_insensitive",
+                UpdatePolicy.sha256Matches(abcSha.toUpperCase(java.util.Locale.US), data));
+        ok("upd/sha_match_bad", !UpdatePolicy.sha256Matches("deadbeef", data));
+        ok("upd/sha_match_empty_expected", !UpdatePolicy.sha256Matches("", data));
+
+        List<String> official = Collections.singletonList(UpdatePolicy.RELEASE_CERT_SHA256);
+        eq("upd/apk_ok", null, UpdatePolicy.checkDownloadedApk(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.9.0", "1.9.0", 39, 40,
+                official, official));
+        ok("upd/apk_bad_pkg", UpdatePolicy.checkDownloadedApk(
+                "com.libai4hao.fpsoverlay", "com.other", "1.9.0", "1.9.0", 39, 40, official, official) != null);
+        ok("upd/apk_same_code", UpdatePolicy.checkDownloadedApk(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.9.0", "1.9.0", 40, 40,
+                official, official) != null);
+        ok("upd/apk_empty_signers", UpdatePolicy.checkDownloadedApk(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.9.0", "1.9.0", 39, 40,
+                Collections.<String>emptyList(), Collections.<String>emptyList()) != null);
+        ok("upd/apk_not_official", UpdatePolicy.checkDownloadedApk(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.9.0", "1.9.0", 39, 40,
+                Collections.singletonList("deadbeef"), official) != null);
+        ok("upd/apk_signer_mismatch", UpdatePolicy.checkDownloadedApk(
+                "com.libai4hao.fpsoverlay", "com.libai4hao.fpsoverlay", "1.9.0", "1.9.0", 39, 40,
+                official, Collections.singletonList("other")) != null);
     }
 
     private static void eq(String name, Object want, Object got) {

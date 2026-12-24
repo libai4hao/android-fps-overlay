@@ -181,6 +181,49 @@ final class UpdatePolicy {
     }
 
     /**
+     * 下载包的完整判定：先包身份（{@link #packageProblem}），再签名（{@link #releaseSignerProblem}
+     * 钉官方证书 + 与本机同签名）。任何一步不过返回给用户看的原因，全过返回 null。
+     * AppUpdate.signatureProblem 只负责取 Android 侧的 PackageInfo 数据，判定逻辑都在这里（可 JVM 单测）。
+     */
+    static String checkDownloadedApk(String expectedPkg, String apkPkg,
+                                     String expectedVersion, String apkVersion,
+                                     long currentCode, long apkCode,
+                                     java.util.List<String> apkSigners,
+                                     java.util.List<String> localSigners) {
+        String pkg = packageProblem(expectedPkg, apkPkg, expectedVersion, apkVersion, currentCode, apkCode);
+        if (pkg != null) return pkg;
+        if (apkSigners == null || apkSigners.isEmpty()
+                || localSigners == null || localSigners.isEmpty()) {
+            return "读不到签名信息，无法确认能否覆盖安装";
+        }
+        String pin = releaseSignerProblem(apkSigners);
+        if (pin != null) return pin;
+        if (!localSigners.equals(apkSigners)) {
+            return "安装包签名与本机版本不一致，系统会拒绝覆盖安装（调试包或改过的包）。"
+                    + "请改用电脑端 tools/install.ps1";
+        }
+        return null;
+    }
+
+    /**
+     * Release 必须同时带 app.apk 与 app.apk.sha256，缺任一个都没法校验，返回给人看的原因；
+     * 都在返回 null。AppUpdate.fetchLatest 据此拒绝不完整的发布。
+     */
+    static String assetPickProblem(String apkUrl, String shaUrl) {
+        if (apkUrl == null || apkUrl.length() == 0) return "这个发布里没有 app.apk";
+        if (shaUrl == null || shaUrl.length() == 0) {
+            return "这个发布缺少 app.apk.sha256，没法校验，已放弃";
+        }
+        return null;
+    }
+
+    /** 期望的 sha256（小写或大写十六进制）是否等于 data 的实际摘要；期望为空一律不匹配 */
+    static boolean sha256Matches(String expectedHex, byte[] data) {
+        if (expectedHex == null || expectedHex.length() == 0) return false;
+        return expectedHex.equalsIgnoreCase(sha256Hex(data));
+    }
+
+    /**
      * 从「安装未知应用」系统设置页返回后的提示刷新（1.8.3）：
      * 已下载状态的提示如果还停在权限引导上，而权限现在已经允许，就换回常规的「已下载…点下面安装」；
      * 其他情况返回 null，保持原提示不动（未授权保留引导，错误/进度文案不覆盖）。

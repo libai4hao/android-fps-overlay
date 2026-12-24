@@ -479,7 +479,8 @@ $updApp = Read-Text 'app/src/com/libai4hao/fpsoverlay/AppUpdate.java'
 $updPolicy = Read-Text 'app/src/com/libai4hao/fpsoverlay/UpdatePolicy.java'
 $updProvider = Read-Text 'app/src/com/libai4hao/fpsoverlay/UpdateProvider.java'
 $updHttpsOk = ($updApp -match '"https"') -and ($updApp -match '只允许 https') -and
-              ($updApp -match 'parseSha256') -and ($updApp -match 'expected\.equals\(actual\)')
+              ($updApp -match 'parseSha256') -and
+              (($updApp -match 'expected\.equals\(actual\)') -or ($updApp -match 'UpdatePolicy\.sha256Matches\('))
 $updProviderOk = ($updProvider -match '"r"\.equals\(mode\)') -and ($updProvider -match 'getCanonicalFile')
 # 版本号一致性由上面第 1 条（manifest versionName == 最新 CHANGELOG 标题）保证，这里不再钉死某个版本号
 $updRepoOk = ($updPolicy -match 'libai4hao/android-fps-overlay')
@@ -581,7 +582,7 @@ $updPolicy = Read-Text 'app/src/com/libai4hao/fpsoverlay/UpdatePolicy.java'
 $certPin = if ($updPolicy -match 'RELEASE_CERT_SHA256\s*=\s*"([0-9a-f]{64})"') { $Matches[1] } else { '' }
 $certPinOk = ($certPin -ne '') -and
              ($updPolicy -match 'releaseSignerProblem\s*\(\s*List<String>\s+digests\s*\)') -and
-             ($updApp -match 'releaseSignerProblem\s*\(\s*b\s*\)') -and
+             ($updApp -match 'UpdatePolicy\.checkDownloadedApk\(') -and
              $buildText.Contains($certPin) -and ($buildText -match 'RELEASE_CERT_SHA256') -and
              ($arch -match 'RELEASE_CERT_SHA256')
 $hsSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryStore.java'
@@ -649,9 +650,8 @@ Check '配置原子覆盖：备份+恢复、不删旧目标，OverlayService 复
 # versionCode 严格大于本机。
 $pkgPolicy = ($updPolicy -match 'static String packageProblem\(') -and ($updPolicy -match '!expectedPkg\.equals\(apkPkg\)') -and
              ($updPolicy -match '!apkVersion\.equals\(expectedVersion\)') -and ($updPolicy -match 'apkCode <= currentCode')
-$pkgApp = ($updApp -match 'UpdatePolicy\.packageProblem\(c\.getPackageName\(\), theirs\.packageName') -and
-          ($updApp -match 'downloadedVersion\(c\)') -and ($updApp -match 'getLongVersionCode\(\)') -and
-          ($updApp -match 'UpdatePolicy\.releaseSignerProblem\(b\)')
+$pkgApp = ($updApp -match 'UpdatePolicy\.checkDownloadedApk\(c\.getPackageName\(\)') -and
+          ($updApp -match 'downloadedVersion\(c\)') -and ($updApp -match 'getLongVersionCode\(\)')
 $pkgDoc = ($arch -match '包名') -and ($arch -match 'versionName') -and ($arch -match 'versionCode') -and
           ($testing -match 'packageProblem')
 $pkgTest = $javaTestSrc.Contains('update/pkg_wrong_pkg') -and $javaTestSrc.Contains('update/pkg_wrong_version') -and
