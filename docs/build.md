@@ -61,7 +61,7 @@ pwsh -File tools\restore-deps.ps1    # 从 Maven Central 取四个 Shizuku AAR�
 - **同一个 tag 重跑发布，资产逐字节相同**：v1.4.3 的 `3623ef04…`（tag 触发）与 `workflow_dispatch` 补跑一致，size 都是 28876。
 - **跨平台不一致**：Windows 本地出 19436 字节的 `classes.dex`，ubuntu CI 出 19448 字节（`AndroidManifest.xml` 与 `resources.arsc` 的 size/crc/时间戳完全相同）。差的 12 字节在 dex 里，来源是两边的 `javac` / `d8` 版本不同（本地 JDK 17.0.21.1，CI 用 `actions/setup-java` 装的 17）。要让两边一致得把 JDK 补丁版本与 build-tools 也钉死。
 - 发布包用发布 keystore，与本地调试包永远不同 sha，比对只能拿同一个 tag 跑两次 CI 来对。
-- **assets 不破坏可复现**：`assets/` 里的 7 个脚本由 `aapt2 link -A` 写进包，压缩用的是 aapt2 自己的实现（不是 `.NET` 的 deflate），同一份输入在 Windows 与 Linux 上字节相同；`libs/` 的 jar 只影响 dex，而 dex 本来就有"两侧 JDK 补丁版本不同 → 十几字节差异"的已知边界。
+- **assets 不破坏可复现**：`assets/` 里的 4 个脚本（2 个 shell + 2 个 awk）由 `aapt2 link -A` 写进包，压缩用的是 aapt2 自己的实现（不是 `.NET` 的 deflate），同一份输入在 Windows 与 Linux 上字节相同；`libs/` 的 jar 只影响 dex，而 dex 本来就有"两侧 JDK 补丁版本不同 → 十几字节差异"的已知边界。
 
 安装：
 
