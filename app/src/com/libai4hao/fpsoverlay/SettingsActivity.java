@@ -760,8 +760,12 @@ public class SettingsActivity extends Activity {
                     setUpdateState(of.state, of.msg);
                     return;
                 }
+                // 缓存里的包已被签名拒（UPD_BLOCKED）就记住，别让重新检查又把它当"可安装"
+                boolean cachedBlocked = updState == UPD_BLOCKED && cached.length() > 0
+                        && cached.equals(updCachedVersion);
                 UpdateCoordinator.Outcome oc = UpdateCoordinator.afterCheckSuccess(
-                        localVersion, r.version, r.tag, r.size, cached, hasCached, AppUpdate.apkFile(app).isFile());
+                        localVersion, r.version, r.tag, r.size, cached, hasCached, AppUpdate.apkFile(app).isFile(),
+                        cachedBlocked);
                 if (oc.newerRelease) updRelease = r;
                 if (oc.cachedVersion != null) updCachedVersion = oc.cachedVersion;
                 setUpdateState(oc.state, oc.msg);

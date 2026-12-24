@@ -70,7 +70,17 @@ final class UpdateCoordinator {
      */
     static Outcome afterCheckSuccess(String localVersion, String latestVersion, String latestTag, long size,
                                      String cached, boolean hasCached, boolean apkCached) {
+        return afterCheckSuccess(localVersion, latestVersion, latestTag, size, cached, hasCached, apkCached, false);
+    }
+
+    /** 1.8.20：cachedBlocked 标记缓存里的 APK 已被签名拒（BLOCKED），不能再被认成可安装。 */
+    static Outcome afterCheckSuccess(String localVersion, String latestVersion, String latestTag, long size,
+                                     String cached, boolean hasCached, boolean apkCached, boolean cachedBlocked) {
         if (UpdatePolicy.isNewer(latestVersion, localVersion)) {
+            if (cachedBlocked && latestVersion.equals(cached)) {
+                return new Outcome(BLOCKED,
+                        "已下载的 " + latestVersion + " 安装包签名校验未通过，不能安装；请等待新的发布", cached, true);
+            }
             if (latestVersion.equals(cached) && apkCached) {
                 return new Outcome(DOWNLOADED,
                         "已下载 " + latestVersion + "（sha256 校验通过），点下面安装", cached, true);

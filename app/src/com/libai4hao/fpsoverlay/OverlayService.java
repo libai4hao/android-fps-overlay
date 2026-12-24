@@ -206,6 +206,11 @@ public class OverlayService extends Service {
         String pos = intent == null ? null : intent.getStringExtra("pos");
         if (pos != null) {
             Log.i(TAG, "收到位置命令 " + pos);
+            if (!PosFile.isValidPos(pos)) {
+                // 只接受白名单位置（含 off）：非法值落盘会污染 pos.txt，重启后浮层位置就坏了
+                Log.w(TAG, "忽略非法位置命令：" + pos);
+                return START_STICKY;
+            }
             // 每一路命令都先把位置落盘：通知栏关浮层、广播命令、设置页都汇到这里。
             // pos.txt 写对了，服务被系统杀掉重拉时才不会把浮层又摆回原位。
             // （1.7.11 起 MainActivity 不再接受 pos，落盘从入口挪到了这里与 WakeReceiver）

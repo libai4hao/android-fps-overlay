@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Build;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -36,6 +37,7 @@ public class SessionActivity extends Activity {
     private LinearLayout body;
     private TextView status;
     private HistoryStore.Session session;
+    private int loadSeq;
 
     private int dp(float v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
@@ -157,8 +159,13 @@ public class SessionActivity extends Activity {
     }
 
     private void load() {
+        final int seq = ++loadSeq;
         HistorySource.load(HistorySource.LANE_SESSION, this, date, date, new HistorySource.Callback() {
             @Override public void onLoaded(HistorySource.Result r) {
+                // 过期回调（退出后再回来/重复 load）不能再碰界面
+                if (seq != loadSeq) return;
+                if (isFinishing()) return;
+                if (Build.VERSION.SDK_INT >= 17 && isDestroyed()) return;
                 for (HistoryStore.Session s : r.sessions) {
                     if (s.startSec == startSec && s.pkg.equals(pkg)) { session = s; break; }
                 }

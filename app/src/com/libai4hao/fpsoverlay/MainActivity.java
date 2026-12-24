@@ -15,11 +15,10 @@ import android.util.Log;
  *
  *   adb shell am broadcast -n &lt;pkg&gt;/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos off
  *
- * 保留这个透明 Activity 的两条理由：
- *  - 静默入口：`--ez silent true` 只拉服务、不显示界面；透明主题 + 立即 finish 不会闪屏。
- *    看护脚本在"进程不存在"时只能用它——Activity 到前台，Android 12+ 的后台启动限制才豁免；
- *  - 界面入口：普通打开时转给 {@link HistoryActivity}，历史页是真正的界面（正常主题、
- *    出现在最近任务里）。
+ * 1.8.20：这里不再接受 `silent` 静默拉起——exported 的 Activity 收 `--ez silent true` 会被任意
+ * 应用用来强制弹出浮层。看护脚本改用持有 DUMP 的 {@link WakeReceiver} 广播拉起服务，不需要
+ * Activity 到前台。这个透明 Activity 只剩界面入口：普通打开时转给 {@link HistoryActivity}
+ * （正常主题、出现在最近任务里）。
  */
 public class MainActivity extends Activity {
 
@@ -33,11 +32,6 @@ public class MainActivity extends Activity {
             // 老脚本 / 老文档还在 am start 发命令：忽略并记一条，位置不会被改。
             // 不弹 Toast：这条路径本来就不该有界面，用户看到的应该是"什么都没发生"。
             Log.w(TAG, "忽略 MainActivity 上的 pos 命令（请改用 WakeReceiver 广播）");
-        }
-        if (it != null && it.getBooleanExtra("silent", false)) {
-            startForegroundService(new Intent(this, OverlayService.class));
-            finish();
-            return;
         }
         startActivity(new Intent(this, HistoryActivity.class));
         finish();

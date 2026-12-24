@@ -1322,6 +1322,13 @@ public final class Tests {
         UpdateCoordinator.Outcome emptyIdle =
                 UpdateCoordinator.afterCacheSync(UpdateCoordinator.IDLE, "", "", false, false, "");
         ok("updCoord/cache_empty_msg", emptyIdle.msg.contains("未知"));
+
+        // 1.8.20：已下载的包签名校验被拒（BLOCKED）后，再次检查仍命中"同版本已缓存"，
+        // 不能回到 DOWNLOADED，否则「重新检查→点安装→被拒」死循环
+        UpdateCoordinator.Outcome blockedCached = UpdateCoordinator.afterCheckSuccess(
+                "1.8.4", "1.9.0", "v1.9.0", 1024, "1.9.0", true, true, true);
+        eq("updCoord/check_blocked_stays_blocked", UpdateCoordinator.BLOCKED,
+                Integer.valueOf(blockedCached.state));
     }
 
     /** 读历史的任务闸门：按 lane 换代次，跨 lane 不得互相作废 */

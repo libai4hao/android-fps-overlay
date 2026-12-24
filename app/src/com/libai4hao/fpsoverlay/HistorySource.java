@@ -301,9 +301,18 @@ final class HistorySource {
             r = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
             String line;
             int n = 0;
-            while ((line = r.readLine()) != null && n++ < MAX_LINES_PER_FILE) {
+            boolean truncated = false;
+            while ((line = r.readLine()) != null) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException("superseded");
+                if (n >= MAX_LINES_PER_FILE) { truncated = true; break; }
                 out.add(line);
+                n++;
+            }
+            if (truncated) {
+                // 超过单文件行数上限：数据不全，必须记进 failed 让界面提示"部分读取"，
+                // 不能静默截断后仍显示"完整"
+                android.util.Log.w(TAG, "历史文件超过 " + MAX_LINES_PER_FILE + " 行已截断：" + f.getName());
+                failed.add(f.getName());
             }
         } catch (InterruptedException e) {
             throw e;
