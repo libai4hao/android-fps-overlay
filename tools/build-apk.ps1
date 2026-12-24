@@ -45,7 +45,7 @@
     pwsh -File tools/build-apk.ps1 -BuildTools 34.0.0 -OutDir /tmp/out
 
 .EXAMPLE
-    pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overlay\fps-overlay.jks
+    pwsh -File tools\build-apk.ps1 -Release -KeystorePath <密钥目录>\android-fps-overlay\fps-overlay.jks
     # 口令经环境变量 FPS_KEYSTORE_PASS 或同名 sidecar <keystore>.pass 提供，不写在命令行上
 #>
 [CmdletBinding()]

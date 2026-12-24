@@ -11,7 +11,7 @@ function Resolve-KeystorePass {
         发布包的签名钥匙必须在每台机器上都一样，但口令不该写进命令行（会进 shell 历史和
         进程列表），也不该进仓库。约定两种本机来源：
           1. 环境变量（默认 FPS_KEYSTORE_PASS）；
-          2. keystore 旁边的同名文件 `<keystore>.pass`（首行，UTF-8），放在 D:\keys 下不随仓库走。
+          2. keystore 旁边的同名文件 `<keystore>.pass`（首行，UTF-8），放在仓库之外的密钥目录里，不随仓库走。
         CI 用 secret 注入环境变量，本地用 sidecar 文件，两边都能走发布签名。
     #>
     [CmdletBinding()]

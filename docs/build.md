@@ -82,7 +82,7 @@ adb install -r build\app.apk
     -dname "CN=FPS Overlay, O=Personal, C=CN"
 
 # 2. 本地打发布包（口令按下面 1/2 两种方式给，不写在命令行上）
-pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overlay\fps-overlay.jks
+pwsh -File tools\build-apk.ps1 -Release -KeystorePath <密钥目录>\android-fps-overlay\fps-overlay.jks
 ```
 
 `-Release` 缺 `-KeystorePath`、或 keystore 路径不存在时脚本直接报错退出——发布流程不允许悄悄退回调试签名。
@@ -90,12 +90,12 @@ pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overla
 口令不必写在命令行里（会留在 shell 历史和进程列表里）。给了 `-KeystorePath` 但没给 `-KeystorePass` 时，脚本按顺序取：
 
 1. 环境变量 `FPS_KEYSTORE_PASS`（CI 就是这条）；
-2. keystore 旁边的同名文件 `<keystore>.pass` 的首行，例如 `D:\keys\android-fps-overlay\fps-overlay.jks.pass`（放在 `D:\keys` 下，不随仓库走）。
+2. keystore 旁边的同名文件 `<keystore>.pass` 的首行，例如 `<密钥目录>\android-fps-overlay\fps-overlay.jks.pass`（密钥目录放在仓库之外，不随仓库走）。
 
 两个都没有时直接报错，不会悄悄退回调试签名。有了 sidecar 文件，本机打发布包就是一条不含口令的命令：
 
 ```powershell
-pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overlay\fps-overlay.jks
+pwsh -File tools\build-apk.ps1 -Release -KeystorePath <密钥目录>\android-fps-overlay\fps-overlay.jks
 ```
 
 ### 一直用同一把，别换
@@ -106,7 +106,7 @@ pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overla
 
 - **本地与 CI 用同一把**：CI 从 secrets 取，本机靠 `<keystore>.pass` sidecar，两边打出来的包签名一致，可以互相覆盖安装；
 - **别为了省事把调试签名包装到日常机上**：那等于自己制造一次换签名，之后所有发布包都得走卸载路径；
-- **keystore 与口令各存两份**：本机 `D:\keys` 一份，离线介质或密码管理器一份。签名校验没有找回机制，keystore 丢了或口令忘了，就只能换新签名重新开始（对所有用户而言就是一次卸载重装）。
+- **keystore 与口令各存两份**：本机密钥目录一份，离线介质或密码管理器一份。签名校验没有找回机制，keystore 丢了或口令忘了，就只能换新签名重新开始（对所有用户而言就是一次卸载重装）。
 
 **发布证书指纹写死在 App 里（1.8.2）**：`UpdatePolicy.RELEASE_CERT_SHA256` = `2357e8869fabf168020f52a0cf639f9738f18be27cb522a05bc173a3a24a8a29`（证书 DER 的 SHA-256，小写十六进制；可用 `keytool -list -v -keystore <路径> -alias fps` 的 `SHA256` 去冒号转小写核对）。应用内更新要求下载包的签名证书**恰好只有这一张**、且指纹等于它，再比对本机已装包的签名——这样即使本机装的是别人签的包，也不会把"与本机同签名"当成可信基准。**换发布 keystore 时必须同步改这个常量并出新版本**：旧版 App 内置的是旧指纹，无法应用内升级到新钥匙签的包，只能按上面的流程卸载重装。
 
@@ -167,7 +167,7 @@ pwsh -File tools\install-apk.ps1 build\app.apk -UninstallLegacy  # 顺手卸掉�
 **一次性注意（两条）**：
 
 - **包名换过一次**：1.7.5 起是 `com.libai4hao.fpsoverlay`，1.7.4 及更早是 `com.doubao.fpsoverlay`。这是两个互不相干的 App，从旧包升级必须 `adb uninstall com.doubao.fpsoverlay` 再装新鲜包。不卸载其实也能装上，但两版共用 `/data/local/tmp` 下的 `fpsd.sh`、`fpsd.pid`、`fpsd.beat`、`fps.txt`：后起的采集进程会被单实例自检让位，旧版浮层念的是自己目录里的旧文件，现场表现是"旧版点得开但没有数"，很容易被当成新版的 bug。`install-apk.ps1` 会先探旧包再决定是否提示，要连带卸载就加 `-UninstallLegacy`。
-- **签名换过两次**：v1.2 及更早的发布包是 CI 当场生成的调试签名；**1.7.3 又换过一次**（旧 keystore 的口令确认找不回来，`keytool` 直接报 `keystore password was incorrect`）。所以 1.7.2 及更早 → 1.7.3 及以后，必须卸载一次再装。`install-apk.ps1` 会自动认出这条路径并备份/恢复 `pos.txt`、`history/`、`mode.txt`、`collect.txt`、`target.txt`（见上表）——但**1.7.3 当时还没有这层备份**，如果是从那个版本升上来的，历史 CSV 已经随卸载清掉了。之后同签名的版本都能直接覆盖安装；新 keystore 与口令务必离线存两份（`D:\keys` 一份、离线介质或密码管理器一份），**别再换第三次**。
+- **签名换过两次**：v1.2 及更早的发布包是 CI 当场生成的调试签名；**1.7.3 又换过一次**（旧 keystore 的口令确认找不回来，`keytool` 直接报 `keystore password was incorrect`）。所以 1.7.2 及更早 → 1.7.3 及以后，必须卸载一次再装。`install-apk.ps1` 会自动认出这条路径并备份/恢复 `pos.txt`、`history/`、`mode.txt`、`collect.txt`、`target.txt`（见上表）——但**1.7.3 当时还没有这层备份**，如果是从那个版本升上来的，历史 CSV 已经随卸载清掉了。之后同签名的版本都能直接覆盖安装；新 keystore 与口令务必离线存两份（密钥目录一份、离线介质或密码管理器一份），**别再换第三次**。
 
 ### 补齐历史页（`tools/migrate-history.ps1`）
 
@@ -266,7 +266,7 @@ assets 从 `scripts/` 复制，仓库里只有一份真值。**刻意平铺在 a
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| `aapt2 link` 报 `failed to create archive: 数据无效 (13)` | build-tools 36 的 aapt2 在 Windows 上有回归；而且**只要 `-OutDir` 不在本仓库的 `build\` 下就必现**（`%TEMP%`、`D:\dev\_out1`、另一个工作树的 `build\o2` 全部复现，`build\o3` 正常），同一版本换台机器/换 Linux 又能用 | 输出目录留在 `build\` 下（默认即可），或 `-BuildTools 34.0.0` 回退一版 |
+| `aapt2 link` 报 `failed to create archive: 数据无效 (13)` | build-tools 36 的 aapt2 在 Windows 上有回归；而且**只要 `-OutDir` 不在本仓库的 `build\` 下就必现**（`%TEMP%`、别的盘符下的目录、另一个工作树的 `build\o2` 全部复现，`build\o3` 正常），同一版本换台机器/换 Linux 又能用 | 输出目录留在 `build\` 下（默认即可），或 `-BuildTools 34.0.0` 回退一版 |
 | `d8` 报 `UnsupportedClassVersionError ... 52` | build-tools 34/35 的 d8 需要 JDK 11+，而 PATH 上是 JDK 8 | 用 JDK 11+，或改用 build-tools 28.0.2 的 d8 |
 | `apksigner 签名失败` → `Integrity check failed: java.security.NoSuchAlgorithmException: Algorithm HmacPBESHA256 not available` | `build/debug.jks` 是 JDK 17 的 `keytool` 建的（PKCS12 + `HmacPBESHA256`），而签名用的是 JDK 11 的 `apksigner` | 换 JDK 17 构建（推荐），或删掉 `build/debug.jks` 让 11 重新生成；发布 keystore 同理，别混用两个 JDK 版本 |
 | 装完启动崩溃 `ClassNotFoundException` | dex 没进包，或注入时覆盖了 `resources.arsc` | 只新增 `classes.dex` 条目，不要重建整个 zip |

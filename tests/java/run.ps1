@@ -28,7 +28,7 @@ function Find-JavaTool([string]$Name) {
     }
     $c = Get-Command $Name -ErrorAction SilentlyContinue
     if ($c) { return $c.Source }
-    $bases = @('D:\dev\java', 'C:\Program Files\Java', 'C:\Program Files\Eclipse Adoptium', '/usr/lib/jvm')
+    $bases = @('C:\Program Files\Java', 'C:\Program Files\Eclipse Adoptium', '/usr/lib/jvm')
     foreach ($base in $bases) {
         if (-not (Test-Path -LiteralPath $base)) { continue }
         $dirs = Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending

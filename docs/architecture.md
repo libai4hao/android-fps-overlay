@@ -451,6 +451,8 @@ SettingsActivity  位置六档、显示形态（极简/标准/图表）、关闭
 
 导出走 `ACTION_CREATE_DOCUMENT`：framework 里没有 `FileProvider`（那是 AndroidX），自己写 Provider 要维护路径白名单与 `grantUriPermissions`，出错就是越权读；写 `Download/` 在 29+ 要 MediaStore、26–28 要 `WRITE_EXTERNAL_STORAGE`。系统选择器全版本一致、零权限。待导出的文本先落到 `files/exports/export.pending.csv` 再复制到用户选的 Uri——转屏会重建 Activity 并重新投递 `onActivityResult`，内容留在内存里会丢。没有选择器的 ROM 就留在 `files/exports/` 并提示路径。
 
+**导出健壮性（1.8.17）**：导出后台线程只读 `shown` 这份只读快照，不再把主线程 `render()` 会 clear+重填的活列表直接交给后台线程（此前迭代中途可能抛 `ConcurrentModificationException` 把线程打死，用户点了导出既不弹选择器也不弹提示）；拼 CSV 阶段的异常统一收口成「写入暂存失败」提示。点「只看低帧」或切换游戏筛选后，`render()` 末尾重设状态条的「N 局」，与列表立即一致（此前只在整页加载完时刷新）。
+
 ## 13. 应用内更新（1.8.0，1.8.2 起标为实验性）
 
 设置页「应用更新」把升级做成手机上的两步（检查 → 下载并安装），全部只用手动触发。**标"实验性"**：这条链路没有真机端到端跑过，Shizuku 路径在 Android 17 也被堵；稳妥的升级路径仍是电脑端 `tools/update.ps1` / `tools/install.ps1`。
