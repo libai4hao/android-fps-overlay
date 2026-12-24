@@ -133,6 +133,7 @@ try {
     Write-Host "   设备: $dev"
 
     Write-Step '2/5 获取安装包'
+    $want = $null
     if ($Apk) {
         if (-not (Test-Path -LiteralPath $Apk)) { throw "APK 不存在：$Apk" }
         $apkFull = (Resolve-Path -LiteralPath $Apk).Path
@@ -168,11 +169,12 @@ try {
     if ($installed) { Write-Host "   手机当前: $installed" } else { Write-Host '   手机当前: 未安装' }
 
     Write-Step '3/5 安装 APK（保留数据）'
-    if ($apkVersion -and $installed -and (Compare-VersionString -Left $installed -Right $apkVersion) -eq 0 -and -not $Force) {
+    if ($apkVersion -and $installed -and (Test-VersionStringEqual -Left $installed -Right $apkVersion) -and -not $Force) {
         Write-Host "   手机已经是 $installed，跳过装包（-Force 可重装；只比 versionName，换过签名或来源不同也请加 -Force）"
     } else {
         $apkArgs = @{ Apk = $apkFull; Adb = $adb; Serial = $dev }
         if ($UninstallLegacy) { $apkArgs['UninstallLegacy'] = $true }
+        if ($want) { $apkArgs['ExpectedSha256'] = $want }
         & (Join-Path $PSScriptRoot 'install-apk.ps1') @apkArgs
         if ($LASTEXITCODE -ne 0) { throw "安装失败（install-apk.ps1 退出码 $LASTEXITCODE）" }
     }

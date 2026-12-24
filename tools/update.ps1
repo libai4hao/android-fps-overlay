@@ -83,6 +83,9 @@ function Get-InstalledVersion {
     return ''
 }
 
+$want = $null
+$tmp = $null
+try {
 Write-Step "设备 $dev"
 
 # ---- 1. 拿到要装的 APK ----
@@ -129,12 +132,14 @@ try {
     # 取不到版本不算错：只是不能提前跳过
 }
 Write-Step ("手机 $installed" + $(if ($apkVersion) { " / 待装 $apkVersion" } else { '' }))
-if ($apkVersion -and $installed -and (Compare-VersionString -Left $installed -Right $apkVersion) -eq 0 -and -not $Force) {
+if ($apkVersion -and $installed -and (Test-VersionStringEqual -Left $installed -Right $apkVersion) -and -not $Force) {
     Write-Host ''
     Write-Host "已完成：手机已经是 $installed，跳过安装（-Force 可以强制重装）。" -ForegroundColor Green
 } else {
     # ---- 3. 覆盖安装（换签名时会自动备份并恢复位置）----
-    & (Join-Path $PSScriptRoot 'install-apk.ps1') -Apk $apkFull -Adb $adb -Serial $dev
+    $apkArgs = @{ Apk = $apkFull; Adb = $adb; Serial = $dev }
+    if ($want) { $apkArgs.ExpectedSha256 = $want }
+    & (Join-Path $PSScriptRoot 'install-apk.ps1') @apkArgs
     if ($LASTEXITCODE -ne 0) { throw "安装失败（install-apk.ps1 退出码 $LASTEXITCODE）" }
 }
 
@@ -161,6 +166,10 @@ if (-not $permOk -and -not $NoOpenSettings) {
     Write-Host '悬浮窗权限需要用手机点一次：设置 → 应用 → 特殊应用权限 → 悬浮窗 → 帧率浮层 → 打开' -ForegroundColor Yellow
     Write-Host '（Android 17 上 adb 的 appops / pm grant 都以缺权限被拒，脚本授不了；这里帮你把页面打开）' -ForegroundColor Yellow
     Invoke-Shell 'am start -a android.settings.action.MANAGE_OVERLAY_PERMISSION' | Out-Null
+}
+}
+finally {
+    if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 Write-Host ''

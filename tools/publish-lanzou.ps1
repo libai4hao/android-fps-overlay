@@ -69,6 +69,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+# 复用 lib 的校验门（Get-ReleaseChecksumErrors），保证单测覆盖的就是发布实际用的逻辑
+. (Join-Path $PSScriptRoot 'lib\Common.ps1')
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 # 蓝奏云网页接口（2024 年行为基准）。域名分工：pc 管账号与文件列表，up 管上传。
@@ -395,24 +397,15 @@ try {
     Write-Note ("拿到 {0} 个文件：{1}" -f $files.Count, (($files | ForEach-Object { $_.Name }) -join ', '))
 
     Write-Step '校验 SHA-256'
-    $checked = 0
-    foreach ($sha in @(Get-ChildItem -LiteralPath $work -Filter '*.sha256' -File)) {
-        $line = (Get-Content -LiteralPath $sha.FullName -Raw).Trim()
-        $parts = @($line -split '\s+')
-        if ($parts.Count -lt 2) { continue }
-        $expect = $parts[0].ToUpperInvariant()
-        $targetName = $parts[1]
-        $target = Join-Path $work $targetName
-        if (-not (Test-Path -LiteralPath $target)) { Write-Warn "校验和指向的 $targetName 不在本次资产里"; continue }
-        $actual = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
-        if ($actual -ne $expect) { Stop-WithError "SHA-256 不匹配：$targetName（本地 $actual，期望 $expect）" }
-        Write-Host "PASS  $targetName $($actual.Substring(0, 12))…" -ForegroundColor Green
-        $checked++
+    # 每个非 .sha256 资产都要有同名 .sha256 且哈希一致；按"文件对文件"配对，不解析
+    # .sha256 第二段路径（release.yml 写的是 build/app.apk，拿来 Join 会拼出不存在的子目录）。
+    $artifacts = @($files | Where-Object { $_.Name -notlike '*.sha256' })
+    $problems = @(Get-ReleaseChecksumErrors -WorkDir $work)
+    if ($problems.Count -gt 0) {
+        # 校验和是唯一的完整性判断：缺了/不符就不能上传，否则用户按 sha256 下载反而校验不了
+        Stop-WithError ("有 $($problems.Count) 处校验问题，拒绝上传：`n  " + ($problems -join "`n  "))
     }
-    if ($checked -lt $files.Count) {
-        # 校验和是唯一的完整性判断：缺了就不能上传，否则用户按 sha256 下载反而校验不了
-        Stop-WithError "有 $($files.Count - $checked) 个资产缺少 .sha256 校验文件，拒绝上传"
-    }
+    Write-Host ("PASS  $($artifacts.Count) 个资产 SHA-256 校验通过") -ForegroundColor Green
 
     Write-Step '上传到蓝奏云'
     $links = @()

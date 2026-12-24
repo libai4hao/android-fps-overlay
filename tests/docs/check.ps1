@@ -890,9 +890,10 @@ Check 'update.ps1 缺少 app.apk.sha256 时拒绝安装（不再静默装未校�
     "缺『缺少校验文件 → throw』分支"
 
 $lzTool = Read-Text 'tools/publish-lanzou.ps1'
-$lzShaOk = $lzTool -match '\$checked -lt \$files\.Count'
+# 校验门按"资产↔同名 .sha256"文件对文件配对（不解析第二段 build/ 路径），缺了/不符直接 Stop
+$lzShaOk = ($lzTool -match 'Get-ReleaseChecksumErrors -WorkDir \$work') -and ($lzTool -match '拒绝上传')
 Check 'publish-lanzou.ps1 有资产缺 sha256 时拒绝上传' $lzShaOk `
-    "仍是 Write-Warn 跳过校验"
+    "校验门未接入 Get-ReleaseChecksumErrors 或不再拒绝上传"
 
 # 卸载重装的备份清单必须只有一处，且恢复侧覆盖每个用户自己的选择：
 # 清单漏一个文件，用户升一次包就丢一个设置；两处各写一份迟早走散。

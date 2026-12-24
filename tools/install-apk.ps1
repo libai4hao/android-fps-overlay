@@ -65,6 +65,7 @@ param(
     [string]$Apk,
     [string]$Adb,
     [string]$Serial,
+    [string]$ExpectedSha256,
     [switch]$AllowDowngrade,
     [string]$LegacyPkg = 'com.doubao.fpsoverlay',
     [switch]$UninstallLegacy
@@ -96,10 +97,14 @@ function Invoke-Adb([string[]]$AdbArgs) {
 if (-not (Test-Path -LiteralPath $Apk)) { throw "APK 不存在：$Apk" }
 $apkFull = (Resolve-Path -LiteralPath $Apk).Path
 $hash = (Get-FileHash -LiteralPath $apkFull -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($ExpectedSha256 -and ($hash -ne $ExpectedSha256.Trim().ToLowerInvariant())) {
+    throw "APK 的 sha256 与期望不一致，拒绝安装：本地 $hash，期望 $($ExpectedSha256.Trim())"
+}
 $size = [math]::Round((Get-Item -LiteralPath $apkFull).Length / 1KB, 1)
 
 $adb = Resolve-AdbPath -Given $Adb
 $dev = Select-AdbDevice -Devices (Get-AdbDeviceList -AdbPath $adb) -Serial $Serial
+if (-not (Test-AndroidPackageName -Name $LegacyPkg)) { throw "非法旧包名：$LegacyPkg" }
 Write-Step "设备 $dev"
 Write-Step "包 $apkFull（$size KB，sha256 $hash）"
 
@@ -239,6 +244,7 @@ if (-not $r2.Ok -or $r2.Text -match 'Failure') { throw "安装失败：$($r2.Tex
 
 $restored = 0
 $histBack = 0
+$restoreFailures = 0
 if ($hasData) {
     # 只恢复 pos.txt 的"值"，而且交给 App 自己去写：adb push 过去的文件属主是 shell、
     # 权限 666，App 之后改名写回时会被 FUSE 的属主检查拦掉（真机实测：能读不能改）。
@@ -274,10 +280,10 @@ if ($hasData) {
             Write-Step "已恢复浮层位置：$posVal"
         } else {
             $nowText = if ($now) { $now.Text.Trim() } else { '读不到' }
-            Write-Host "   位置恢复没生效（当前读到 [$nowText]），可手动再选一次" -ForegroundColor Yellow
+            Write-Host "   位置恢复没生效（当前读到 [$nowText]），可手动再选一次" -ForegroundColor Yellow; $restoreFailures++
         }
     } elseif ($posVal) {
-        Write-Host "   备份里的位置值不认识（[$posVal]），跳过恢复" -ForegroundColor Yellow
+        Write-Host "   备份里的位置值不认识（[$posVal]），跳过恢复" -ForegroundColor Yellow; $restoreFailures++
     }
 
     # history/：App 历史页只读这一份（HistorySource 直接读 CSV），而 Download/DFM-FPS 那份
@@ -291,7 +297,7 @@ if ($hasData) {
             if ($p.Ok) {
                 $histBack++
             } else {
-                Write-Host "   history/$($f.Name) 恢复失败：$($p.Text)" -ForegroundColor Yellow
+                Write-Host "   history/$($f.Name) 恢复失败：$($p.Text)" -ForegroundColor Yellow; $restoreFailures++
             }
         }
         Invoke-Adb @('shell', "chmod 2775 $dataDir/history 2>/dev/null; chmod 664 $dataDir/history/*.csv 2>/dev/null") | Out-Null
@@ -315,13 +321,13 @@ if ($hasData) {
                 $restored++
                 Write-Step "已恢复显示形态：$modeVal"
             } else {
-                Write-Host "   显示形态恢复没生效（当前读到 [$back]），在设置页再点一次即可" -ForegroundColor Yellow
+                Write-Host "   显示形态恢复没生效（当前读到 [$back]），在设置页再点一次即可" -ForegroundColor Yellow; $restoreFailures++
             }
         } else {
-            Write-Host "   显示形态恢复失败：$($p.Text)" -ForegroundColor Yellow
+            Write-Host "   显示形态恢复失败：$($p.Text)" -ForegroundColor Yellow; $restoreFailures++
         }
     } elseif ($modeVal) {
-        Write-Host "   备份里的显示形态不认识（[$modeVal]），跳过恢复" -ForegroundColor Yellow
+        Write-Host "   备份里的显示形态不认识（[$modeVal]），跳过恢复" -ForegroundColor Yellow; $restoreFailures++
     }
 
     # collect.txt / target.txt：同样是电脑端/设置页写进 files/ 的配置，没有命令入口，只能 push。
@@ -338,7 +344,7 @@ if ($hasData) {
             $cfgOk = ($cfgVal.Length -le 300) -and ($cfgVal -match '^[A-Za-z0-9._]+([ \t]+[A-Za-z0-9._]+)*$')
         }
         if (-not $cfgOk) {
-            Write-Host "   备份里的 $cfgName 值不认识（[$cfgVal]），跳过恢复" -ForegroundColor Yellow
+            Write-Host "   备份里的 $cfgName 值不认识（[$cfgVal]），跳过恢复" -ForegroundColor Yellow; $restoreFailures++
             continue
         }
         $p = Invoke-Adb @('push', $cfgFile, "$dataDir/$cfgName")
@@ -350,17 +356,23 @@ if ($hasData) {
                 $restored++
                 Write-Step "已恢复 $($cfgName)：$cfgVal"
             } else {
-                Write-Host "   $cfgName 恢复没生效（当前读到 [$back]），在设置页或 start-mobile.ps1 重设一次即可" -ForegroundColor Yellow
+                Write-Host "   $cfgName 恢复没生效（当前读到 [$back]），在设置页或 start-mobile.ps1 重设一次即可" -ForegroundColor Yellow; $restoreFailures++
             }
         } else {
-            Write-Host "   $cfgName 恢复失败：$($p.Text)" -ForegroundColor Yellow
+            Write-Host "   $cfgName 恢复失败：$($p.Text)" -ForegroundColor Yellow; $restoreFailures++
         }
     }
 }
 
 Write-Host ''
-Write-Host "完成：换签名安装，恢复数据 $restored 项 + 历史 CSV $histBack 个（备份留在 $backup）。" -ForegroundColor Green
+if ($restoreFailures -gt 0) {
+    Write-Host "完成：换签名安装，但有 $restoreFailures 项用户数据没恢复（见上黄字），请手动补一次（备份留在 $backup）。" -ForegroundColor Yellow
+} else {
+    Write-Host "完成：换签名安装，恢复数据 $restored 项 + 历史 CSV $histBack 个（备份留在 $backup）。" -ForegroundColor Green
+}
 Write-Host '注意：卸载会清掉悬浮窗权限，且 Android 17 上 adb 授不了（appops 被拒），需要在手机上手动重开：' -ForegroundColor Yellow
 Write-Host '      设置 → 应用 → 特殊应用权限 → 悬浮窗 → 帧率浮层 → 打开' -ForegroundColor Yellow
+# 数据没恢复全时非零退出：调用方（install.ps1 / update.ps1）只认退出码，否则会假报"安装完成"
+if ($restoreFailures -gt 0) { exit 1 }
 # 显式 exit 0：被别的脚本用 & 调用时，不写会保留上一条外部命令的 $LASTEXITCODE
 exit 0

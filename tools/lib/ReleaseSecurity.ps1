@@ -203,3 +203,58 @@ function Get-FileSha256Hex {
     }
 }
 
+function Get-ReleaseChecksumErrors {
+    <#
+    .SYNOPSIS 校验"资产 + 同名 .sha256"是否齐全、哈希是否一致，返回问题清单。
+    .DESCRIPTION
+        发布链的完整性闸门：目录里每个非 .sha256 的资产，都必须有 <资产名>.sha256，
+        且里面第一段哈希与实际文件一致。只按"文件对文件"配对，不解析 .sha256 里第二段
+        路径——release.yml 写的是 `sha256sum build/app.apk`，第二段是带 build/ 的路径，
+        按路径去 Join 会拼出不存在的子目录（历史 bug）。
+        返回空数组表示全部通过；调用方拿到非空必须拒绝上传/安装。
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$WorkDir)
+
+    $errors = New-Object System.Collections.Generic.List[string]
+    $all = @(Get-ChildItem -LiteralPath $WorkDir -File -ErrorAction SilentlyContinue)
+    $artifacts = @($all | Where-Object { $_.Name -notlike '*.sha256' })
+    if ($artifacts.Count -eq 0) {
+        $errors.Add('目录里没有可上传的资产（只有 .sha256 或为空）')
+        return $errors.ToArray()
+    }
+    foreach ($f in $artifacts) {
+        $shaFile = Join-Path $WorkDir ($f.Name + '.sha256')
+        if (-not (Test-Path -LiteralPath $shaFile -PathType Leaf)) {
+            $errors.Add("$($f.Name) 缺少 .sha256 校验文件")
+            continue
+        }
+        $parts = @((Get-Content -LiteralPath $shaFile -Raw).Trim() -split '\s+')
+        if ($parts.Count -lt 1 -or $parts[0] -notmatch '^[0-9A-Fa-f]{64}$') {
+            $errors.Add("$($f.Name).sha256 格式不对")
+            continue
+        }
+        $expect = $parts[0].ToLowerInvariant()
+        $actual = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($expect -ne $actual) {
+            $errors.Add("SHA-256 不匹配：$($f.Name)（本地 $actual，期望 $expect）")
+        }
+    }
+    return $errors.ToArray()
+}
+
+function Test-VersionStringEqual {
+    <#
+    .SYNOPSIS 判断两个 versionName 是否"确实是同一版本"（两侧都能解析成纯数字段且逐段相等）。
+    .DESCRIPTION
+        Compare-VersionString 返回 0 有两种含义：真的相等，或任一侧解析不出（见它的注释）。
+        跳过安装只用"真的相等"这一种——否则像 1.8.12-beta 这种非纯数字 versionName 会被
+        当成"和 1.8.12 一样"而错误跳过更新。
+    #>
+    [CmdletBinding()]
+    param([AllowNull()][AllowEmptyString()][string]$Left, [AllowNull()][AllowEmptyString()][string]$Right)
+
+    $re = '^\d+(\.\d+)*$'
+    if ($Left -notmatch $re -or $Right -notmatch $re) { return $false }
+    return ((Compare-VersionString -Left $Left -Right $Right) -eq 0)
+}
