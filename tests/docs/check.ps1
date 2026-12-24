@@ -76,6 +76,13 @@
         第二行 140dp），OverlayWindowController.applyMode 设 setMinWidth，OverlayService 切档调用且第二行
         无内容时 INVISIBLE 占位；guard list_daemons 不再有 printf、主循环单次快照；Java 单测 overlayMinWidth，
         文档同步
+     44. update.ps1 缺少 app.apk.sha256 时拒绝安装（不再静默装未校验的包）
+     45. publish-lanzou.ps1 有资产缺 sha256 时拒绝上传
+     46. 卸载重装备份清单集中在 Get-ApkBackupList 且六项齐全，恢复侧覆盖 pos/mode/collect/target/history
+     47. 导出 CSV 在后台线程渲染与落盘（HistoryActivity 不再直接拼串传给 start）
+     48. CSV 导出：后台线程只读 shown 快照，make() 异常收口为 staged=false
+     49. 历史页 render() 末尾重设状态条（切换筛选后 N 局同步）
+     50. fpsd TimeStats：ts_owned 只增不减，nolayer 重试成功补归属标记
 
     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -120,7 +127,7 @@ $testing = Read-Text 'docs/testing.md'
 $guard = Read-Text 'scripts/fpsd_guard.sh'
 $svc = Read-Text 'app/src/com/libai4hao/fpsoverlay/OverlayService.java'
 
-# ---------- 1/2 版本号 ----------
+# ---------- 1–2 版本号 ----------
 $mVer = if ($manifest -match 'android:versionName="([^"]+)"') { $Matches[1] } else { '' }
 $cVer = if ($changelog -match '(?m)^##\s+([0-9]+\.[0-9]+\.[0-9]+)') { $Matches[1] } else { '' }
 Check 'Manifest versionName 与 CHANGELOG 顶部一致' ($mVer -ne '' -and $mVer -eq $cVer) `
@@ -129,7 +136,7 @@ Check 'Manifest versionName 与 CHANGELOG 顶部一致' ($mVer -ne '' -and $mVer
 $mCode = if ($manifest -match 'android:versionCode="(\d+)"') { [int]$Matches[1] } else { 0 }
 Check 'versionCode 是正整数' ($mCode -gt 0) "versionCode=$mCode"
 
-# ---------- 3 读数协议：前三列必需，后两列是 1.6.0 起的可选列 ----------
+# ---------- 3–6 读数协议与温度节点：前三列必需，后两列是 1.6.0 起的可选列 ----------
 $bothBad = @()
 foreach ($doc in @(@('README.md', $readme), @('docs/architecture.md', $arch), @('docs/data-format.md', $dataFmt))) {
     foreach ($m in [regex]::Matches($doc[1], '<fps> <hz>(?! <)')) {
@@ -159,7 +166,7 @@ $tempDoc = ($dataFmt -match '\*batt\*') -and ($dataFmt -match '1[–-]120') -and
 $tempCode = ($fpsd -match '(?m)^TEMP_TYPES="') -and ($fpsd -match '\*batt\*') -and ($fpsd -match 'TEMP_ROOT') -and ($fpsd -match 'TEMP_SRC=')
 Check '温度节点选择规则在脚本与文档里一致' ($tempDoc -and $tempCode) "文档=$tempDoc 脚本=$tempCode"
 
-# ---------- 4 overlay.state 字段 ----------
+# ---------- 7 overlay.state 字段 ----------
 $stateFields = @('beat=', 'attached=', 'retry=', 'stopping=', 'pos=')
 $missing = @()
 foreach ($doc in @(@('docs/architecture.md', $arch), @('docs/data-format.md', $dataFmt))) {
@@ -176,7 +183,7 @@ foreach ($f in @('beat=', 'attached=', 'retry=', 'stopping=', 'pos=')) {
 Check 'overlay.state 字段在文档与代码里一致' (($missing.Count + $svcMissing.Count) -eq 0) `
     (($missing + $svcMissing) -join '；')
 
-# ---------- 5 README 链接的 docs 文件 ----------
+# ---------- 8 README 链接的 docs 文件 ----------
 $links = [regex]::Matches($readme, 'docs/([A-Za-z0-9_\-/]+\.md)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 $lost = @()
 foreach ($l in $links) {
@@ -184,7 +191,7 @@ foreach ($l in $links) {
 }
 Check 'README 引用的 docs 文件都存在' ($lost.Count -eq 0) ("缺：" + ($lost -join '、'))
 
-# ---------- 5b 文档里引用的截图 ----------
+# ---------- 9 文档里引用的截图 ----------
 # 图片引用写成 Markdown 的 `](docs/images/x.png)` 或 HTML 的 `<img src="docs/images/x.png">` 都算。
 # 两个方向都查：引用了但文件不在（README 上挂一张破图），文件在但没人引用（仓库里堆用不上的图）。
 $docsText = @{}
@@ -215,7 +222,7 @@ if (Test-Path -LiteralPath $imgDir) {
 }
 Check '文档引用的截图都存在，且没有孤儿图' ($imgBad.Count -eq 0) ($imgBad -join '；')
 
-# ---------- 6 阈值与文档一致 ----------
+# ---------- 10 阈值与文档一致 ----------
 $pairs = @(
     @('SERVICE_STALE=(\d+)', '心跳 ≤ (\d+) 秒', '服务失联阈值'),
     @('SERVICE_RETRY_GAP=(\d+)', '至少间隔 (\d+) 秒', '恢复退避间隔'),
@@ -237,7 +244,7 @@ $staleMs = if ($svc -match 'STALE_MS = (\d+)') { [int]$Matches[1] / 1000 } else 
 if ($staleMs -ne 6 -or $arch -notmatch '6 秒') { $drift += "读数过期阈值：代码=[${staleMs}s] 文档 6 秒=$($arch -match '6 秒')" }
 Check '阈值数字与文档一致（30/120/2/6）' ($drift.Count -eq 0) ($drift -join '；')
 
-# ---------- 7 测试条数声明 ----------
+# ---------- 11 测试条数声明 ----------
 $hasShellN = $testing -match 'shell 侧（\d+ 条'
 $hasPesterN = $testing -match 'Pester 侧（\d+ 条'
 # Java 用例是逐条字面量（一条 eq/ok 一行），条数可以静态数出来，就直接与文档比对；
@@ -249,7 +256,7 @@ Check 'testing.md 写明三组条数（Java 与用例数一致）' `
     ($hasShellN -and $hasPesterN -and $docJava -eq $javaCount) `
     "shell=$hasShellN pester=$hasPesterN java 文档=[$docJava] 用例=[$javaCount]"
 
-# ---------- 7b 架构文档里那句"N 条单测" ----------
+# ---------- 12 架构文档里那句"N 条单测" ----------
 # architecture.md 4.x 的数据链路一节会写"…164 条单测在 tests/java"，几年下来只会越来越离谱：
 # 用例加了没人回头改它，读的人拿它当覆盖率依据。这里直接与 tests/java 的条数比对。
 # 锚定到"条单测在 `tests/java`"这个后缀：只 match "(\d+) 条单测" 会拿到全文第一处，
@@ -258,7 +265,7 @@ $archJava = if ($arch -match '(\d+) 条单测在 `tests/java`') { [int]$Matches[
 Check 'architecture.md 的单测条数与 tests/java 一致' ($archJava -eq $javaCount) `
     "architecture=[$archJava] 用例=[$javaCount]"
 
-# ---------- 8 CSV 表头 ----------
+# ---------- 13 CSV 表头 ----------
 # 表头即版本：脚本里的 CSV_HEADER 与 data-format.md 的示例必须逐字一致（十二列、末尾 mono_ms,session），
 # 否则"文档说的列"和"实际写出来的列"会悄悄漂开，App 与导出按表头取列就会读错。
 $fpsd = Read-Text 'scripts/fpsd.sh'
@@ -268,7 +275,7 @@ Check 'CSV 表头十二列且与文档示例一致' `
     ($csvCols -eq 12 -and $csvHeader -match ',pkg,mono_ms,session$' -and $dataFmt.Contains($csvHeader)) `
     "CSV_HEADER=[$csvHeader] 列数=$csvCols 文档含该行=$($dataFmt.Contains($csvHeader))"
 
-# ---------- 9 App 解析表头 == 脚本写出表头 ----------
+# ---------- 14 App 解析表头 == 脚本写出表头 ----------
 # 两边各写一份"十二列的字符串"是刻意的（App 不能读 shell 脚本的变量），但也正是最容易
 # 一边加列、另一边忘掉的地方。列名漂一个字符，App 就按错的列取 fps，页面上全是 0。
 $store = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryStore.java'
@@ -277,7 +284,7 @@ Check 'App 解析表头与脚本写出表头一致' `
     ($appHeader -ne '' -and $appHeader -eq $csvHeader) `
     "HistoryStore.HEADER=[$appHeader] fpsd.CSV_HEADER=[$csvHeader]"
 
-# ---------- 10 低帧、场外与切局常量 ----------
+# ---------- 15 低帧、场外与切局常量 ----------
 # 口径在代码里是几个常量，在 data-format.md 里是几句中文；改一处忘另一处，UI 与导出就会
 # 各按各的阈值算（1.5.0 之前就讨论过这个坑）。1.7.9 起：低帧线 =
 # 0.75×对局段P90，只夹下限 LOW_MIN_FPS（LOW_FPS 上限已删除）；另有一组场外阈值。
@@ -300,7 +307,7 @@ Check '低帧、场外与切局常量与 data-format 一致' `
      $offFps -and $offHz -and $offSplit -gt 0 -and $docLow -and $docFormula -and $docGap -and $docSeg -and $docOff -and $docOffSplit) `
     "代码 $lowMin/$gapSec/$segSec/off=$offMin,$offFps,$offHz/split=$offSplit，文档命中 公式=$docFormula 判决=$docLow 断档=$docGap 成段=$docSeg 场外=$docOff 长场外=$docOffSplit"
 
-# ---------- 11 汇总表头 ----------
+# ---------- 16 汇总表头 ----------
 # 列名里带 max_ 就是为了不让人把"局内 interval_p95 的最大值"误读成重算的全局分位数；
 # 名字被改回 interval_p95 就等于把那个歧义又放回文档里。
 # SUMMARY_HEADER 在 Java 里是多行字符串拼接（多个字面量用 + 相连）：先把 `= ...;` 里的
@@ -316,7 +323,7 @@ Check '汇总表头 16 列（含对局/前台双口径与大厅时长）且以 m
      $dataFmt.Contains($summaryHeader) -and $dataFmt.Contains('max_interval_p95')) `
     "SUMMARY_HEADER=[$summaryHeader] 列数=$summaryCols 文档逐字含=$($dataFmt.Contains($summaryHeader))"
 
-# ---------- 12 Shizuku：清单三件套 + libs 依赖 ----------
+# ---------- 17 Shizuku：清单四件套 + libs 依赖 ----------
 # 没有 Gradle 的清单合并，provider / V3_SUPPORT / 权限 / queries 全靠手写：
 # 少任何一条，编译照样过、装机后 pingBinder 永远 false，且现象只是"Shizuku 未运行"。
 $shzManifest = ($manifest -match 'rikka\.shizuku\.ShizukuProvider') -and
@@ -328,7 +335,7 @@ $shzLibs = (Test-Path -LiteralPath (Join-Path $repoRoot 'libs/shizuku-api-13.1.5
 Check 'Shizuku 清单四件套与 libs/ 依赖都在' ($shzManifest -and $shzLibs) `
     "清单齐=$shzManifest libs在=$shzLibs"
 
-# ---------- 13 包名：1.7.5 换过一次，这条就是那次留下的护栏 ----------
+# ---------- 18 包名：1.7.5 换过一次，这条就是那次留下的护栏 ----------
 # 为什么必须钉死：采集脚本往 /sdcard/Android/data/<pkg>/files 写，App 从同一个路径读。
 # 任何一处漏改都不会报错——测试全绿、装机后浮层照常出数（它读 /data/local/tmp 那份），
 # 只是历史页永远空着，和 1.7.3 那个 bug 的症状一模一样。
@@ -379,7 +386,7 @@ Check '包名在清单/脚本/工具/源码目录间一致且无旧包残留' `
     ($pkgSame -and $pkgDirOk -and $pkgFallbackOk -and $legacy.Count -eq 0) `
     "manifest=$pkgManifest fpsd=$pkgFpsd guard=$pkgGuard install=$pkgInstall verify=$pkgVerify 目录=$pkgDirOk 回退=$pkgFallbackOk 旧包残留=[$($legacy -join '; ')]"
 
-# ---------- 14 命令通道：位置命令只许走 WakeReceiver ----------
+# ---------- 19 命令通道：位置命令只许走 WakeReceiver ----------
 # MainActivity 是 exported 的 launcher 入口，任何应用都能显式启动它。它一旦再接受 --es pos，
 # 第三方应用传一个 pos=off 就能关掉浮层、改掉位置（1.7.10 复查发现，1.7.11 收口）。
 # 这条护栏只查代码形状：MainActivity 不再往服务塞 pos，WakeReceiver 既落盘又转给服务。
@@ -391,7 +398,7 @@ Check '位置命令只走 WakeReceiver（MainActivity 不接受 pos）' `
     ((-not $mainTakesPos) -and $wakeOk) `
     "MainActivity 仍投递 pos=$mainTakesPos WakeReceiver 落盘/转发=$wakeOk"
 
-# ---------- 15 Shizuku 启动命令：TERM → 等 3 秒 → KILL 兜底 → 确认 1 秒 → 起守护 ----------
+# ---------- 20 Shizuku 启动命令：TERM → 等 3 秒 → KILL 兜底 → 确认 1 秒 → 起守护 ----------
 # 这条命令是一串用 `;` 连起来的 sh：谁被顺手删一行、谁被挪到 setsid 后面，编译和单测都看不出来，
 # 只有真机点「启动采集」时表现为"6 秒没心跳"（1.7.11 复审就漏删过一次 `pkill -9`）。顺序与
 # 那两个等待上限都钉住，数字还得与 architecture.md 7.5 写的一致。
@@ -416,7 +423,7 @@ Check 'Shizuku 启动命令 TERM→KILL→确认 的顺序与等待上限和文�
     ($shzOrder -and $shzWaits -and $shzDoc) `
     "顺序对=$shzOrder 命中位置=[$($shzPos -join ',')] 等待上限=$shzWaits 文档=$shzDoc"
 
-# ---------- 17 PC 端浮窗启动脚本：必须是转调 start-mobile.ps1 的薄包装 ----------
+# ---------- 21 PC 端浮窗启动脚本：必须是转调 start-mobile.ps1 的薄包装 ----------
 # 1.8.12 外审：这里曾把 start-mobile.ps1 的部署逻辑复制了一份精简版，文件清单与
 # pkill/pgrep 锚定各写一份，只在一处修就会漂移。现在只许转调，不许自己写设备逻辑。
 $pcLaunch = Read-Text 'tools/pc-overlay/手机帧率显示_启动.ps1'
@@ -430,7 +437,7 @@ Check 'PC 端浮窗启动脚本转调 start-mobile.ps1、不自带设备逻辑�
     ($pcDelegates -and $pcNoDeviceLogic -and $pcDoc) `
     "转调=$pcDelegates 无设备逻辑=$pcNoDeviceLogic README=$pcDoc"
 
-# ---------- 18 所有 .ps1 必须带 UTF-8 BOM ----------
+# ---------- 22 所有 .ps1 必须带 UTF-8 BOM ----------
 # Windows PowerShell 5.1 读无 BOM 的 UTF-8 脚本会按 ANSI 解码，中文注释 / 字符串乱码后直接
 # 解析报错（check.ps1 自己与 migrate-history.ps1 都踩过：pwsh 7 下正常，5.1 下 45 / 11 个
 # parse error）。这里统一钉住，新加的脚本别再漏。
@@ -448,7 +455,7 @@ foreach ($dir in @('tools', 'tests')) {
 Check '所有 .ps1 以 UTF-8 BOM 开头（Windows PowerShell 5.1 能解析中文）' ($ps1NoBom.Count -eq 0) `
     "缺 BOM: $($ps1NoBom -join ', ')"
 
-# ---------- 19 README 与 tools/pc-overlay 实际文件一致 ----------
+# ---------- 23 README 与 tools/pc-overlay 实际文件一致 ----------
 # 12-16 把旧版 dfm-fps-monitor.ps1 并进 dfm-fps-overlay.ps1 后删除，顺手钉住双向一致：
 # 目录里每个 .ps1/.cmd 都要在 README 被提到，README「PC 端替代方案」一节里点名的 .ps1 必须存在。
 $pcDir = Join-Path $repoRoot 'tools/pc-overlay'
@@ -461,7 +468,7 @@ Check 'README 与 tools/pc-overlay 的脚本清单双向一致' `
     (($pcNotInReadme.Count -eq 0) -and ($pcDangling.Count -eq 0)) `
     "README 没提到=[$($pcNotInReadme -join ',')] 文档里不存在=[$($pcDangling -join ',')]"
 
-# ---------- 20 应用内更新（1.8.0）：清单权限 / 只读 provider / HTTPS + sha256 / 文档 ----------
+# ---------- 24 应用内更新（1.8.0）：清单权限 / 只读 provider / HTTPS + sha256 / 文档 ----------
 # 应用内更新要下载并拉起系统安装器，最容易悄悄回退的三件事：少了 INTERNET 或
 # REQUEST_INSTALL_PACKAGES（真机点了没反应）、UpdateProvider 被改成 exported=true 或
 # 放开写（任意应用能读/替换更新包）、下载不再核对 sha256（网络被劫持时装进改过的包）。
@@ -482,7 +489,7 @@ Check '应用内更新：清单权限/只读 provider/HTTPS+sha256/文档一致'
     ($updManifestOk -and $updHttpsOk -and $updProviderOk -and $updRepoOk -and $updDoc) `
     "清单=$updManifestOk HTTPS+sha=$updHttpsOk provider=$updProviderOk 仓库=$updRepoOk 文档=$updDoc"
 
-# ---------- 21 一键安装：tools/install.ps1（+ install.cmd）串起装包/权限/部署 ----------
+# ---------- 25 一键安装：tools/install.ps1（+ install.cmd）串起装包/权限/部署 ----------
 # 一键安装的价值就在"一步到位"：少调 install-apk（换签名丢数据）、少调 start-mobile
 # （装完没脚本没浮层）、忘了校验 sha256（装到坏包/被改的包）任何一处都不算装好。
 $instPs1 = Read-Text 'tools/install.ps1'
@@ -496,7 +503,7 @@ Check '一键安装 tools/install.ps1 串起下载校验/装包/权限/部署，
     ($instCmdOk -and $instChainOk -and $instDoc) `
     "install.cmd=$instCmdOk 串接=$instChainOk 文档=$instDoc"
 
-# ---------- 22 发布流水线加固（1.8.2）：actions 锁 SHA / release 拆 job / 锁 Pester / docs check ----------
+# ---------- 26 发布流水线加固（1.8.2）：actions 锁 SHA / release 拆 job / 锁 Pester / docs check ----------
 # 2026-12 review：release.yml 的 testing 步骤与 keystore 还原曾在同一个 job，装了未锁版本的
 # Pester 之后同一台 runner 上就能读到后面写出的 release.jks；所有 actions 也只按 tag 引用。
 # 这里钉住：任何 workflow 的远程 uses 必须是 40 位 SHA；release.yml 有独立 test job（跑
@@ -520,7 +527,7 @@ Check 'workflow 的 actions 固定到 40 位 SHA，release.yml 拆出 test job �
     (($wfDeps.Count -eq 0) -and $relSplit -and $pesterPin) `
     "未固定 SHA=[$($wfDeps -join '; ')] release 拆 job=$relSplit Pester 锁版本=$pesterPin"
 
-# ---------- 23 采集脚本版本与 App 对齐（1.8.2）：fpsd.sh SCRIPT_VER == manifest / fpsd.ver ----------
+# ---------- 27 采集脚本版本与 App 对齐（1.8.2）：fpsd.sh SCRIPT_VER == manifest / fpsd.ver ----------
 # 应用内更新只换 APK，/data/local/tmp 里的脚本要另行部署。没有版本标记时两边跑的是哪一版
 # 只能靠猜：设置页「采集脚本」一行读 fpsd.ver 对比 App 版本，不一致就提示「采集脚本需重新部署」。
 $scriptVer = if ($fpsd -match '(?m)^SCRIPT_VER=([0-9.]+)') { $Matches[1] } else { '' }
@@ -533,7 +540,7 @@ $verOk = ($scriptVer -ne '' -and $scriptVer -eq $mVer) -and
 Check '脚本版本 SCRIPT_VER 与 App versionName 对齐，设置页读 fpsd.ver 并提示重新部署' $verOk `
     "SCRIPT_VER=[$scriptVer] manifest=[$mVer] 设置页读 ver=$($settingsSrc -match 'fpsd\.ver') 提示=$($settingsSrc -match '采集脚本需重新部署')"
 
-# ---------- 24 Shizuku 脚本投递不经 external files（1.8.2） ----------
+# ---------- 28 Shizuku 脚本投递不经 external files（1.8.2） ----------
 # 1.8.0–1.8.1 先释放到 external files/scripts 再由 shell cp：Android 10 及以下任何持存储
 # 权限的应用都能换掉脚本，借本 App 的 Shizuku 授权以 shell 身份执行。现在必须经 stdin 直写
 # （p.getOutputStream() + cat > … .new + chmod + mv），代码里不许再出现中转目录与 cp。
@@ -543,7 +550,7 @@ $archStdin = ($arch -match 'stdin') -and ($arch -match '\.new') -and ($arch -mat
 Check 'Shizuku 脚本经 stdin 直写 /data/local/tmp（不经 external files 中转）' ($shzStdin -and $archStdin) `
     "代码 stdin/无中转=$shzStdin 文档=$archStdin"
 
-# ---------- 25 自检与更新边界（1.8.2）：pos 白名单 / UPD_BLOCKED 不被覆盖 / version.txt / 实验性 ----------
+# ---------- 29 自检与更新边界（1.8.2）：pos 白名单 / UPD_BLOCKED 不被覆盖 / version.txt / 实验性 ----------
 # (a) WakeReceiver 的 pos 必须过 PosFile.isValidPos 白名单，六个位置名在设置页与 PosFile 里一致；
 # (b) 签名校验失败进终态 UPD_BLOCKED，syncUpdateCache 的条件不得包含它（否则回到设置页就被盖掉）；
 # (c) version.txt 写失败必须删包报错；(d) 应用内更新标「实验性」，文档写明 sha256 只防传输损坏。
@@ -565,7 +572,7 @@ Check 'pos 白名单 / UPD_BLOCKED 终态 / version.txt 写失败删包 / 实验
     ($posOk -and $blockedOk -and $saveOk -and $trustDoc) `
     "白名单=$posOk 缺=$($posMiss -join ',') UPD_BLOCKED=$blockedOk version.txt=$saveOk 文案=$trustDoc"
 
-# ---------- 26 发布证书指纹写死 + 历史回拨按文件内行序（1.8.2） ----------
+# ---------- 30 发布证书指纹写死 + 历史回拨按文件内行序（1.8.2） ----------
 # (a) 应用内更新的签名校验必须先要求下载包恰好由写死的官方发布证书签名（防"本机装的就是别人签的包"），
 #     指纹必须与 docs/build.md 里写给发版人核对的 64 位小写十六进制一致；
 # (b) 历史解析必须按文件内行序顺延大幅回拨（parseDay），代码里不许再出现按原始 tod 全局排序；
@@ -588,7 +595,7 @@ $historyOk = ($hsParseSrc -match 'static List<Row> parseDay\(List<List<String>>\
 Check '发布证书指纹写死（与文档一致）+ 历史回拨按文件内行序解析' ($certPinOk -and $historyOk) `
     "指纹=[$certPin] pin/文档=$certPinOk 回拨解析/调用=$historyOk"
 
-# ---------- 27 历史统计双口径（1.8.2 外审复核） ----------
+# ---------- 31 历史统计双口径（1.8.2 外审复核） ----------
 # 对局口径 = 排除局首/局尾大厅（avg_fps / min_fps），前台口径 = 含整段前台（fg_avg_fps / fg_min_fps）；
 # 低帧线 / 低帧段 / 告警色都按对局口径；大厅时长按时间跨度累计（不是样本条数）。
 # 文档、纯函数、两个界面、汇总表头五处必须说同一套话。
@@ -608,7 +615,7 @@ $histUiOk = ($sessSrc.Contains('对局平均帧率')) -and ($sessSrc.Contains('�
 Check '历史统计双口径（对局/前台）+ 大厅按时长 + 界面标注一致' ($histStatsOk -and $histUiOk) `
     "HistoryStore=$histStatsOk UI=$histUiOk"
 
-# ---------- 28 连续零帧无效采样清零（1.8.2 外审复核，1.8.5 复审接线） ----------
+# ---------- 32 连续零帧无效采样清零（1.8.2 外审复核，1.8.5 复审接线） ----------
 # 无效 df（空串 / "-" / 非数字）不是"仍然零帧"：必须打断连续计数，否则 0,0,unknown,0 会被拼成 3 秒冻结。
 # 1.8.5 复审发现调用仍留在合法基线分支内、无效采样走不到，改为 zarg 在分支外喂给 update_zeros。
 $zeroFn = $fpsd -match '(?ms)^update_zeros\(\)\s*\{.*?\n\}'
@@ -622,7 +629,7 @@ $zeroTest = $shellTest.Contains('0 0 unknown 0') -and $shellTest.Contains('0 0 0
 Check '连续零帧：无效采样清零（分支外调用）+ shell 单测覆盖函数与真实主循环' ($zeroFn -and $zeroCall -and $zeroTest) `
     "函数=$zeroFn 调用=$zeroCall 单测=$zeroTest"
 
-# ---------- 29 配置原子覆盖不丢旧值（1.8.2 外审复核） ----------
+# ---------- 33 配置原子覆盖不丢旧值（1.8.2 外审复核） ----------
 # PosFile 覆盖失败时先把旧文件挪到 .bak、失败再挪回；不再有"删掉旧目标再试"的写法；
 # OverlayService 写 overlay.state 复用 PosFile.replace。
 $posSafe = ($posSrc -match 'interface Ops') -and ($posSrc -match 'static Result replace\(File tmp, File dst, Ops ops\)') -and
@@ -637,7 +644,7 @@ $posTest = $javaTestSrc.Contains('posReplace/fail_second_rename/pos.txt') -and
 Check '配置原子覆盖：备份+恢复、不删旧目标，OverlayService 复用，三文件失败用例在' ($posSafe -and $svcSafe -and $posTest) `
     "PosFile=$posSafe OverlayService=$svcSafe 用例=$posTest"
 
-# ---------- 30 更新包身份校验（1.8.2 外审复核） ----------
+# ---------- 34 更新包身份校验（1.8.2 外审复核） ----------
 # 同签名不代表同一个应用 / 同一版本：交系统安装器前还要核对包名、versionName 与发布声明一致、
 # versionCode 严格大于本机。
 $pkgPolicy = ($updPolicy -match 'static String packageProblem\(') -and ($updPolicy -match '!expectedPkg\.equals\(apkPkg\)') -and
@@ -652,7 +659,7 @@ $pkgTest = $javaTestSrc.Contains('update/pkg_wrong_pkg') -and $javaTestSrc.Conta
 Check '更新包校验包名 + versionName 与发布声明一致 + versionCode 严格升级' ($pkgPolicy -and $pkgApp -and $pkgDoc -and $pkgTest) `
     "Policy=$pkgPolicy App=$pkgApp 文档=$pkgDoc 用例=$pkgTest"
 
-# ---------- 31 Android 17 Shizuku 降级提示（1.8.2 外审复核） ----------
+# ---------- 35 Android 17 Shizuku 降级提示（1.8.2 外审复核） ----------
 # Android 17（SDK 37）起 shell 的 GRANT_RUNTIME_PERMISSIONS 被收回：未就绪时设置页必须明说
 # 「当前系统不支持授权」，点击不再反复弹授权 / 打开 Shizuku，而是提示走电脑端 start-mobile。
 $shzPolicySrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/ShizukuPolicy.java'
@@ -665,7 +672,7 @@ $shzUiOk = ($shzPolicySrc -match 'AUTH_BLOCKED_SDK\s*=\s*37') -and
 Check 'Android 17 Shizuku 降级提示（状态标明不支持授权 + 点击指引电脑端）' $shzUiOk `
     "Policy=$($shzPolicySrc -match 'AUTH_BLOCKED_SDK\s*=\s*37') 设置页=$($settingsSrc -match 'ShizukuPolicy\.clickHint') 测试=$($javaTestSrc.Contains('shizuku/blocked_no_permission'))"
 
-# ---------- 32 依赖还原与构建前检查（1.8.2 外审复核） ----------
+# ---------- 36 依赖还原与构建前检查（1.8.2 外审复核） ----------
 # 源码归档包可能不带 libs/*.jar：tools/restore-deps.ps1 按固定 SHA-256 从 Maven 还原；
 # build-apk.ps1 在 javac 之前就核对依赖，缺了立刻停并提示 restore-deps.ps1。
 $restoreSrc = Read-Text 'tools/restore-deps.ps1'
@@ -682,7 +689,7 @@ $depsOk = ($commonSrc -match 'function Get-ShizukuDeps') -and ($commonSrc -match
 Check '依赖还原 restore-deps.ps1 + build-apk 在 javac 前核对依赖并提示恢复' $depsOk `
     "Common 清单/自检=$($commonSrc -match 'Get-ShizukuDepStatus') restore=$($restoreSrc.Length -gt 0) gateBeforeJavac=$($depGateIdx -ge 0 -and $javacIdx -gt $depGateIdx) 文档=$($buildText -match 'restore-deps\.ps1')"
 
-# ---------- 33 设计边界写进文档（外审复核：不扩采集） ----------
+# ---------- 37 设计边界写进文档（外审复核：不扩采集） ----------
 # FPS 工具只测渲染侧（帧率 / 刷新率 / 帧间隔 / 卡顿 / 温度），不采集触摸、传感器、网络，
 # 不能单凭 FPS 日志判断角色漂移的根因——扩采集前先守好现有数据的可靠性。
 $boundaryOk = ($arch -match '不采集触摸') -and ($arch -match '陀螺仪') -and ($arch -match '网络') -and
@@ -690,7 +697,7 @@ $boundaryOk = ($arch -match '不采集触摸') -and ($arch -match '陀螺仪') -
 Check '设计边界：文档写明不采集触摸/传感器/网络，不能定位漂移根因' $boundaryOk `
     "architecture=$($arch -match '不采集触摸') README=$($readme -match '不采集触摸')"
 
-# ---------- 34 不抢焦点防冻结（1.8.4） ----------
+# ---------- 38 不抢焦点防冻结（1.8.4） ----------
 # 对局中 proc 缺失/冻结/服务失联只能无焦点拉起 OverlayService；旧版 am start MainActivity 会把
 # App 任务拉到前台、切走游戏并清 TimeStats。无读数时窗口必须保持可见占位（1×1），不能再 GONE。
 # 窗口几何（位置 + 紧凑/展开）统一走 OverlayLayout + syncWindowLayout，失败退避重试
@@ -873,7 +880,7 @@ $minwOk = ($readingSrc -match 'FPS_MIN_WIDTH_MINIMAL_DP = 24') -and
 Check '1.8.11：浮层两行固定 minWidth + 第二行 INVISIBLE 占位 + guard 内建 echo/单次快照，文档同步' $minwOk `
     "Reading=$($readingSrc -match 'fpsMinWidthDp') applyMode=$($winSrc -match 'void applyMode') svc调用=$($svc -match 'win\.applyMode\(mode\)') INVISIBLE=$($svc -match 'View\.INVISIBLE') Java单测=$($javaTestSrc -match 'overlayMinWidth') guard无printf=$($guardSrc -notmatch 'printf') guard快照=$($guardSrc -match 'daemons=\$\(list_daemons\)') arch=$($arch -match '1\.8\.11') testing=$($testing -match '1\.8\.11 浮层文字定宽')"
 
-# ---------- 21 外审修复（1.8.12）：更新/发布缺 sha256 必须拒绝，导出不再在 UI 线程拼 CSV ----------
+# ---------- 44–49 外审修复（1.8.12）与 1.8.17 导出健壮性：缺 sha256 拒绝 / 备份清单 / 导出后台线程 / 状态条 ----------
 # 外审发现 gh release download 对不存在的 --pattern 既不报错也不下载，于是 update.ps1 在没有
 # .sha256 资产时会直接装未校验的包；publish-lanzou 同理只 Write-Warn 继续上传。校验和是唯一的
 # 完整性判断，缺了必须停。
@@ -928,6 +935,7 @@ $stFresh = ($renderBody -match 'status\.setText\(statusText\(lastCollecting\)\)'
 Check '历史页 render() 末尾重设状态条（切换筛选后 N 局同步）' $stFresh `
     "render 内刷新=$($renderBody -match 'status\.setText')"
 
+# ---------- 50 1.8.17：TimeStats 归属只增不减 / nolayer 重试补归属标记 ----------
 # 1.8.17：TimeStats 持有只增不减（再次 -enable 失败不能清掉此前已开着的持有）；
 # nolayer 重试开启成功要补归属标记（进入那拍 -enable 失败时没建过，kill -9 后靠它补 -disable）。
 $tsOwnGrow = ($fpsd -match 'if \[ "\$ts_enable_ok" = "1" \]; then ts_owned=1; fi') -and

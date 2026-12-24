@@ -416,7 +416,7 @@ app/res/values/colors.xml       ic_launcher_background = #10151B
 
 资产刻意**平铺在 assets 根下**：Windows 版 aapt2 会用反斜杠拼子目录，打出 `assets/scripts\fpsd.sh` 这种条目名，`AssetManager.open("scripts/fpsd.sh")` 打不开，而 Linux/CI 上又是正斜杠——两边包内容还不一致。平铺之后没有分隔符可拼，两个平台同名。
 
-第三方只有 Shizuku 的四个 `classes.jar`（`libs/`，从 AAR 里取出，`libs/README.md` 记录来源与 sha256）：`javac -cp` 与 `d8` 直接吃 jar，不需要 Gradle，也不需要 androidx（`javap -c` 核过，这四个 jar 没有任何 `androidx` 引用）。代价是 dex 变大：1.5.3 的 209KB → 1.6.0 的 298KB（其中约 70KB 是 Shizuku 的类，5 个脚本压缩后约 27KB）。
+第三方只有 Shizuku 的四个 `classes.jar`（`libs/`，从 AAR 里取出，`libs/README.md` 记录来源与 sha256）：`javac -cp` 与 `d8` 直接吃 jar，不需要 Gradle，也不需要 androidx（`javap -c` 核过，这四个 jar 没有任何 `androidx` 引用）。代价是 dex 变大：1.5.3 的 209KB → 1.6.0 的 298KB（其中约 70KB 是 Shizuku 的类，当时的 5 个脚本压缩后约 27KB）。
 
 ## 12. 历史页与导出
 
