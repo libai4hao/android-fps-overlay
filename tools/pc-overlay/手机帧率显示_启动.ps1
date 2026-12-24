@@ -4,7 +4,7 @@
     一键部署并启动手机端帧率浮层（PC 端入口，薄包装）。
 
 .DESCRIPTION
-    真正的逻辑只有一份，在 tools/start-mobile.ps1：设备探测、8 个设备端文件清单、
+    真正的逻辑只有一份，在 tools/start-mobile.ps1：设备探测、4 个设备端文件清单、
     pkill/pgrep 整行锚定、启动后自检都在那里。本脚本只保留历史文件名，以及
     start-mobile.ps1 没有的 -Wireless 便利参数，然后转调过去。
 

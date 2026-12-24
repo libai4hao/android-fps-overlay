@@ -119,7 +119,7 @@ final class ShizukuBridge {
         }
     }
 
-    /** 单个脚本经 stdin 写入的等待上限：脚本最大 ~48KB，正常几十毫秒，给足余量 */
+    /** 单个脚本经 stdin 写入的等待上限：脚本最大约 86KB（fpsd.sh），正常几十毫秒，给足余量 */
     private static final long SCRIPT_WRITE_TIMEOUT_MS = 5000;
 
     /**

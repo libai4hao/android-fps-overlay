@@ -45,7 +45,8 @@
     pwsh -File tools/build-apk.ps1 -BuildTools 34.0.0 -OutDir /tmp/out
 
 .EXAMPLE
-    pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\fps-overlay.jks -KeystorePass ***
+    pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overlay\fps-overlay.jks
+    # 口令经环境变量 FPS_KEYSTORE_PASS 或同名 sidecar <keystore>.pass 提供，不写在命令行上
 #>
 [CmdletBinding()]
 param(
@@ -171,7 +172,7 @@ if ($LASTEXITCODE -ne 0) { throw "javac 失败（退出码 $LASTEXITCODE）" }
 
 # 2. d8 生成 dex（d8 不接受目录，只吃 .class / jar；libs 的 jar 一并作为程序输入，
 #    否则用到的 Shizuku 类不会进 dex，装机后 NoClassDefFoundError）
-#    输入清单走 @argfile：72 个 .class 全铺在命令行上约 7.7KB，加上 jar 与选项就超过
+#    输入清单走 @argfile：122 个 .class 全铺在命令行上约 13KB，加上 jar 与选项就超过
 #    Windows cmd 的 8191 上限，build-tools 36 的 d8.bat 会直接报 "The command line is too long."
 #    （34 的 d8.bat 恰好卡在线上）。argfile 里一行一个路径，**不能加引号**——d8 不剥引号，
 #    会把 " 当成路径的一部分（InvalidPathException）。所以要求构建路径里没有空格。

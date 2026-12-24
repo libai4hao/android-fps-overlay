@@ -81,8 +81,8 @@ adb install -r build\app.apk
     -alias fps -keyalg RSA -keysize 2048 -validity 10000 `
     -dname "CN=FPS Overlay, O=Personal, C=CN"
 
-# 2. 本地打发布包
-pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\fps-overlay.jks -KeystorePass <口令>
+# 2. 本地打发布包（口令按下面 1/2 两种方式给，不写在命令行上）
+pwsh -File tools\build-apk.ps1 -Release -KeystorePath D:\keys\android-fps-overlay\fps-overlay.jks
 ```
 
 `-Release` 缺 `-KeystorePath`、或 keystore 路径不存在时脚本直接报错退出——发布流程不允许悄悄退回调试签名。
@@ -239,12 +239,12 @@ CI 的 `apk` job 就跑在 ubuntu 上，等于每次提交都在验证这条链�
 ```
 javac -source 8 -target 8 -bootclasspath android.jar -cp libs\*.jar -d build\classes app\src\**\*.java
 d8 --release --min-api 26 --lib android.jar --output build\dex "@build\dex\d8-inputs.txt"
-                                                     ← 输入（72 个 .class + libs/*.jar）走 @argfile；
+                                                     ← 输入（122 个 .class + libs/*.jar）走 @argfile；
                                                        全铺在命令行上会撞 Windows cmd 的 8191 上限
 aapt2 compile --dir app\res -o build\res.zip          ← 只有图标资源；没有 res/ 时这一步跳过
 把 scripts\*.sh、scripts\*.awk 复制到 build\assets\   ← 1.6.0 起：随包脚本，供 Shizuku 免电脑部署
 aapt2 link -o build\unsigned.apk --manifest app\AndroidManifest.xml -I android.jar -A build\assets build\res.zip
-   ↑ 到此 APK 里是 AndroidManifest.xml + resources.arsc + res/ 里的图标 + assets/ 下 8 个脚本
+   ↑ 到此 APK 里是 AndroidManifest.xml + resources.arsc + res/ 里的图标 + assets/ 下 4 个脚本（2 个 shell + 2 个 awk）
 把 build\dex\classes.dex 以 Store/Optimal 方式写进 unsigned.apk
 zipalign -f -p 4 unsigned.apk aligned.apk
 apksigner sign --ks build\debug.jks --out app.apk aligned.apk

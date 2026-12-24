@@ -139,7 +139,7 @@ if ($legacy.Ok -and $legacy.Text -match [regex]::Escape("package:$LegacyPkg")) {
 
 # 增量安装（Incremental Install）在"卸载完紧接着装"这条路径上会挂住：
 # 真机（PKG110 / Android 17）实测 adb install 卡在 Performing Incremental Install 不返回，
-# 换 --no-incremental 一条命令就过。安装本身只有 300KB，不走增量没有代价。
+# 换 --no-incremental 一条命令就过。安装包不到 400KB（1.8.17 的发布包 394,732 B），不走增量没有代价。
 $installArgs = @('install', '-r', '--no-incremental')
 if ($AllowDowngrade) { $installArgs += '-d' }
 $installArgs += $apkFull
