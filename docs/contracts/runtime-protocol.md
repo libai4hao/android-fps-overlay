@@ -7,7 +7,7 @@
 
 ## 1. 读数文件与行格式
 
-采集脚本每秒写两份 `fps.txt`，内容相同：
+采集脚本每拍（默认 1 秒；1.8.20 起 App 可写 `rate.txt=2` 切到 2 秒省电档）写两份 `fps.txt`，内容相同：
 
 | 路径 | 写入方 | 说明 |
 | --- | --- | --- |
@@ -80,6 +80,15 @@ guard 的恢复判定：进程缺失 / 被冻结 / 服务心跳过期后的恢�
 对局中（读数有效）只做无焦点 `am start-foreground-service`，失败退避 `SERVICE_RETRY_GAP = 120` 秒重试，
 绝不 `am start MainActivity`；只有不在对局且服务启动输出含未导出/权限拒绝特征时才退回 `WakeActivity`（DUMP 权限保护的透明解冻入口，1.8.20+ 才有；真正旧版 APK 需先升级）。
 
+## 3.1 `rate.txt`（App → 采集脚本，1.8.20+）
+
+App 设置页的采样间隔开关写 `files/rate.txt`（`PosFile.save` 原子替换）：`2` = 2 秒省电档，其余（含缺失 / 非法 / 老脚本）按 `1` 秒。`fpsd.sh` 启动读一次，运行中与 `collect.txt` 共用 5 秒检查点热切换：
+
+- 周期 `PERIOD_MS = RATE * 1000`，节拍锚点按周期推进；
+- 按周期重算的阈值：`CALC_MAX_MS`（1 秒档 4000 / 2 秒档 7000）、`RESUME_MS`（3000 / 5000）、`HIST_MAX`（10 / 5，保持 10 秒窗口）、`ZEROS_LIMIT`（3 / 2）、`NOLAYER_LIMIT`（30 / 15，约 30 秒）、`TEMP_EVERY`（5 / 3，约 5–6 秒）；
+- 切换时保留 `SNAP` / `prevt` 基线（下一拍按实际经过时间继续算，1→2 约 1 秒、2→1 约 2 秒都在放宽后的上限内），清 `HIST` / 直方图窗口归属与 `zeros`，锚点从切换时刻重排，日志记一行 `采样周期切换为 N 秒（rate.txt）`；
+- CSV 十二列格式不变，周期由 App 侧 `HistoryAnalyzer` 用 `mono_ms` 差值中位数推断。
+
 ## 4. 启动失败分类（PC 脚本内部契约）
 
 `tools/start-mobile.ps1` 调用 `Resolve-OverlayServiceStart`（`tools/lib/AndroidDevice.ps1`）把
@@ -97,3 +106,4 @@ guard 的恢复判定：进程缺失 / 被冻结 / 服务心跳过期后的恢�
 - 改新鲜窗口：同步 `OverlayService.STALE_MS`、guard `reading_active()` 的 6 秒、本文档、`docs/architecture.md` 与 `tests/docs/check.ps1` 的阈值断言。
 - 改 `overlay.state` 字段：同步 `OverlayStateStore.format()`、guard `state_field()`、`docs/architecture.md`、`docs/data-format.md` 与 `tests/docs/check.ps1` 第 4 条。
 - 改启动失败分类：同步 `Resolve-OverlayServiceStart`、`tools/start-mobile.ps1`、Pester 用例与本文档。
+- 改采样周期相关阈值：同步 `fpsd.sh` 的 `apply_rate`、`docs/architecture.md` 的采样节拍一节、`docs/data-format.md` 的 2 秒档口径、本文档 3.1 与 shell 模拟用例。

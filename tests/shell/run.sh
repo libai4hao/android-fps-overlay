@@ -493,6 +493,14 @@ if [ -n "${TEMP_SWITCH_AT:-}" ] && [ "$TEMP_SWITCH_AT" != "-" ] && [ -f "$SIMROO
     cms=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
     [ "$cms" -ge "$TEMP_SWITCH_AT" ] && printf '%s' "${TEMP_NEW:-31500}" > "$SIMROOT/thermal/thermal_zone0/temp"
 fi
+# RATE_SWITCH_AT / RATE_NEW：1.8.20 省电档热切换——到模拟毫秒后改写 files/rate.txt（1 → 2 或 2 → 1）
+if [ -n "${RATE_SWITCH_AT:-}" ] && [ "$RATE_SWITCH_AT" != "-" ] && [ ! -f "$SIMROOT/rate_sw" ]; then
+    cms=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
+    if [ "$cms" -ge "$RATE_SWITCH_AT" ]; then
+        printf '%s\n' "${RATE_NEW:-2}" > "$SIMROOT/sdcard/Android/data/com.libai4hao.fpsoverlay/files/rate.txt"
+        : > "$SIMROOT/rate_sw"
+    fi
+fi
 # STOP_AT：按模拟毫秒收摊（如 STOP_AT=1025000 停在 1025 秒这一拍开始前），
 # 用于"只看重新进入后最初几拍"的场景，不依赖睡了几拍的计数
 if [ -n "${STOP_AT:-}" ] && [ "$STOP_AT" != "-" ]; then
@@ -612,6 +620,7 @@ sim_run() {
     ( cd "$s" && SIMROOT="$s" LEAVE_AT="$2" FREEZE_AT="$3" LIMIT="${5:-30}" SWITCH_AT="${6:--}" \
         GAME_PKG="${7:-com.tencent.tmgp.dfm}" RETURN_AT="${8:--}" SLOW_AT="${9:--}" \
         GAME_PKG2="${10:-}" SWITCH_PKG_AT="${11:--}" NOLAYER_AT="${12:--}" \
+        RATE_SWITCH_AT="${RATE_SWITCH_AT:--}" RATE_NEW="${RATE_NEW:-2}" \
         TEMP_ROOT="$s/thermal" PATH="$s/bin:$PATH" sh ./fpsd.sh >/dev/null 2>&1 ) 2>/dev/null
     sim_csv=$(ls "$s"/sdcard/Download/DFM-FPS/*.csv)
 }
@@ -828,6 +837,44 @@ got=$(awk -F, '$11=="1005000" {print $2" "$5}' "$sim_csv")
 eq '超时截断到无图层：下一拍沿用原基线正常出数' '110 ok' "$got"
 got=$(grep -c 'SurfaceView（已连续' "$s/dlt/fpsd.log" 2>/dev/null || true)
 eq '超时截断到无图层：不记 nolayer 日志' '0' "$got"
+
+# ---------- 1.8.20 省电档（rate.txt = 2 秒）与热切换 ----------
+# calc_fps_delta 的上限：1 秒档 4000ms，2 秒档放宽到 7000ms（漏一拍约 4 秒不能被当脏数据丢掉）
+eq '1 秒档 t=4001ms 超上限丢弃' '' "$(calc 475 4001 120)"
+eq '2 秒档（CALC_MAX_MS=7000）t=4001ms 仍接受' '119 ok 120' "$(CALC_MAX_MS=7000 calc 475 4001 120)"
+eq '2 秒档 t=7001ms 超上限丢弃' '' "$(CALC_MAX_MS=7000 calc 800 7001 120)"
+
+# 全程 2 秒档：假 dumpsys 每拍 +110 帧，2 秒一拍应是 55fps（不是 110），mono_ms 间隔 2000ms，
+# 2 秒的正常拍距不能被当成 resume/clamp（resume 阈值在 2 秒档放宽到 5000ms）。
+sim_setup rate2
+mkdir -p "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
+printf '2\n' > "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/rate.txt"
+sim_run rate2 - 99999999999999 1000.000 10
+got=$(awk -F, 'NR>1 && $5=="ok" {print $2}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '2 秒档：帧差按 2 秒折算（110 帧 / 2s = 55fps）' '55 ' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" {print $11}' "$sim_csv" | awk 'NR>1{print $1-p} {p=$1}' | sort -u | tr '\n' ' ')
+eq '2 秒档：相邻样本 mono_ms 间隔都是 2000ms' '2000 ' "$got"
+got=$(awk -F, 'NR>1 {print $5}' "$sim_csv" | grep -c 'resume\|clamp' || true)
+eq '2 秒档：正常 2 秒间隔不标 resume/clamp' '0' "$got"
+
+# 热切换：rate.txt 初始 1，第 4 秒改成 2；5 秒检查点切到 2 秒档（保留基线、清直方图窗口）。
+# 切换当拍仍按上一拍基线（1 秒）出 110fps；之后的拍间隔 2 秒出 55fps，且不产生 resume。
+sim_setup ratelive
+mkdir -p "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
+printf '1\n' > "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/rate.txt"
+RATE_SWITCH_AT=1004000 RATE_NEW=2 sim_run ratelive - 99999999999999 1000.000 14
+got=$(grep -c '采样周期切换为 2 秒' "$s/dlt/fpsd.log" 2>/dev/null || true)
+eq '热切换：日志记一次采样周期切换' '1' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" && $11<1005000 {print $2}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '热切换前：1 秒档仍出 110fps' '110 ' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" && $11>1005000 {print $2}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '热切换后：2 秒档出 55fps' '55 ' "$got"
+got=$(awk -F, 'NR>1 && $11>1005000 {print $11}' "$sim_csv" | awk 'NR>1{d=$1-p; if(d!=2000)bad=1} {p=$1} END{print (bad?"坏":"2000")}')
+eq '热切换后：相邻样本间隔 2000ms' '2000' "$got"
+got=$(awk -F, 'NR>1 {print $5}' "$sim_csv" | grep -c 'resume\|clamp' || true)
+eq '热切换：保留基线，不出现 resume/clamp' '0' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" {n++} END{print (n>=8?"ok":"少")}' "$sim_csv")
+eq '热切换：切换前后都持续出读数' 'ok' "$got"
 
 # 1.8.7-C：cleanup 只在 PIDF 仍指向自己且本进程持有 TimeStats 时才 -disable。
 # 接管场景下新进程已把 PIDF 改写成自己并开启统计，旧进程收到 TERM 时绝不能代为关闭。

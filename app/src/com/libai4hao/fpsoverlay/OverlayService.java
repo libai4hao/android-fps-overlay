@@ -64,11 +64,12 @@ public class OverlayService extends Service {
     /** 上一拍推点的时刻（样本产出时间）：用来判"中间空了一大段"，见 CHART_GAP_MS */
     private long lastPushAt = 0;
     /**
-     * 相邻两个折线点隔了多久就算"断了"：正常 1 秒一拍，退出游戏后脚本写 "--" 不再推点，
+     * 相邻两个折线点隔了多久就算"断了"：退出游戏后脚本写 "--" 不再推点，
      * 回来时如果还接着画，上一局最后几拍会和这一局的头几拍连成一条线，看着像"这局一直在跑"。
-     * 3 拍足够容忍偶发的一次丢拍，又不会把真正的换局糊过去。
+     * 1.8.20 起放宽到 5 秒：2 秒省电档正常拍距 2 秒、容忍偶发丢一拍（4 秒）不断线，
+     * 1 秒档缺 4 拍以上才断。
      */
-    private static final long CHART_GAP_MS = 3000;
+    private static final long CHART_GAP_MS = 5000;
     private final Handler h = new Handler(Looper.getMainLooper());
     /** 读线程要把它写进 overlay.state，故跨线程可见 */
     private volatile String curPos = "";

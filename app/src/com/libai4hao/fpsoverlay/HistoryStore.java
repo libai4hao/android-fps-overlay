@@ -131,7 +131,7 @@ final class HistoryStore {
         final int endSec;
         final String startText;
         final String endText;
-        final int durationSec;      // 局时长（秒）：endSec − startSec + 1，含缺拍的空秒
+        final int durationSec;      // 局时长（秒）：endSec − startSec + 周期（1 秒档 +1，2 秒档 +2），含缺拍的空秒
         final int frames;           // 前台有效样本行数（含大厅）
         final int gameFrames;       // 对局有效样本行数（不含局首/局尾大厅）
         final double avgFps;        // 对局平均帧率（排除局首/局尾大厅）
@@ -145,8 +145,8 @@ final class HistoryStore {
         final List<Segment> segments;
         final int shortLowCount;    // 1–2 秒的真低：次数
         final int shortLowSeconds;  // 它们加起来多少秒
-        final int offSeconds;       // 大厅时长（秒，局首/局尾大厅+结算，按时间跨度累计；不是样本条数）
-        /** 采集完整率：局内缺失的秒数（durationSec − 有有效样本的独立秒数） */
+        final int offSeconds;       // 大厅时长（秒，局首/局尾大厅+结算，按时间跨度累计、按采样周期加权；不是样本条数）
+        /** 采集完整率：局内缺失的秒数（durationSec − 有有效样本的覆盖秒数；2 秒档每行按 2 秒计） */
         final int missingSec;
         /** 采集异常：note=stall 的秒数（前台却连续零帧） */
         final int stallSec;

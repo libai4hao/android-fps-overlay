@@ -2,10 +2,10 @@
 # 实时帧率采集守护（在 adb shell / uid 2000 下常驻运行）
 #
 # 做什么：
-#   1) 每秒读一次 `dumpsys SurfaceFlinger --timestats -dump`，按包名匹配出帧的
-#      SurfaceView 图层，挑出这一秒还在出帧的那个，对 totalFrames 做差分，
-#      用 /proc/uptime 的毫秒时间算速率
-#   2) 结果写给浮层 App（共享文件），同时每秒追加一行 CSV 便于事后复盘
+#   1) 每拍（默认 1 秒；App 设置页开了 2 秒省电档时 2 秒，见 files/rate.txt）读一次
+#      `dumpsys SurfaceFlinger --timestats -dump`，按包名匹配出帧的 SurfaceView 图层，
+#      挑出这一拍还在出帧的那个，对 totalFrames 做差分，用 /proc/uptime 的毫秒时间算速率
+#   2) 结果写给浮层 App（共享文件），同时每拍追加一行 CSV 便于事后复盘
 #
 # 1.8.10：采集热路径减负（不改采样语义）——mksh 内建 echo / rename 代替外部 printf / mv，
 # umask 022 免每拍 chmod，awk 预过滤非图层行，dump 直接进 awk 管道（不再落 /data 文件）。
@@ -96,8 +96,7 @@ TEMP_CPU_TYPES="cpuss-0 cpuss-1 cpuss-2 cpu-0-0 cpu-therm cpu-therm-0"
 TEMP_ROOT=${TEMP_ROOT:-/sys/class/thermal}
 # /proc 根：真机是 /proc，单测用假目录注入（导出即可覆盖），否则前台判断没法造多 pid 场景
 PROC_ROOT=${PROC_ROOT:-/proc}
-# 每 5 拍读一次：温度是慢变量，1 秒一次只是白开 5 倍的 cat
-TEMP_EVERY=5
+# 温度是慢变量：每 TEMP_EVERY 拍读一次（1 秒档 5 拍 ≈ 5 秒，2 秒档 3 拍 ≈ 6 秒；由 apply_rate 设定）
 # =====================
 
 D=/sdcard/Android/data/$APP_PKG/files
@@ -135,7 +134,30 @@ SLOG=/data/local/tmp/fpsd.log
 HIST=/data/local/tmp/fpsd-hist.txt
 # 1.8.16：timestats_select.awk 算完裁剪窗口先写这里，本拍合法读数成立后才 rename 提交到 HIST
 HISTT=/data/local/tmp/fpsd-hist.tmp
-HIST_MAX=10
+# 1.8.20 省电档（App 设置页写 files/rate.txt）：采样周期 RATE 秒，1 = 默认，2 = 省电（dump/解析次数减半）。
+# 下面所有原先按 1 秒写死的阈值统一由 apply_rate 按周期重算；热切换在读 collect.txt 的同一个
+# 5 秒检查点检查（见主循环），切换时保留 SNAP/prevt 基线、清直方图窗口与连续零帧计数。
+RATEFILE="$D/rate.txt"
+RATE=1
+apply_rate() {
+  PERIOD_MS=$((RATE * 1000))
+  if [ "$RATE" -ge 2 ]; then
+    # 2 秒档：正常拍距 2 秒，漏一拍约 4 秒。上限放宽到 7000ms，否则偶发卡顿/漏拍会被整拍丢弃。
+    CALC_MAX_MS=7000
+    RESUME_MS=5000
+    HIST_MAX=5          # 5 拍 × 2 秒 = 10 秒窗口，与 1 秒档 10 拍等长
+    ZEROS_LIMIT=2       # 连续 2 拍零帧 ≈ 4 秒（1 秒档 3 拍）
+    NOLAYER_LIMIT=15    # 15 拍 ≈ 30 秒（1 秒档 30 拍）
+    TEMP_EVERY=3        # 3 拍 ≈ 6 秒读一次温度（1 秒档 5 拍 ≈ 5 秒）
+  else
+    CALC_MAX_MS=4000
+    RESUME_MS=3000
+    HIST_MAX=10
+    ZEROS_LIMIT=3
+    NOLAYER_LIMIT=30
+    TEMP_EVERY=5
+  fi
+}
 # 单实例自检用的 pid 文件
 PIDF=/data/local/tmp/fpsd.pid
 # 1.8.15：TimeStats 归属标记。本进程 -enable 成功（ts_owned=1）时建，-disable 成功后删。
@@ -236,7 +258,7 @@ update_zeros() {
 # 入参：$1=帧差 d  $2=耗时毫秒 t  $3=上一拍分桶 pb  $4=本拍分桶 cb
 #       $5=可选：cb 为空时直接采用的刷新率（原 -v hz= 口径，单测用；生产路径不传）
 # 结果放全局 cal（"<fps> <note> <hz>"），输入不合理时 cal 为空串（与 awk 无输出等价）：
-#   - t 不在 400–4000ms、d 非数字/负数、舍入后 fps>180 都算脏数据丢弃
+#   - t 不在 400–CALC_MAX_MS（1 秒档 4000，2 秒档 7000）、d 非数字/负数、舍入后 fps>180 都算脏数据丢弃
 #   - cb 非空时 hz 取"本窗口内有新增帧的最高刷新率"：帧数没变的高刷桶说明这段时间其实跑在低刷上
 #   - 0–4 帧记 stall；fps>hz 时钳制到 hz 并记 clamp
 # 用前缀 _cfd_ 的全局变量而不用 local：fpsd.sh 要满足 shellcheck -s sh（POSIX 无 local）。
@@ -245,7 +267,9 @@ calc_fps_delta() {
   _cfd_d=$1; _cfd_t=$2; _cfd_pb=$3; _cfd_cb=$4
   case "$_cfd_d" in ''|*[!0-9]*) return 0 ;; esac
   case "$_cfd_t" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$_cfd_t" -ge 400 ] && [ "$_cfd_t" -le 4000 ] || return 0
+  # 单测会把本函数抠出来在子 shell 里跑，CALC_MAX_MS 未定义时按 1 秒档默认值
+  _cfd_max=${CALC_MAX_MS:-4000}
+  [ "$_cfd_t" -ge 400 ] && [ "$_cfd_t" -le "$_cfd_max" ] || return 0
   [ "$_cfd_d" -ge 0 ] || return 0
   # 原 awk 的 int(d*1000/t + 0.5)，对非负整数等价于 (d*1000 + t/2)/t（t 奇偶都一致）
   _cfd_fps=$(( (_cfd_d * 1000 + _cfd_t / 2) / _cfd_t ))
@@ -559,7 +583,7 @@ TEMP_KIND=""
 TEMP_OTHER_ZONE=""
 TEMP_OTHER_KIND=""
 # 电池 thermal 节点存在但读数无效的 ROM：dumpsys battery 也会失败。失败后缓存"电池不可用"，
-# 退避这么多拍再重试（read_temp 每 TEMP_EVERY=5 拍调一次，10Hz 下约 0.5s/次，120 次约 60s）。
+# 退避这么多拍再重试（read_temp 每 TEMP_EVERY 拍调一次：1 秒档 5 拍 ≈ 5 秒/次，2 秒档 3 拍 ≈ 6 秒/次；120 次约 10–12 分钟）。
 TEMP_DS_SKIP=0
 
 # thermal 白名单一个都没命中时的兜底：问 battery service。
@@ -1199,6 +1223,12 @@ chmod 644 "$VER" 2>/dev/null
 # 1.8.7-C：启动不再无条件 -enable。空闲期（没进过游戏）TimeStats 保持关闭，
 # 只有确认进入目标游戏（或首轮探测失败回退试采样）时才在 stats_enable 里开启并清零。
 nolayer=0
+# 1.8.20 采样周期：启动读一次 rate.txt（2 = 2 秒省电档，其余一律 1 秒），运行中在 5 秒检查点热切换
+case "$(tr -d '\r' < "$RATEFILE" 2>/dev/null)" in
+  2) RATE=2 ;;
+  *) RATE=1 ;;
+esac
+apply_rate
 now_ms; tick=$ms_now
 # 上一轮留下的快照不能当基线：进程刚重启，计数与时间都对不上
 rm -f "$SNAP"
@@ -1231,6 +1261,21 @@ while true; do
         echo "$(date +%T) collect=off，停止采集；TimeStats -disable 失败 rc=$ts_disable_rc（cleanup 再试一次）" >> "$SLOG"
       fi
       exit 0
+    fi
+    # 1.8.20 省电档热切换：与 collect.txt 共用 5 秒检查点。rate.txt 只认 "2"，其余（含缺失/非法）按 1 秒。
+    _rt=$(tr -d '\r' < "$RATEFILE" 2>/dev/null)
+    case "$_rt" in 2) _rt=2 ;; *) _rt=1 ;; esac
+    if [ "$_rt" != "$RATE" ]; then
+      RATE=$_rt
+      apply_rate
+      # 切换时保留 SNAP/prevt 基线（下一拍按实际经过时间继续算，正常 1→2 为 1 秒、2→1 为 2 秒，
+      # 都在放宽后的范围内，不会丢样本）；直方图窗口混着两种节拍会污染 P95/卡顿基线，和连续零帧
+      # 计数一起清掉；锚点从当前时刻重排，否则会按旧周期连追若干拍。
+      rm -f "$HIST" "$HISTT" 2>/dev/null
+      hist_id=""
+      zeros=0
+      tick=$now
+      echo "$(date +%T) 采样周期切换为 ${RATE} 秒（rate.txt）" >> "$SLOG"
     fi
   fi
 
@@ -1559,7 +1604,7 @@ while true; do
       # 可能整段落在两次探针之间，那时帧差同样跨了空档。stall 不在此列——那是"确实在前台
       # 却不出帧"，是真凭据，不能被冒充成一次切屏。
       csv_note=$note
-      if [ "$just_resumed" = "1" ] || { [ "$t" -gt 3000 ] && [ "$note" != stall ]; }; then
+      if [ "$just_resumed" = "1" ] || { [ "$t" -gt "${RESUME_MS:-3000}" ] && [ "$note" != stall ]; }; then
         csv_note=resume; ip95="-"; jpct="-"; jcol=""
       fi
       # 落盘放在 P95 之后：读数是 "<fps> <hz> <帧间隔P95> <卡顿%> <温度℃> <温度来源>"。
@@ -1605,14 +1650,14 @@ while true; do
     # 以前这里完全静默，浮层只是"不显示"，看不出卡在哪。30 拍记一条并顺手再开一次。
     nolayer=$((nolayer + 1))
     st_nolayer=$((st_nolayer + 1))
-    if [ $((nolayer % 30)) -eq 0 ]; then
+    if [ $((nolayer % ${NOLAYER_LIMIT:-30})) -eq 0 ]; then
       echo "$(date +%T) 前台是 ${fg_pkg:-$PKG_DEFAULT} 但 timestats 里没有它的 SurfaceView（已连续 ${nolayer} 拍），重新 -enable" >> "$SLOG"
       ts_reenable
     fi
   fi
 
-  # 连续 3 秒零帧：可能锁在不出帧的图层上，或计数器冻结，下一轮重建基线
-  if [ "$zeros" -ge 3 ]; then need_clear=1; zeros=0; fi
+  # 连续零帧存疑：可能锁在不出帧的图层上，或计数器冻结，下一轮重建基线（1 秒档 3 拍 ≈ 3 秒，2 秒档 2 拍 ≈ 4 秒）
+  if [ "$zeros" -ge "${ZEROS_LIMIT:-3}" ]; then need_clear=1; zeros=0; fi
   else
     # 坏拍（超时/失败/截断）：与无效采样同口径清连续零帧计数，SNAP/HIST/prevt/previd 基线原样保留
     update_zeros ""
@@ -1631,12 +1676,12 @@ while true; do
   [ "$_cyc" -gt "$st_cyc_max" ] && st_cyc_max=$_cyc
   st_cyc_sum=$((st_cyc_sum + _cyc))
 
-  # 固定 1 秒节拍用绝对锚点推进，而不是"每轮补差额"：补差额会把每轮的 fork/sleep
-  # 开销（约 50–60ms）累加进去，实测周期变成 1.06 秒，约 18 秒就越过一个整秒，
-  # CSV 里表现为规律性缺一条。锚点法不受单轮开销影响，落过的整秒直接跳过、不补拍。
-  tick=$((tick + 1000))
+  # 固定周期（1 秒档 1000ms、2 秒档 2000ms）节拍用绝对锚点推进，而不是"每轮补差额"：补差额会把每轮的 fork/sleep
+  # 开销（约 50–60ms）累加进去，实测 1 秒档周期变成 1.06 秒，约 18 秒就越过一个整秒，
+  # CSV 里表现为规律性缺一条、时间戳也不再逐秒连续。锚点法不受单轮开销影响，落过的周期直接跳过、不补拍。
+  tick=$((tick + PERIOD_MS))
   now_ms; cur=$ms_now
-  while [ "$tick" -le "$cur" ]; do tick=$((tick + 1000)); st_missed=$((st_missed + 1)); done
+  while [ "$tick" -le "$cur" ]; do tick=$((tick + PERIOD_MS)); st_missed=$((st_missed + 1)); done
   # 睡眠秒数用整数算术算到 0.01 秒，不再每拍 fork 一个 awk
   _d=$((tick - cur))
   _cs=$(( (_d + 5) / 10 ))

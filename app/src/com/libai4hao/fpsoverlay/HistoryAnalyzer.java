@@ -13,6 +13,27 @@ final class HistoryAnalyzer {
     private HistoryAnalyzer() { }
 
     /**
+     * 推断这段样本的采样周期（秒）：1 秒档或老 CSV（缺 mono_ms）返回 1，2 秒档返回 2。
+     * 用相邻样本 mono_ms 差值的中位数（10 秒以上的断档不参与），CSV 格式不变；
+     * 2 秒档下"缺一拍不算断"的阈值、覆盖秒数、卡顿秒数都按周期加权，否则完整率会显示约 50%、卡顿秒数少一半。
+     * 同一段里热切换过周期时按占多数的周期近似。
+     */
+    private static int periodSec(List<HistoryStore.Row> rows) {
+        int n = 0;
+        long[] d = new long[Math.max(1, rows.size())];
+        for (int i = 1; i < rows.size(); i++) {
+            long a = rows.get(i - 1).monoMs;
+            long b = rows.get(i).monoMs;
+            if (a < 0 || b < 0) continue;
+            long dm = b - a;
+            if (dm > 0 && dm < 10000) d[n++] = dm;
+        }
+        if (n == 0) return 1;
+        java.util.Arrays.sort(d, 0, n);
+        return d[n / 2] >= 1500 ? 2 : 1;
+    }
+
+    /**
      * 切局：`exit_game` / `switch` 收尾；相邻有效样本差 &gt; 30 秒断开；
      * 样本的 pkg 变了也断开（多包名时两款游戏连着玩，中间没有 exit_game）；
      * 一段连续前台会话内部还要按「局间大厅」（大厅/结算统一算大厅，见 splitLongOff）再拆成多局。
@@ -80,14 +101,16 @@ final class HistoryAnalyzer {
         List<List<HistoryStore.Row>> parts = new ArrayList<List<HistoryStore.Row>>();
         if (seg.isEmpty()) return parts;
         markCandidates(seg);
-        // 候选块 = 连续标 off 的行（缺一拍 ≤2 秒不算断）；合并相隔很近的块
+        // 候选块 = 连续标 off 的行（缺一拍不算断：间隔 ≤ 2×周期，1 秒档 2 秒、2 秒档 4 秒）；合并相隔很近的块
+        int period = periodSec(seg);
+        int gapMax = period * 2;
         List<int[]> zones = new ArrayList<int[]>();
         int i = 0;
         while (i < seg.size()) {
             if (!seg.get(i).off) { i++; continue; }
             int rs = i, re = i;
             while (re + 1 < seg.size() && seg.get(re + 1).off
-                    && seg.get(re + 1).sec - seg.get(re).sec <= 2) {
+                    && seg.get(re + 1).sec - seg.get(re).sec <= gapMax) {
                 re++;
             }
             if (!zones.isEmpty()) {
@@ -106,7 +129,7 @@ final class HistoryAnalyzer {
         int from = 0;
         boolean split = false;
         for (int[] z : zones) {
-            int span = seg.get(z[1]).sec - seg.get(z[0]).sec + 1;
+            int span = seg.get(z[1]).sec - seg.get(z[0]).sec + period;
             if (span < HistoryStore.OFF_SPLIT_SEC) continue;
             split = true;
             if (z[0] > from) {
@@ -130,6 +153,9 @@ final class HistoryAnalyzer {
         // 1.8.7-C 采集完整率 / 异常：按 v4 的 mono_ms/session 与 note 统计；
         // 老文件缺这两列（-1 / 空串）时只统计 note 和缺失秒，不误报重启/改时。
         int uniqueSecs = 0, stallSec = 0, resumeCount = 0;
+        // 采样周期（1 或 2 秒）：2 秒档每行代表 2 秒，覆盖/卡顿秒数与"缺一拍"间隔都要按周期加权
+        int period = periodSec(rows);
+        int gapMax = period * 2;
         int sessionRestarts = 0, deviceReboots = 0, clockAdjusts = 0;
         int lastSampleSec = -1, prevTod = -1;
         long prevMono = -1;
@@ -141,8 +167,8 @@ final class HistoryAnalyzer {
             if (r.dropped >= 0) dropped += r.dropped;
             if (r.intervalP95 > maxIp) maxIp = r.intervalP95;
             if (pkg.length() == 0 && r.pkg != null && r.pkg.length() > 0) pkg = r.pkg;
-            if (r.sec != lastSampleSec) { uniqueSecs++; lastSampleSec = r.sec; }
-            if ("stall".equals(r.note)) stallSec++;
+            if (r.sec != lastSampleSec) { uniqueSecs += period; lastSampleSec = r.sec; }
+            if ("stall".equals(r.note)) stallSec += period;
             if ("resume".equals(r.note)) resumeCount++;
             if (prevTod >= 0) {
                 boolean rebooted = false;
@@ -186,7 +212,7 @@ final class HistoryAnalyzer {
                 offEnd = r.sec;
             } else {
                 if (offStart >= 0) {
-                    offSecs += offEnd - offStart + 1;
+                    offSecs += offEnd - offStart + period;
                     offStart = -1;
                 }
                 gameN++;
@@ -194,7 +220,7 @@ final class HistoryAnalyzer {
                 if (r.fps < gameMin) gameMin = r.fps;
             }
         }
-        if (offStart >= 0) offSecs += offEnd - offStart + 1;
+        if (offStart >= 0) offSecs += offEnd - offStart + period;
         double fgAvg = (double) sum / rows.size();
         // gameN 理论上不会为 0（markOff 的候选线是 P90 的一半，最高那一档样本永远不是大厅）；
         // 真出现全被标大厅的极端数据时退回前台口径，不给 NaN / 0。
@@ -205,12 +231,12 @@ final class HistoryAnalyzer {
             if (!isLow(rows.get(i), lowTh)) { i++; continue; }
             int j = i;
             while (j + 1 < rows.size() && isLow(rows.get(j + 1), lowTh)
-                    && rows.get(j + 1).sec - rows.get(j).sec <= 2) {   // 缺一拍不算断，与 markOff 一致
+                    && rows.get(j + 1).sec - rows.get(j).sec <= gapMax) {   // 缺一拍不算断，与 markOff 一致
                 j++;
             }
             HistoryStore.Row a = rows.get(i);
             HistoryStore.Row z = rows.get(j);
-            int seconds = z.sec - a.sec + 1;
+            int seconds = z.sec - a.sec + period;
             int minFps = Integer.MAX_VALUE, segJank = 0;
             for (int k = i; k <= j; k++) {
                 HistoryStore.Row r = rows.get(k);
@@ -227,7 +253,7 @@ final class HistoryAnalyzer {
         }
         HistoryStore.Row first = rows.get(0);
         HistoryStore.Row last = rows.get(rows.size() - 1);
-        int durationSec = last.sec - first.sec + 1;
+        int durationSec = last.sec - first.sec + period;
         int missingSec = durationSec - uniqueSecs;
         if (missingSec < 0) missingSec = 0;
         return new HistoryStore.Session(date, pkg, first.sec, last.sec, first.time, last.time,
@@ -242,12 +268,15 @@ final class HistoryAnalyzer {
      * 大厅 / 结算在整段前台会话里统一按「大厅」处理：把连续 ≥{@link HistoryStore#OFF_MIN_SEC} 秒、
      * 帧率不高于本段 P90 的 {@link HistoryStore#OFF_FPS_RATIO}、且刷新率不高于本段基准刷新率（P90）的
      * {@link HistoryStore#OFF_HZ_RATIO} 的候选段全部标 off（仅 splitLongOff 用来识别局间大厅）。
-     * 缺一拍不算断（相邻行差 ≤2 秒）：真机约 1 秒一拍，dumpsys 慢的那秒会整拍丢失，
+     * 缺一拍不算断（相邻行差 ≤2×周期：1 秒档 2 秒、2 秒档 4 秒）：真机约 1 秒一拍，dumpsys 慢的那秒会整拍丢失，
      * 按 ≤1 秒算会把一段长大厅切碎成过不了 5 秒门槛的碎片（2026-12-12 真机踩过）。
      * 刷新率数据缺失（hz=0）的秒不参与。
      */
     private static void markCandidates(List<HistoryStore.Row> rows) {
         for (HistoryStore.Row r : rows) r.off = false;
+        if (rows.isEmpty()) return;
+        int period = periodSec(rows);
+        int gapMax = period * 2;
         int refFps = p90(rows, false);
         int refHz = baseHz(rows);
         if (refFps <= 0 || refHz <= 0) return;
@@ -256,10 +285,10 @@ final class HistoryAnalyzer {
             if (!offCandidate(rows.get(i), refFps, refHz)) { i++; continue; }
             int j = i;
             while (j + 1 < rows.size() && offCandidate(rows.get(j + 1), refFps, refHz)
-                    && rows.get(j + 1).sec - rows.get(j).sec <= 2) {
+                    && rows.get(j + 1).sec - rows.get(j).sec <= gapMax) {
                 j++;
             }
-            if (rows.get(j).sec - rows.get(i).sec + 1 >= HistoryStore.OFF_MIN_SEC) {
+            if (rows.get(j).sec - rows.get(i).sec + period >= HistoryStore.OFF_MIN_SEC) {
                 for (int k = i; k <= j; k++) rows.get(k).off = true;
             }
             i = j + 1;
@@ -283,6 +312,8 @@ final class HistoryAnalyzer {
         // 切局前会在整段会话上先标一次，拆出的子局要按自己的 P90 重标：先清掉旧标记
         for (HistoryStore.Row r : rows) r.off = false;
         if (rows.isEmpty()) return;
+        int period = periodSec(rows);
+        int gapMax = period * 2;
         int refFps = p90(rows, false);
         int refHz = baseHz(rows);
         if (refFps <= 0 || refHz <= 0) return;
@@ -290,10 +321,10 @@ final class HistoryAnalyzer {
         if (offCandidate(rows.get(0), refFps, refHz)) {
             int j = 0;
             while (j + 1 < rows.size() && offCandidate(rows.get(j + 1), refFps, refHz)
-                    && rows.get(j + 1).sec - rows.get(j).sec <= 2) {
+                    && rows.get(j + 1).sec - rows.get(j).sec <= gapMax) {
                 j++;
             }
-            if (rows.get(j).sec - rows.get(0).sec + 1 >= HistoryStore.OFF_MIN_SEC) {
+            if (rows.get(j).sec - rows.get(0).sec + period >= HistoryStore.OFF_MIN_SEC) {
                 for (int k = 0; k <= j; k++) rows.get(k).off = true;
             }
         }
@@ -302,10 +333,10 @@ final class HistoryAnalyzer {
         if (offCandidate(rows.get(last), refFps, refHz)) {
             int i = last;
             while (i - 1 >= 0 && offCandidate(rows.get(i - 1), refFps, refHz)
-                    && rows.get(i).sec - rows.get(i - 1).sec <= 2) {
+                    && rows.get(i).sec - rows.get(i - 1).sec <= gapMax) {
                 i--;
             }
-            if (rows.get(last).sec - rows.get(i).sec + 1 >= HistoryStore.OFF_MIN_SEC) {
+            if (rows.get(last).sec - rows.get(i).sec + period >= HistoryStore.OFF_MIN_SEC) {
                 for (int k = i; k <= last; k++) rows.get(k).off = true;
             }
         }

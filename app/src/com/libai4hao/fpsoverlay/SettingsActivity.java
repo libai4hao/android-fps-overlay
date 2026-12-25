@@ -63,6 +63,8 @@ public class SettingsActivity extends Activity {
 
     private LinearLayout grid;
     private LinearLayout modeRow;
+    /** 采样间隔（1 秒 / 2 秒省电档）按钮行，随 rate.txt 重画 */
+    private LinearLayout rateRow;
     private LinearLayout statusBox;
     /** 「停止采集 / 恢复采集」按钮：文案随 collect.txt 变 */
     private TextView collectBtn;
@@ -87,6 +89,8 @@ public class SettingsActivity extends Activity {
     private static final class Snap {
         String pos;
         boolean collectOff;
+        /** 采样周期（秒）：1 默认 / 2 省电档（rate.txt） */
+        int rate;
         String mode;
         boolean collecting;
         long beat;
@@ -314,6 +318,16 @@ public class SettingsActivity extends Activity {
             }
         });
         colCard.addView(collectBtn);
+        // 采样间隔：默认 1 秒一拍；2 秒省电档把 dumpsys SurfaceFlinger dump 与解析次数减半。
+        // 写 rate.txt 后采集脚本在 5 秒检查点内热切换（保留基线、清直方图窗口），不用重启采集。
+        TextView rdesc = tv("采样间隔：默认 1 秒一拍；「2 秒省电档」把采集的 dump / 解析次数减半"
+                + "（按约 11% 单核估算降到 5–6%），代价是浮层数字刷新慢一倍、短时掉帧会被平均掉一部分。"
+                + "切换后 5 秒内生效，不用重启采集；历史统计自动按周期换算。", 12, C_DIM, false);
+        rdesc.setPadding(0, dp(10), 0, dp(6));
+        colCard.addView(rdesc);
+        rateRow = new LinearLayout(this);
+        rateRow.setOrientation(LinearLayout.HORIZONTAL);
+        colCard.addView(rateRow);
         body.addView(colCard);
 
         // ---- 免电脑启动：脚本随 APK 带，Shizuku 负责把它放到 /data/local/tmp 并起守护
@@ -429,6 +443,7 @@ public class SettingsActivity extends Activity {
         Snap s = new Snap();
         s.pos = repo.readPos();
         s.collectOff = "off".equals(repo.readCollect());
+        s.rate = repo.readRate();
         s.mode = repo.readMode();
         s.collecting = HistorySource.collecting(this);
         s.beat = repo.readOverlayBeat();
@@ -445,6 +460,27 @@ public class SettingsActivity extends Activity {
         curPos = s.pos;
         curCollectOff = s.collectOff;
         refreshCollect(s.collectOff);
+        // 采样间隔：1 秒 / 2 秒省电档，写 rate.txt，与显示形态同一套"点一下即生效"
+        if (rateRow != null) {
+            rateRow.removeAllViews();
+            int[] rates = new int[]{1, 2};
+            String[] rlabels = new String[]{"1 秒", "2 秒省电"};
+            for (int i = 0; i < rates.length; i++) {
+                final int rate = rates[i];
+                boolean on = rate == s.rate;
+                TextView t = btn(rlabels[i] + (on ? " ✓" : ""), C_TEXT, on ? C_ACCENT_BG_SEL : C_NEUTRAL_BG,
+                        new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                writeRate(rate);
+                                refresh();
+                            }
+                        });
+                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+                p.rightMargin = dp(6);
+                rateRow.addView(t, p);
+            }
+        }
         grid.removeAllViews();
         LinearLayout row = null;
         for (int i = 0; i < items.length; i++) {
@@ -939,6 +975,23 @@ public class SettingsActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
                             Toast.makeText(SettingsActivity.this, "显示形态没保存成功（重启后可能失效）",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /** 写 rate.txt（采样间隔）就算生效：采集脚本在 5 秒检查点内热切换，不重启采集 */
+    private void writeRate(int rate) {
+        final int r = rate;
+        io.execute(new Runnable() {
+            @Override public void run() {
+                if (!repo.writeRate(r)) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(SettingsActivity.this, "采样间隔没保存成功（沿用原设置）",
                                     Toast.LENGTH_LONG).show();
                         }
                     });

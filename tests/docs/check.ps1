@@ -606,11 +606,11 @@ Check '发布证书指纹写死（与文档一致）+ 历史回拨按文件内�
 # 文档、纯函数、两个界面、汇总表头五处必须说同一套话。
 $hsStatsSrc = $hsSrc + "`n" + (Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryAnalyzer.java')
 $histStatsOk = ($hsStatsSrc -match 'double fgAvg') -and ($hsStatsSrc -match 'gameN\+\+') -and
-               ($hsStatsSrc -match 'offEnd - offStart \+ 1') -and
-               ($hsStatsSrc -match 'durationSec = last\.sec - first\.sec \+ 1') -and
+               ($hsStatsSrc -match 'offEnd - offStart \+ period') -and
+               ($hsStatsSrc -match 'durationSec = last\.sec - first\.sec \+ period') -and
                ($hsStatsSrc -match 'this\.fgAvgFps = fgAvgFps') -and ($hsStatsSrc -match 'this\.gameFrames = gameFrames') -and
                ($dataFmt.Contains('对局平均')) -and ($dataFmt.Contains('前台平均')) -and ($dataFmt.Contains('大厅时长')) -and
-               ($dataFmt -match '末秒 − 首秒 \+ 1')
+               ($dataFmt -match '末秒 − 首秒 \+ 周期')
 $sessSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/SessionActivity.java'
 $histUiSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/HistoryActivity.java'
 $histUiOk = ($sessSrc.Contains('对局平均帧率')) -and ($sessSrc.Contains('对局最低帧率')) -and

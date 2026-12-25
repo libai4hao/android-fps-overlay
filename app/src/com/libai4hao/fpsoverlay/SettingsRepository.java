@@ -44,6 +44,16 @@ final class SettingsRepository {
         return PosFile.save(dataDir, "collect.txt", value) == PosFile.Result.OK;
     }
 
+    /** rate.txt：采样周期（秒）。"2" = 2 秒省电档；其余（含缺失 / 非法 / 老脚本不认）一律按 1 秒。 */
+    int readRate() {
+        String s = OverlayReader.readFirstLine(new File(dataDir, "rate.txt"));
+        return "2".equals(s == null ? "" : s.trim()) ? 2 : 1;
+    }
+
+    boolean writeRate(int rate) {
+        return PosFile.save(dataDir, "rate.txt", rate == 2 ? "2" : "1") == PosFile.Result.OK;
+    }
+
     /** mode.txt：minimal（默认，读不到时也按它）/ standard / chart；老值 compact 折成 standard */
     String readMode() {
         String s = OverlayReader.readFirstLine(new File(dataDir, "mode.txt"));

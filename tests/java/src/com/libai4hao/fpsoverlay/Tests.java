@@ -992,6 +992,44 @@ public final class Tests {
         eq("history/clean_completeness", 100, one.completenessPct());
         eq("history/clean_anomaly_text", "无", HistoryStore.anomalyText(one));
         eq("history/clean_no_issue", Boolean.FALSE, Boolean.valueOf(one.hasCollectionIssue()));
+
+        // 1.8.20 2 秒省电档：mono_ms 差值中位数推断周期 = 2，覆盖/卡顿秒数按周期加权、缺一拍阈值放宽到 4 秒
+        List<String> p2 = Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:00,120,120,120.0,ok,0,0,16,20,p.g,1000000,s1",
+                "10:00:02,0,0,-,stall,0,0,0,0,p.g,1002000,s1",
+                "10:00:04,120,120,120.0,ok,0,0,16,20,p.g,1004000,s1",
+                "10:00:06,120,120,120.0,ok,0,0,16,20,p.g,1006000,s1",
+                "10:00:08,120,120,120.0,ok,0,0,16,20,p.g,1008000,s1");
+        one = HistoryStore.sessions("20261221", HistoryStore.parse(p2)).get(0);
+        eq("history/rate2_missing", 0, one.missingSec);
+        eq("history/rate2_completeness", 100, one.completenessPct());
+        eq("history/rate2_stall_weighted", 2, one.stallSec);
+        eq("history/rate2_anomaly_text", "零帧 2s", HistoryStore.anomalyText(one));
+
+        // 2 秒档缺一拍（间隔 4 秒）：按周期计缺失 2 秒 → 完整率 80%（不是按行数算成 75% 或 50%）
+        List<String> p2miss = Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:00,120,120,120.0,ok,0,0,16,20,p.g,1000000,s1",
+                "10:00:02,120,120,120.0,ok,0,0,16,20,p.g,1002000,s1",
+                "10:00:06,120,120,120.0,ok,0,0,16,20,p.g,1006000,s1",
+                "10:00:08,120,120,120.0,ok,0,0,16,20,p.g,1008000,s1");
+        one = HistoryStore.sessions("20261221", HistoryStore.parse(p2miss)).get(0);
+        eq("history/rate2_miss_gap_missing", 2, one.missingSec);
+        eq("history/rate2_miss_gap_pct", 80, one.completenessPct());
+
+        // 2 秒档局尾大厅：3 拍 30fps/60Hz 跨 6 秒（≥5 秒）才算大厅，大厅时长按周期加权为 6 秒
+        List<String> p2off = Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:00,120,120,120.0,ok,0,0,16,20,p.g,1000000,s1",
+                "10:00:02,120,120,120.0,ok,0,0,16,20,p.g,1002000,s1",
+                "10:00:04,120,120,120.0,ok,0,0,16,20,p.g,1004000,s1",
+                "10:00:06,30,60,30.0,ok,0,0,33,33,p.g,1006000,s1",
+                "10:00:08,30,60,30.0,ok,0,0,33,33,p.g,1008000,s1",
+                "10:00:10,30,60,30.0,ok,0,0,33,33,p.g,1010000,s1");
+        one = HistoryStore.sessions("20261221", HistoryStore.parse(p2off)).get(0);
+        eq("history/rate2_off_seconds", 6, one.offSeconds);
+        eq("history/rate2_off_duration", 12, one.durationSec);
     }
 
     /** 应用内更新：标签 → 版本、版本比较边界、sha256 校验和解析、大小格式 */
@@ -1232,6 +1270,13 @@ public final class Tests {
         eq("settingsRepo/collect_off", "off", repo.readCollect());
         ok("settingsRepo/write_collect_on", repo.writeCollect("on"));
         eq("settingsRepo/collect_on", "on", repo.readCollect());
+        eq("settingsRepo/rate_missing_1", 1, repo.readRate());
+        ok("settingsRepo/write_rate_2", repo.writeRate(2));
+        eq("settingsRepo/rate_2", 2, repo.readRate());
+        ok("settingsRepo/write_rate_1", repo.writeRate(1));
+        eq("settingsRepo/rate_1", 1, repo.readRate());
+        write(new File(data, "rate.txt"), "3\n");
+        eq("settingsRepo/rate_invalid_1", 1, repo.readRate());
         ok("settingsRepo/write_mode_chart", repo.writeMode("chart"));
         eq("settingsRepo/mode_chart", Reading.MODE_CHART, repo.readMode());
         ok("settingsRepo/write_mode_compact", repo.writeMode("compact"));
