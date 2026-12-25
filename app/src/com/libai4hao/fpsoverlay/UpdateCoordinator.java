@@ -57,10 +57,24 @@ final class UpdateCoordinator {
 
     /** startCheck 后台线程拿到检查失败后的迁移：有已下载新包仍可安装，否则报错 */
     static Outcome afterCheckFailure(String err, boolean hasCached, String cached) {
+        return afterCheckFailure(err, hasCached, cached, false);
+    }
+
+    /** 1.8.20：cachedBlocked 时已下载的 APK 签名校验被拒，检查失败也不能回退成可安装 */
+    static Outcome afterCheckFailure(String err, boolean hasCached, String cached, boolean cachedBlocked) {
+        if (hasCached && cachedBlocked) {
+            return new Outcome(BLOCKED,
+                    "检查失败：" + err + "；已下载的 " + cached + " 安装包签名校验未通过，不能安装", cached, false);
+        }
         if (hasCached) {
             return new Outcome(DOWNLOADED, "检查失败：" + err + "；已下载的 " + cached + " 仍可安装", cached, false);
         }
         return new Outcome(ERROR, "检查失败：" + err, null, false);
+    }
+
+    /** #10：setUpdateState(CHECKING) 会覆盖 BLOCKED，必须在切状态前捕获被拒缓存标记 */
+    static boolean isCachedBlocked(int state, String cur, String cached) {
+        return state == BLOCKED && cached != null && cached.length() > 0 && cached.equals(cur);
     }
 
     /**

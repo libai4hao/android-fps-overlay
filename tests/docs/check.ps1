@@ -725,23 +725,37 @@ $anchorOk = ($svcNode -match 'android:exported="true"') -and
 $guardSrc = Read-Text 'scripts/fpsd_guard.sh'
 $gSvcOk = ($guardSrc -match 'am start-foreground-service') -and
           ($guardSrc -match 'start_overlay_service')
-# 唯一允许直接拉 MainActivity 的位置：进程缺失且不在对局（reading_active 为假）的 else 兜底
-$amStartCount = ([regex]::Matches($guardSrc, 'am start -n \$APP_PKG/\.MainActivity')).Count
+$wakeSrc = Read-Text 'app/src/com/libai4hao/fpsoverlay/WakeActivity.java'
+$wakeNode = [regex]::Match($manifestSrc, '(?s)<activity\s+android:name="\.WakeActivity".*?/>').Value
+$wakeOk = ($wakeNode -match 'android:exported="true"') -and
+          ($wakeNode -match 'android:permission="android\.permission\.DUMP"') -and
+          ($wakeSrc -match 'startForegroundService\(') -and ($wakeSrc -match 'finish\(\)')
+# 唯一允许直接拉 Activity 的位置：进程缺失且不在对局（reading_active 为假）的 else 兜底，
+# 且必须走 DUMP 权限保护的透明 WakeActivity，不再是 MainActivity
+$amStartCount = ([regex]::Matches($guardSrc, 'am start -n \$APP_PKG/\.WakeActivity')).Count
 $gNoStealOk = ($amStartCount -eq 1) -and
-              ($guardSrc -match '(?s)elif reading_active; then.*?else.*?am start -n \$APP_PKG/\.MainActivity')
+              ($guardSrc -match '(?s)elif reading_active; then.*?else.*?am start -n \$APP_PKG/\.WakeActivity') -and
+              ($guardSrc -notmatch '\.MainActivity')
 # start-mobile 只在旧版本服务未导出的错误特征下才回退静默 Activity，其它失败不得拉界面
 $smSrc = Read-Text 'tools/start-mobile.ps1'
 $androidDevSrc = Read-Text 'tools/lib/AndroidDevice.ps1'
 $smOk = ($androidDevSrc -match 'not exported\|Permission Denial\|SecurityException\|Requires permission') -and
         ($smSrc -match 'Resolve-OverlayServiceStart') -and
-        ($smSrc -match '不退回静默 Activity')
+        ($smSrc -match '不退回 WakeActivity') -and
+        ($smSrc -match '\.WakeActivity')
 # verify-device 不是对局中链路：前台服务因冻结失败（输出为空或报错）时必须回退静默 Activity 解冻
 $vdSrc = Read-Text 'tools/verify-device.ps1'
 $vdOk = ($vdSrc -match 'if \(-not \$out -or \$out -match') -and
-        ($vdSrc -match 'MainActivity --ez silent true')
+        ($vdSrc -match '\.WakeActivity') -and
+        ($vdSrc -notmatch 'MainActivity --ez silent true')
+# 安装/位置恢复链同样走 WakeActivity，不得再以 MainActivity 当命令通道
+$installSrc = Read-Text 'tools/install-apk.ps1'
+$wakeCallersOk = ($installSrc -match '\.WakeActivity') -and
+                 ($installSrc -notmatch 'MainActivity --ez silent true') -and
+                  ($wakeSrc -notmatch 'getIntent|getStringExtra|WAKE_ACTION|--es |pos=')
 Check '不抢焦点防冻结（1.8.4）：OverlayService 导出+DUMP、无读数可见占位，guard 对局中不拉界面' `
-    ($anchorOk -and $gSvcOk -and $gNoStealOk -and $smOk -and $vdOk) `
-    "导出+DUMP=$($svcNode -match 'android:exported="true"') 占位=$($svc -match 'setCompactWindow') 几何同步重试=$layoutOk guard服务=$gSvcOk amStart次数=$amStartCount start-mobile回退=$smOk verify-device解冻回退=$vdOk"
+    ($anchorOk -and $gSvcOk -and $gNoStealOk -and $smOk -and $vdOk -and $wakeOk -and $wakeCallersOk) `
+    "导出+DUMP=$($svcNode -match 'android:exported="true"') 占位=$($svc -match 'setCompactWindow') 几何同步重试=$layoutOk guard服务=$gSvcOk amStart次数=$amStartCount start-mobile回退=$smOk verify-device解冻回退=$vdOk WakeActivity=$wakeOk 调用方=$wakeCallersOk"
 
 # ---------- 39 1.8.7-C：TimeStats 生命周期 / CSV v4 / 历史完整率 / 单线程加载 ----------
 # 生命周期：启动不无条件 -enable；进入/切换/首轮探测失败回退才 stats_enable（-enable+-clear）；

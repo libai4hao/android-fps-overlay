@@ -223,7 +223,7 @@ pwsh -File tools\publish-lanzou.ps1 -Tag v1.4.8            # 正式上传并回�
 
 对外只暴露以下入口：
 
-- `MainActivity`：launcher 入口（普通打开转历史页）与 `--ez silent` 静默拉起；**不接受位置命令**（1.7.11 起）；
+- `MainActivity`：纯 launcher 入口（普通打开转历史页）；**不接受位置命令或静默参数**（1.7.11 / 1.8.20 起）；`WakeActivity` 是挂 `DUMP` 权限的透明解冻入口，仅供 adb shell/root 拉起 `OverlayService`；
 - `OverlayService`（1.8.4 起）：`exported=true` 但挂 `android:permission="android.permission.DUMP"`，只有 shell/root 能 `am start-foreground-service` 直接拉起（进程已冻结时 ColorOS 会拒绝，靠 App 侧 1×1 可见窗口占位防冻结），不经过 Activity、不抢焦点；无额外 extra 时幂等返回 `START_STICKY`，不改变位置/状态；
 - `WakeReceiver`：给 adb 用的唤醒 / 命令广播（`--es pos off` 等）。manifest 上挂 `android:permission="android.permission.DUMP"`——这是 signature|privileged 权限，只有 shell/root 持有，普通应用发不进来，所以它不能被第三方应用用来唤醒浮层或改位置；`pos` 值还会过白名单（六个位置 + `off`，与设置页、`install-apk.ps1` 同一套，1.8.2 起），白名单之外的值只记一条警告、不落盘；
 - `ShizukuProvider`（1.6.0 起）：Shizuku 客户端握手用的 provider，`exported=true` 但挂着 `android.permission.INTERACT_ACROSS_USERS_FULL`（signature|privileged），只有系统与 Shizuku 的 shell 进程够得着；它只做 binder 握手，不读也不写任何数据；

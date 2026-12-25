@@ -28,7 +28,7 @@ final class OverlayLifecycle {
         SKIP_OFF,                    // pos=off：用户显式关闭，不拉起
         START_SERVICE_FOCUSLESS,     // 无焦点启动前台服务（对局中/冻结/失联统一走这里）
         WAIT_RETRY_GAP,              // 距上次尝试不足 SERVICE_RETRY_GAP，退避
-        START_NON_GAME_RECOVERY,     // 进程不在且不在对局：先试服务，旧版再退回静默 Activity
+        START_NON_GAME_RECOVERY,     // 进程不在且不在对局：先试服务，旧版再退回 WakeActivity
         NOTHING,                     // 冻结但无读数：对局外无需动作
         STATE_UNKNOWN,               // 无 overlay.state（老版本 App）：不当作已死
         NONE,                        // 心跳新鲜：健康

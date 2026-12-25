@@ -189,7 +189,8 @@ public class SettingsActivity extends Activity {
             Shizuku.removeBinderReceivedListener(binderListener);
         } catch (Throwable ignored) { }
         if (updScreen != null && updScreen.get() == this) updScreen = null;
-        io.shutdownNow();
+        // 不中断正在写设置/文件的任务，避免设置写到一半被 InterruptException 打断
+        io.shutdown();
         super.onDestroy();
     }
 
@@ -284,6 +285,9 @@ public class SettingsActivity extends Activity {
         colCard.addView(cdesc);
         collectBtn = btn("停止采集", C_DANGER, C_DANGER_BG, new View.OnClickListener() {
             @Override public void onClick(View v) {
+                // 写 collect.txt 在后台线程，连点会按旧 curCollectOff 连写两次 off，按钮先禁用
+                if (!v.isEnabled()) return;
+                v.setEnabled(false);
                 final SettingsActivity self = SettingsActivity.this;
                 final boolean wasOff = curCollectOff;
                 final String next = wasOff ? "on" : "off";
@@ -292,6 +296,7 @@ public class SettingsActivity extends Activity {
                         final boolean ok = repo.writeCollect(next);
                         runOnUiThread(new Runnable() {
                             @Override public void run() {
+                                v.setEnabled(true);
                                 if (!ok) {
                                     Toast.makeText(self, "collect.txt 没写成功，采集状态没变",
                                             Toast.LENGTH_LONG).show();
@@ -773,6 +778,10 @@ public class SettingsActivity extends Activity {
         }
         updCancel = false;
         updRelease = null;
+        // #10：setUpdateState(CHECKING) 会覆盖 UPD_BLOCKED，先记下被签名拒的缓存版本，
+        // 后台线程拿到 downloadedVersion 后再比对，避免重新检查把 BLOCKED 认成可安装
+        final int preCheckState = updState;
+        final String preCheckCachedVersion = updCachedVersion;
         setUpdateState(UPD_CHECKING, "正在检查更新…");
         final android.content.Context app = getApplicationContext();
         final String localVersion = AppUpdate.currentVersion(app);
@@ -789,15 +798,15 @@ public class SettingsActivity extends Activity {
                 // 缓存里校验过、且比本机新的包：即便这次检查失败/没查到更新，也还能直接装它
                 String cached = AppUpdate.downloadedVersion(app);
                 boolean hasCached = cached.length() > 0 && UpdatePolicy.isNewer(cached, localVersion);
+                boolean cachedBlocked = UpdateCoordinator.isCachedBlocked(
+                        preCheckState, preCheckCachedVersion, cached);
                 if (err != null) {
-                    UpdateCoordinator.Outcome of = UpdateCoordinator.afterCheckFailure(err, hasCached, cached);
+                    UpdateCoordinator.Outcome of = UpdateCoordinator.afterCheckFailure(
+                            err, hasCached, cached, cachedBlocked);
                     if (of.cachedVersion != null) updCachedVersion = of.cachedVersion;
                     setUpdateState(of.state, of.msg);
                     return;
                 }
-                // 缓存里的包已被签名拒（UPD_BLOCKED）就记住，别让重新检查又把它当"可安装"
-                boolean cachedBlocked = updState == UPD_BLOCKED && cached.length() > 0
-                        && cached.equals(updCachedVersion);
                 UpdateCoordinator.Outcome oc = UpdateCoordinator.afterCheckSuccess(
                         localVersion, r.version, r.tag, r.size, cached, hasCached, AppUpdate.apkFile(app).isFile(),
                         cachedBlocked);

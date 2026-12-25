@@ -77,7 +77,7 @@ beat=<epoch 秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置名>
 
 guard 的恢复判定：进程缺失 / 被冻结 / 服务心跳过期后的恢复都要先看 `reading_active()`；
 对局中（读数有效）只做无焦点 `am start-foreground-service`，失败退避 `SERVICE_RETRY_GAP = 120` 秒重试，
-绝不 `am start MainActivity`；只有不在对局且旧版本服务未导出时才退回静默 Activity。
+绝不 `am start MainActivity`；只有不在对局且旧版本服务未导出时才退回 `WakeActivity`（DUMP 权限保护的透明解冻入口）。
 
 ## 4. 启动失败分类（PC 脚本内部契约）
 
@@ -87,7 +87,7 @@ guard 的恢复判定：进程缺失 / 被冻结 / 服务心跳过期后的恢�
 | 条件 | `Action` | 行为 |
 | --- | --- | --- |
 | 退出码 0 且输出非空、无失败特征 | `none` | 已拉起浮层 |
-| 输出含 `not exported` / `Permission Denial` / `SecurityException` / `Requires permission` | `silent_activity` | 旧版本 APK 服务未导出，退回静默 Activity |
+| 输出含 `not exported` / `Permission Denial` / `SecurityException` / `Requires permission` | `silent_activity` | 旧版本 APK 服务未导出，退回 WakeActivity |
 | 空输出、非零退出、`Not found` / `no service started` / `Error` / `Exception` 等其它失败 | `fail` | 只报告原因，**不**拉 Activity（避免对局中抢焦点） |
 
 ## 5. 改动检查清单

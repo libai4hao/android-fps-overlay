@@ -122,7 +122,7 @@ public class HistoryActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        io.shutdownNow();
+        io.shutdown();
     }
 
     @Override

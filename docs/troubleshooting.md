@@ -56,7 +56,7 @@ adb shell 'pid=$(pidof com.libai4hao.fpsoverlay); uid=$(awk "/^Uid:/{print \$2; 
 `1` 就是冻住了。1.8.4 起无读数时浮层窗口会收成 1×1 透明可见占位，正常不再被 ROM 冻结；若仍看到 `1`，在游戏外手动解冻一次（会切到 App 任务并立即 finish；**对局中不要用**，对局中 guard 也只会无焦点重试服务，绝不 `am start`）：
 
 ```powershell
-adb shell "am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true"
+adb shell "am start -n com.libai4hao.fpsoverlay/.WakeActivity"
 ```
 
 说明：在 Android 17 / ColorOS 上，进程已冻住时 `am start-foreground-service -n com.libai4hao.fpsoverlay/.OverlayService` 会报 `Error: Not found; no service started.`，`am broadcast` 与 `am unfreeze` 也解不开——只有 Activity 到前台能唤醒它。所以 1.8.4 的重点是**不让进程进入冻结**（可见窗口占位），guard 在冻结分支只每 120 秒无焦点重试起服务并记日志，不会为了浮层显示把对局切走。老版本 App 没有可见窗口占位，日志里会看到 `浮层进程被冻结` 后退回 `am start`，可据此判断要升级 APK。老版本 guard 只能手动解冻，或者重跑 `start-mobile.cmd` 刷新脚本。
@@ -65,7 +65,7 @@ adb shell "am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true"
 
 `am broadcast` 打印了 `Broadcast completed: result=0` 却什么都没发生，`logcat | grep FpsOverlay` 里也没有 `wake: broadcast received`——广播根本没送到接收器。targetSdk 34 起，投递给**后台（cached）进程**的广播会被延后；本机（PKG110 / ColorOS）实测更狠：App 没有可见窗口时单独发的那条广播直接丢弃。
 
-先唤醒、再发命令，两条一起（1.8.4 起优先用前台服务唤醒，不拉界面；旧版本服务未导出时改用 `am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true`）：
+先唤醒、再发命令，两条一起（1.8.4 起优先用前台服务唤醒，不拉界面；旧版本服务未导出时用 `am start -n com.libai4hao.fpsoverlay/.WakeActivity`）：
 
 ```powershell
 adb shell "am start-foreground-service -n com.libai4hao.fpsoverlay/.OverlayService"

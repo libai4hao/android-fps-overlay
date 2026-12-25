@@ -263,7 +263,7 @@
 **升级说明**：位置/关闭命令的通道变了，APK 与 `tools/` 脚本要一起更新。旧脚本继续 `am start --es pos` 不会改坏任何东西，但也**不会生效**（App 只记一条日志）；要手动发命令用"先唤醒、再广播"两条：
 
 ```
-adb shell am start -n com.libai4hao.fpsoverlay/.MainActivity --ez silent true
+adb shell am start -n com.libai4hao.fpsoverlay/.WakeActivity
 adb shell am broadcast -f 0x20 -n com.libai4hao.fpsoverlay/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos off
 ```
 

@@ -261,11 +261,11 @@ function Resolve-OverlayServiceStart {
     .DESCRIPTION
         返回对象：
           Ok          = 退出码 0 且输出不含失败特征
-          Action      = 'none'（成功）| 'silent_activity'（旧版本服务未导出，退回静默 Activity）| 'fail'（其它失败，绝不拉界面）
+          Action      = 'none'（成功）| 'silent_activity'（旧版本服务未导出，退回 WakeActivity）| 'fail'（其它失败，绝不拉界面）
           OldService  = 输出命中旧版本服务未导出/权限拒绝特征
           Trimmed     = 压成单行、供日志展示的输出
         锁屏 Doze / 进程冻结时的 "Not found; no service started"、空输出或其它异常都归 fail；
-        对局中 am start MainActivity 会抢焦点切走游戏，所以不能回退静默 Activity。
+        对局中 am start WakeActivity 会抢焦点切走游戏，所以不能回退。
     #>
     [CmdletBinding()]
     param(

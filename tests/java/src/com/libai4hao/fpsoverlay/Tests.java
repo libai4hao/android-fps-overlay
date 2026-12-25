@@ -1331,6 +1331,18 @@ public final class Tests {
                 "1.8.4", "1.9.0", "v1.9.0", 1024, "1.9.0", true, true, true);
         eq("updCoord/check_blocked_stays_blocked", UpdateCoordinator.BLOCKED,
                 Integer.valueOf(blockedCached.state));
+        // #10：cachedBlocked 必须在 UI 线程发起检查前捕获（setUpdateState(CHECKING) 会覆盖 BLOCKED）
+        ok("updCoord/isCachedBlocked 只在 BLOCKED 且版本匹配时为真",
+                UpdateCoordinator.isCachedBlocked(UpdateCoordinator.BLOCKED, "1.9.0", "1.9.0") &&
+                !UpdateCoordinator.isCachedBlocked(UpdateCoordinator.CHECKING, "1.9.0", "1.9.0") &&
+                !UpdateCoordinator.isCachedBlocked(UpdateCoordinator.BLOCKED, "1.8.5", "1.9.0") &&
+                !UpdateCoordinator.isCachedBlocked(UpdateCoordinator.BLOCKED, "", ""));
+        UpdateCoordinator.Outcome failBlocked = UpdateCoordinator.afterCheckFailure("网络失败", true, "1.9.0", true);
+        eq("updCoord/check_failure_blocked", UpdateCoordinator.BLOCKED,
+                Integer.valueOf(failBlocked.state));
+        UpdateCoordinator.Outcome failNormal = UpdateCoordinator.afterCheckFailure("网络失败", true, "1.9.0", false);
+        eq("updCoord/check_failure_cached_downloaded", UpdateCoordinator.DOWNLOADED,
+                Integer.valueOf(failNormal.state));
     }
 
     /** 读历史的任务闸门：按 lane 换代次，跨 lane 不得互相作废 */

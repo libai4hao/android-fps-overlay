@@ -166,6 +166,15 @@ public class SessionActivity extends Activity {
                 if (seq != loadSeq) return;
                 if (isFinishing()) return;
                 if (Build.VERSION.SDK_INT >= 17 && isDestroyed()) return;
+                if (r.error != null) {
+                    Toast.makeText(SessionActivity.this, "读取失败：" + r.error, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (r.isPartial()) {
+                    Toast.makeText(SessionActivity.this,
+                            "部分历史文件读取失败，详情可能不完整：" + r.partial,
+                            Toast.LENGTH_LONG).show();
+                }
                 for (HistoryStore.Session s : r.sessions) {
                     if (s.startSec == startSec && s.pkg.equals(pkg)) { session = s; break; }
                 }

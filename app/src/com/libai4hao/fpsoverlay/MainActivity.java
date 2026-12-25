@@ -6,7 +6,7 @@ import android.os.Bundle;
 import android.util.Log;
 
 /**
- * 入口分发：launcher 图标与静默拉起先到这里，处理完立刻 finish()。
+ * 纯 launcher 入口：转 HistoryActivity 后立刻 finish()，不接任何命令或静默参数。
  *
  * **这里不再接受位置/关闭命令**（1.7.11 改）。它是 exported 的 launcher 入口，任何应用都能
  * 显式启动它，所以不能兼作命令通道：第三方应用传一个 `pos=off` 就能关掉浮层、改掉位置。

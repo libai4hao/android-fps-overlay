@@ -72,9 +72,9 @@
             android:exported="false"
             android:grantUriPermissions="true" />
 
-        <!-- 入口分发：命令/静默模式处理完立刻 finish，普通打开转 HistoryActivity。
+        <!-- 纯 launcher 入口：转 HistoryActivity 后立刻 finish，不接任何命令或静默参数。
              不再 excludeFromRecents：1.5.0 起它会 finish 掉自己，任务根变成历史页，
-             排除掉的话用户从最近任务里切不回来。命令模式下 finish 之后不留空任务。 -->
+             排除掉的话用户从最近任务里切不回来。 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -101,6 +101,16 @@
             android:name=".SettingsActivity"
             android:exported="false"
             android:label="设置" />
+
+        <!-- 只给 adb shell/root 用的透明解冻入口：冻结态下 start-foreground-service / 广播
+             可能被 ROM 丢弃，用 am start 把进程拉回来并拉起 OverlayService 后立刻 finish。
+             DUMP 是 signature|privileged 权限，普通应用无法拉起；不解析任何命令参数。 -->
+        <activity
+            android:name=".WakeActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" />
 
         <!-- 1.8.4：导出给 shell/root 直接拉起（android:permission="...DUMP" 只授予 shell/root）。
              看护脚本用 am start-foreground-service 启动服务时不再经过 MainActivity，

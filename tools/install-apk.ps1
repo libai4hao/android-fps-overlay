@@ -265,7 +265,7 @@ if ($hasData) {
         $now = $null
         for ($try = 1; $try -le 2 -and -not $restored; $try++) {
             if ($try -gt 1) { Start-Sleep -Seconds 3 }
-            $null = Invoke-Adb @('shell', "am start -n $appPkg/.MainActivity --ez silent true")
+            $null = Invoke-Adb @('shell', "am start -n $appPkg/.WakeActivity")
             Start-Sleep -Milliseconds 600
             $cmd = Invoke-Adb @('shell', "am broadcast -f 0x20 -n $appPkg/.WakeReceiver -a $wakeAction --es pos $posVal")
             if (-not $cmd.Ok) {

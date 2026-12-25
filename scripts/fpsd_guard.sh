@@ -15,7 +15,7 @@
 #   3) 浮层恢复：pos=off / 用户主动停止（overlay.state stopping=1 / 无权限）-> 不动
 #      - 读数新鲜且有效（reading_active）即"对局中"：只允许无焦点
 #        `am start-foreground-service`，失败按 SERVICE_RETRY_GAP=120s 退避，绝不 `am start MainActivity`
-#      - 不在对局：进程缺失时可按旧版本特征退回静默 Activity；服务失联且读数 `--` 时等进游戏
+#      - 不在对局：进程缺失时可按旧版本特征退回 WakeActivity；服务失联且读数 `--` 时等进游戏
 #      - 进程被冻结：先看读数再决定是否无焦点拉服务；仍冻结则等退出对局后恢复
 #   4) 日志：note() 去重 + 每轮顶部按 LOG_MAX 轮转；历史目录按 PRUNE_INTERVAL 清 30 天前 CSV
 # 故障日志：`guard: ...` 前缀（拉起失败/仍冻结/权限未授/状态未知/collect 开关切换等）都在
@@ -457,12 +457,12 @@ while true; do
         fi
       fi
     else
-      # 不在对局：先试无焦点拉起服务；老版本 App 服务未导出时再退回静默 Activity
+      # 不在对局：先试无焦点拉起服务；老版本 App 服务未导出时再退回 WakeActivity 解冻
       if start_overlay_service; then
         note "guard: start overlay service"
       else
         note "guard: start overlay app"
-        am start -n $APP_PKG/.MainActivity --ez silent true >/dev/null 2>&1
+        am start -n $APP_PKG/.WakeActivity >/dev/null 2>&1
       fi
     fi
   elif is_frozen; then

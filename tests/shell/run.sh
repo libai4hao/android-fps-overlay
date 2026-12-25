@@ -1804,7 +1804,7 @@ got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
 eq '进程缺失且对局中不拉起界面' '0' "${got:-0}"
 guard_cleanup
 
-# 不在对局时兼容未导出服务的旧版本：服务拉起失败才退回静默 Activity。
+# 不在对局时兼容未导出服务的旧版本：服务拉起失败才退回 WakeActivity。
 guard_setup missingidle
 printf '#!/bin/sh\nexit 1\n' > "$g/bin/pidof"
 cat > "$g/bin/am" <<'FAKE'
@@ -1818,9 +1818,11 @@ chmod +x "$g/bin/pidof" "$g/bin/am"
 printf -- '-- 0\n' > "$g/dlt/fps.txt"
 touch "$g/dlt/fpsd.beat"
 ( cd "$g" && GUARDROOT="$g" PATH="$g/bin:$PATH" sh ./guard.sh >/dev/null 2>&1 ) 2>/dev/null
-got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
+got=$(grep -c 'WakeActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
 [ "${got:-0}" -ge 1 ] && got='>=1'
-eq '不在对局时旧版本可退回静默 Activity' '>=1' "$got"
+eq '不在对局时旧版本可退回 WakeActivity 解冻' '>=1' "$got"
+got=$(grep -c 'MainActivity' "$g/am.log" 2>/dev/null | tr -d ' ')
+eq '不在对局回退也不再拉 MainActivity' '0' "${got:-0}"
 guard_cleanup
 
 # 游戏不在前台（读数是 --）时别去解冻：否则游戏没开也每 20 秒叫醒进程一次
