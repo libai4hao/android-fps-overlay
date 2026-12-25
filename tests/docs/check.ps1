@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（53 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（54 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -86,6 +86,7 @@
      51. README / testing.md 的当前版本标签与 Manifest versionName 一致
      52. architecture.md / testing.md 的 WakeActivity 回退描述与 guard 一致
      53. 设备端 awk 脚本清单与文档一致（2 个 .sh + 2 个 .awk）
+     54. 1.8.20 P0 超时/残缺 dump 整拍跳过（dump_ok 门禁 + 截断夹具 + 文档口径）
 
      退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -986,6 +987,22 @@ $trouble = Read-Text 'docs/troubleshooting.md'
 $manifestOk = ($awkFiles.Count -eq 2) -and ($arch -notmatch '6 个 \.awk') -and ($trouble -notmatch '6 个 \.awk')
 Check '设备端脚本清单与文档一致（2 个 .sh + 2 个 .awk）' $manifestOk `
     "awk实际=$($awkFiles.Count) arch=$($arch -notmatch '6 个 \.awk') troubleshooting=$($trouble -notmatch '6 个 \.awk')"
+
+# ---------- 54 1.8.20 P0：超时/残缺 dump 整拍跳过（坏拍不提交残缺基线、不走无图层分支）----------
+# 判据三条：带 __end 标记（drc 非空）、drc=0、awk 退出码 0；坏拍只 update_zeros "" 保留 SNAP/HIST/prevt。
+$truncFix = Test-Path (Join-Path $repoRoot 'tests/fixtures/timestats_trunc.txt')
+$p0Ok = ($fpsd -match 'if \[ -n "\$drc" \] && \[ "\$drc" = "0" \] && \[ "\$prc" = "0" \]; then dump_ok=1; fi') -and
+        ($fpsd -match 'if \[ "\$dump_ok" = "1" \]; then') -and
+        ($fpsd -match '# 坏拍（超时/失败/截断）[^\n]*\n\s*update_zeros ""') -and
+        $truncFix -and
+        ($shellTest.Contains('超时截断夹具：对上拍 1500 帧仍算出正帧差 88')) -and
+        ($shellTest.Contains('超时残缺 dump（帧差仍为正）：这一拍不出读数')) -and
+        ($shellTest.Contains('超时截断到无图层：不走无图层分支')) -and
+        ($arch.Contains('超时/残缺 dump 整拍跳过（1.8.20 P0）')) -and
+        ($dataFmt.Contains('整拍跳过')) -and
+        ($testing.Contains('1.8.20 P0 超时/残缺 dump 整拍跳过'))
+Check '1.8.20 P0：超时/残缺 dump 整拍跳过（门禁 + 截断夹具 + 文档口径）' $p0Ok `
+    "门禁=$($fpsd -match 'then dump_ok=1; fi') 分支=$($fpsd -match 'if \[ "\$dump_ok" = "1" \]; then') 保留基线=$($fpsd -match '保留 SNAP/HIST/prevt') 夹具=$truncFix arch=$($arch.Contains('超时/残缺 dump 整拍跳过（1.8.20 P0）')) dataFmt=$($dataFmt.Contains('整拍跳过')) testing=$($testing.Contains('1.8.20 P0 超时/残缺 dump 整拍跳过'))"
 
 Write-Host ''
 if ($failed -gt 0) {

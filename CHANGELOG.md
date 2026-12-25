@@ -8,7 +8,8 @@
 
 - **解冻入口改为 `WakeActivity`**：`MainActivity` 退化为纯 launcher 入口，不再接受 `--ez silent true` 或 `--es pos`；新增挂 `DUMP` 权限的透明 `WakeActivity` 供 adb shell/root 无焦点解冻，guard、`start-mobile.ps1`、`verify-device.ps1`、`install-apk.ps1` 全改走它。真正低于 1.8.20 的旧 APK 需先升级，不含该入口。
 - **应用内更新与历史页**：检查失败后不再用旧缓存版本拦截新版本；历史导出与统计移后台线程只读快照，切换筛选后状态条「N 局」即时同步；会话页处理加载错误与不完整样本；`TimeStats` 持有只增不减，nolayer 重试成功补归属标记（详见 1.8.17）。
-- **测试与文档**：shell 357 / Pester 117 / Java 551 / 文档一致性 53 条全绿；`docs/architecture.md`、`docs/testing.md`、`docs/troubleshooting.md` 与部署清单同步为 4 个设备端文件（2 sh + 2 awk），版本标签与 Manifest / `SCRIPT_VER` 一致。
+- **超时/残缺 dump 不再污染读数（P0）**：`dumpsys` 被 `timeout` 杀掉时输出可能截在两个刷新率块之间，以前残缺快照会被当成正常基线提交，下一拍帧差凭空多出漏掉的帧（虚高或被钳成 `clamp`），差值仍为正时当拍就会拿残缺值出数；截断在图层块之前还会被当成"没有图层"清掉基线。现在只有带 `__end` 标记、退出码 0、解析退出码 0 的完整 dump 才允许出数/提交基线，坏拍整拍跳过并保留上一份基线（`dump_to`/`dump_err`/`parse_err` 照常计数，`nolayer` 不涨）。
+- **测试与文档**：shell 366 / Pester 117 / Java 551 / 文档一致性 54 条全绿；`docs/architecture.md`、`docs/testing.md`、`docs/troubleshooting.md` 与部署清单同步为 4 个设备端文件（2 sh + 2 awk），版本标签与 Manifest / `SCRIPT_VER` 一致。
 
 ## 1.8.17（2026-12-24）
 

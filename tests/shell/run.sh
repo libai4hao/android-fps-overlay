@@ -96,6 +96,14 @@ calc_b() { calc_raw "$1" "$2" "$3" "$4" ""; }  # 生产口径：hz 由前后分�
 got=$(parse_of timestats_a.txt)
 eq '真机样本：两个刷新率桶累加' '5564 1636 120:1588,60:48 111.8 0 - -' "$got"
 
+# 1.8.20 P0：超时截断夹具——timestats_a.txt 截在 120Hz 块之后（丢了 60Hz 块），帧数从 1636 变 1588。
+# 解析器本身只如实累加；风险在 shell 侧：残缺值若被当基线提交或差值仍为正（88）时直接出数。
+got=$(parse_of timestats_trunc.txt)
+eq '超时截断夹具（截在刷新率块之间）：解析出残缺帧数 1588' '5564 1588 120:1588 121.3 0 - -' "$got"
+printf '5564 1500 120:1500 111.8 0 - -\n' > "$tmp/prev1500.txt"
+got=$(ts_sel "$fixtures/timestats_trunc.txt" "$tmp/prev1500.txt" '' | awk '{print $1" "$2" "$6}')
+eq '超时截断夹具：对上拍 1500 帧仍算出正帧差 88（所以必须整拍拦掉，不能只看帧差是否为负）' '5564 1588 88' "$got"
+
 # 卡顿帧不在这里算：累计直方图 + 漂移阈值会让整桶历史帧进出（1.7.9 修），
 # 改由直方图统计（1.8.16 起在 timestats_select.awk 里）用两拍直方图求差。这里只验直方图原样透传。
 got=$(parse_of timestats_hist.txt)
@@ -429,6 +437,24 @@ sim_setup() {
     cat > "$s/bin/timeout" <<'FAKE'
 #!/bin/sh
 shift
+# 1.8.20 P0：模拟 dumpsys SurfaceFlinger --timestats -dump 超时（timeout 杀掉返回 124）。
+# TIMEOUT_AT 拍：假 dumpsys 输出被截断的 dump（只吐出一半新帧）；TIMEOUT_EMPTY_AT 拍：
+# 截在目标图层块之前，什么都不输出。都只持续 0.5 秒（一拍），下一拍恢复正常。
+if [ -n "${TIMEOUT_AT:-}${TIMEOUT_EMPTY_AT:-}" ]; then
+    case "$*" in
+    *SurfaceFlinger*--timestats*-dump*)
+        cms=$(cut -d. -f1 "$SIMROOT/clock_s"); cms=$((cms * 1000))
+        if [ -n "${TIMEOUT_AT:-}" ] && [ "$cms" -ge "$TIMEOUT_AT" ] && [ "$cms" -lt $((TIMEOUT_AT + 500)) ]; then
+            FPSD_TRUNC=1 "$@"
+            exit 124
+        fi
+        if [ -n "${TIMEOUT_EMPTY_AT:-}" ] && [ "$cms" -ge "$TIMEOUT_EMPTY_AT" ] && [ "$cms" -lt $((TIMEOUT_EMPTY_AT + 500)) ]; then
+            FPSD_TRUNC_EMPTY=1 "$@"
+            exit 124
+        fi
+        ;;
+    esac
+fi
 exec "$@"
 FAKE
     # 模拟真机这条路：pidof 查得到进程，但 ROM 挡住 /proc/<pid>/oom_score_adj
@@ -522,16 +548,24 @@ if [ "$1" = "SurfaceFlinger" ]; then
             if [ -n "$SWITCH_AT" ] && [ "$SWITCH_AT" != "-" ] && [ "$now" -ge "$SWITCH_AT" ]; then
                 lid=4003
             fi
+            # 1.8.20 P0：超时截断的 dump——FPSD_TRUNC_EMPTY 只剩全局段（截在图层块之前）；
+            # FPSD_TRUNC 少输出 TRUNC_DROP 帧（截在第二个刷新率块中间）
+            if [ -n "${FPSD_TRUNC_EMPTY:-}" ]; then
+                echo "displayRefreshRate = 120 fps"
+                exit 0
+            fi
+            tsp=$f
+            if [ -n "${FPSD_TRUNC:-}" ]; then tsp=$((f - ${TRUNC_DROP:-30})); fi
             cat <<SNAP
 displayRefreshRate = 120 fps
 layerName = bb12000 SurfaceView[$fgp/com.epicgames.ue4.GameActivity](BLAST)#$lid
-totalFrames = $f
+totalFrames = $tsp
 droppedFrames = 0
 averageFPS = 120.000
 present2present histogram is as below:
-16ms=$f 33ms=0
+16ms=$tsp 33ms=0
 desired2present histogram is as below:
-20ms=$f 40ms=0
+20ms=$tsp 40ms=0
 SNAP
             ;;
     esac
@@ -767,6 +801,33 @@ TEMP_SWITCH_AT=1012000 TEMP_NEW=31500 STOP_AT=1019000 \
     sim_run tempidle 1007000 1007000 1000.000 200 - com.tencent.tmgp.dfm 1012000
 got=$(awk '{print $5}' "$s/dlt/fps.txt")
 eq '长时空闲后重新进入游戏：首拍重读电池温度' '31' "$got"
+
+# ---------- 1.8.20 P0：超时/残缺 dump 整拍跳过，不提交残缺基线 ----------
+# 第 5 拍（sim 1004s）timeout 124：假 dumpsys 只吐出本拍新帧的一部分（少 30 帧，520 vs 实际 550）。
+# 旧行为：520-440=80 仍为正 → 当拍直接发布 80fps，并把基线写成 520，下一拍 660-520=140 被钳成 clamp。
+# 新行为：这一拍不出数、不提交基线；下一拍按原基线 440 算：660-440=220 / 2000ms = 110fps。
+sim_setup p0part
+TIMEOUT_AT=1004000 TRUNC_DROP=30 sim_run p0part - 99999999999999 1000.000 8
+got=$(grep -c ',ok,' "$sim_csv")
+eq '超时残缺 dump（帧差仍为正）：这一拍不出读数' '6' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" {print $2}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq '超时残缺 dump：不发残差值（80），恢复拍按原基线算 110fps' '110 ' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" {print $11}' "$sim_csv" | awk 'NR>1{d=$1-p; if(d>m)m=d} {p=$1} END{print m}')
+eq '超时残缺 dump：恢复拍与上一拍的 mono_ms 间隔是两拍（2000ms）' '2000' "$got"
+got=$(awk -F, 'NR>1 {print $5}' "$sim_csv" | grep -c 'clamp\|resume' || true)
+eq '超时残缺 dump：不出现 clamp/resume 误标' '0' "$got"
+
+# 截断在目标图层块之前（dump 空输出 + rc=124）：旧行为落进"无图层"分支 reset_baseline + nolayer++，
+# 下一拍要重建基线白丢一拍；新行为同样整拍跳过、保留基线。
+# 同样 8 拍：旧行为 ok 只有 5 条且 1005s 那条不存在；新行为 6 条、1005s（mono_ms=1005000）出 110fps。
+sim_setup p0nolayer
+TIMEOUT_EMPTY_AT=1004000 sim_run p0nolayer - 99999999999999 1000.000 8
+got=$(grep -c ',ok,' "$sim_csv")
+eq '超时截断到无图层：不走无图层分支（不 reset_baseline、不丢下一拍）' '6' "$got"
+got=$(awk -F, '$11=="1005000" {print $2" "$5}' "$sim_csv")
+eq '超时截断到无图层：下一拍沿用原基线正常出数' '110 ok' "$got"
+got=$(grep -c 'SurfaceView（已连续' "$s/dlt/fpsd.log" 2>/dev/null || true)
+eq '超时截断到无图层：不记 nolayer 日志' '0' "$got"
 
 # 1.8.7-C：cleanup 只在 PIDF 仍指向自己且本进程持有 TimeStats 时才 -disable。
 # 接管场景下新进程已把 PIDF 改写成自己并开启统计，旧进程收到 TERM 时绝不能代为关闭。
@@ -1379,7 +1440,7 @@ eq '丢帧增量按同图层累计值差分' '0 ' "$got"
 # 加一个每拍涨几帧、远超 1.5×16ms 的 50ms 桶，端到端必须算出非 0 的卡顿帧。
 # 只看最后三条 ok：前两条 HIST 还没攒够两行，按设计留空（"不知道"不能写 0）。
 sim_setup janky
-sed -i 's|16ms=$f 33ms=0|16ms=$f 33ms=0 50ms=$((f / 40))|' "$s/bin/dumpsys"
+sed -i 's|16ms=$tsp 33ms=0|16ms=$tsp 33ms=0 50ms=$((f / 40))|' "$s/bin/dumpsys"
 sim_run janky - 99999999999999
 got=$(awk -F, '$5=="ok" && $7!=""{n++; v[n]=$7}
               END{ bad=0; mx=0; for(i=n-2;i<=n;i++){ if(v[i] !~ /^[0-9]+$/) bad=1; if(v[i]+0>mx) mx=v[i]+0 }
@@ -2400,8 +2461,8 @@ eq '采集统计：stat 行字段与计数完整' \
     'stat 60000ms: n=60 exp=59 valid=59 pub_tmp_ok=59 pub_ext_ok=59 pub_all_fail=0 missed=0 dump_to=0 dump_err=0 parse_err=0 csv_err=0 nolayer=0 cycle_max=0ms cycle_avg=0.0ms dump_avg=0.0ms parse_avg=0.0ms calc_avg=0.0ms write_avg=0.0ms cpu=-' \
     "$stat_line"
 
-# dump 超时（timeout 退出码 124）单独计入 dump_to，不算 dump_err；这一拍空快照计 nolayer=1、
-# 基线被重置，所以后续 exp/valid 各少 1
+# dump 超时（timeout 退出码 124）单独计入 dump_to，不算 dump_err；1.8.20 P0 起坏拍整拍跳过：
+# 不提交残缺基线、不走无图层分支（nolayer 仍为 0），第 2 拍正常 dump 只建基线，之后照常出数
 sim_setup dumpto
 cat > "$s/bin/timeout" <<'FAKE'
 #!/bin/sh
@@ -2415,8 +2476,8 @@ exec "$@"
 FAKE
 chmod +x "$s/bin/timeout"
 sim_run dumpto - 99999999999999 1000.000 62
-got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=58 valid=58 pub_tmp_ok=58 pub_ext_ok=58 pub_all_fail=0 missed=0 dump_to=1 dump_err=0 parse_err=0 csv_err=0 nolayer=1 ' || true)
-eq '采集统计：dump 超时按退出码 124 单独计数，不计 dump_err' '1' "$got"
+got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=58 valid=58 pub_tmp_ok=58 pub_ext_ok=58 pub_all_fail=0 missed=0 dump_to=1 dump_err=0 parse_err=0 csv_err=0 nolayer=0 ' || true)
+eq '采集统计：dump 超时按退出码 124 单独计数，不计 dump_err、不误记 nolayer' '1' "$got"
 
 # 脚本被挂住 4 秒后，锚点跳过的槽数计入 missed（1.8.7 定位"每拍耗时是否逼近 1 秒"）
 sim_setup statmiss
@@ -2424,12 +2485,13 @@ sim_run statmiss - 99999999999999 1000.000 62 - com.tencent.tmgp.dfm - 1006000
 got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=57 exp=56 valid=56 pub_tmp_ok=56 pub_ext_ok=56 pub_all_fail=0 missed=3 ' || true)
 eq '采集统计：锚点跳槽计入 missed' '1' "$got"
 
-# 解析器非 0 退出单独计入 parse_err（旧管道写法只看得到空输出，和"没图层"分不开）
+# 解析器非 0 退出单独计入 parse_err（旧管道写法只看得到空输出，和"没图层"分不开）；
+# 1.8.20 P0 起解析失败的拍同样整拍跳过，不再落进无图层分支累加 nolayer
 sim_setup parseerr
 printf 'BEGIN { exit 2 }\n' > "$s/dlt/timestats_select.awk"
 sim_run parseerr - 99999999999999 1000.000 62
-got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=0 valid=0 pub_tmp_ok=0 pub_ext_ok=0 pub_all_fail=0 missed=0 dump_to=0 dump_err=0 parse_err=60 csv_err=0 nolayer=60 ' || true)
-eq '采集统计：解析器非 0 退出计入 parse_err' '1' "$got"
+got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=0 valid=0 pub_tmp_ok=0 pub_ext_ok=0 pub_all_fail=0 missed=0 dump_to=0 dump_err=0 parse_err=60 csv_err=0 nolayer=0 ' || true)
+eq '采集统计：解析器非 0 退出计入 parse_err，不误记 nolayer' '1' "$got"
 
 # CSV 两路（Download / history）各写失败一次，csv_err 计 2（父路径是普通文件，mkdir 必失败，root 也拦得住）
 csv_ap_fn=$(sed -n '/^csv_ensure()/,/^}/p' "$root/scripts/fpsd.sh"; sed -n '/^csv_append()/,/^}/p' "$root/scripts/fpsd.sh")
@@ -2457,7 +2519,8 @@ eq '管道标记：带标记时候选快照与文件输入逐字节一致' 'same
 got=$(printf '__end 124 10.5\n' | awk -v pkg='com.tencent.tmgp.dfm' -f "$tsawk")
 eq '管道标记：无图层时 __end 仍原样输出（rc=124）' '__end 124 10500' "$got"
 
-# dump 自身失败（非 0 且不是 124）：有标记行时计入 dump_err，而不是 parse_err
+# dump 自身失败（非 0 且不是 124）：有标记行时计入 dump_err，而不是 parse_err；
+# 1.8.20 P0 起坏拍整拍跳过、不落进无图层分支，第 2 拍正常 dump 只建基线，之后照常出数
 sim_setup dumperr
 cat > "$s/bin/timeout" <<'FAKE'
 #!/bin/sh
@@ -2471,8 +2534,8 @@ exec "$@"
 FAKE
 chmod +x "$s/bin/timeout"
 sim_run dumperr - 99999999999999 1000.000 62
-got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=58 valid=58 pub_tmp_ok=58 pub_ext_ok=58 pub_all_fail=0 missed=0 dump_to=0 dump_err=1 parse_err=0 csv_err=0 nolayer=1 ' || true)
-eq '管道归因：timeout 非 0（非 124）计入 dump_err，不计 parse_err' '1' "$got"
+got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=58 valid=58 pub_tmp_ok=58 pub_ext_ok=58 pub_all_fail=0 missed=0 dump_to=0 dump_err=1 parse_err=0 csv_err=0 nolayer=0 ' || true)
+eq '管道归因：timeout 非 0（非 124）计入 dump_err，不计 parse_err、不误记 nolayer' '1' "$got"
 
 # publish()（复用上面带 mvf 桩的 pub_fn）：umask 022 下 tmp 镜像新建即 0644、external 新建后
 # 0644 → chmod 0664；第二次发布是原地覆盖，不再 rename、也不再每拍 chmod，且没有 .tmp 残留

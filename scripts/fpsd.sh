@@ -1423,6 +1423,15 @@ while true; do
   elif [ "$prc" = "0" ]; then
     st_dumperr=$((st_dumperr + 1))
   fi
+  # 1.8.20 P0：只有干净的一拍才允许进入选层/算帧差/发布/提交基线。判据三条同时成立：
+  # 带 __end 标记（drc 非空）、drc=0（timeout 杀掉时是 124）、awk 退出码 0。
+  # 超时被杀时 dumpsys 只吐出前半段，残缺快照若被当成基线提交（mvf SNAPT SNAP + 更新 prevt），
+  # 下一拍帧差会凭空多出被截掉的帧——读数虚高或被钳成 clamp；若残缺差值仍是正的，这一拍
+  # 还会直接拿它出数。截断在目标图层块之前时 SNAPT 为空，若不拦住会落进"无图层"分支
+  # reset_baseline 并累加 nolayer。所以坏拍整拍跳过：不选层、不出数、不提交 SNAP/HIST，
+  # 也不走无图层分支；只记统计并清 zeros 连续计数，下一拍拿原来的基线按实际经过时间继续算。
+  dump_ok=0
+  if [ -n "$drc" ] && [ "$drc" = "0" ] && [ "$prc" = "0" ]; then dump_ok=1; fi
   # 差分用"取完快照"的时刻，而不是这一拍的起点：dump 本身要 150–300ms，
   # 用起点算出来的窗口比帧数实际覆盖的窗口短，会系统性把读数算高（clamp 的主因）。
   # 标记行里的 uptime 就是 dumpsys 结束时刻；没有标记（awk 提前退出 / 老解析器）时退回当前时刻。
@@ -1448,6 +1457,7 @@ while true; do
   dropped=""; pdropped=""; cp2p=""
   hip=""; hlp=""; hjank=""
   snap_has=""
+  if [ "$dump_ok" = "1" ]; then
   [ -s "$SNAPT" ] && snap_has=1
   if [ -n "$snap_has" ] && [ -n "$res" ]; then
     # shellcheck disable=SC2086  # 故意按空格分词
@@ -1603,6 +1613,10 @@ while true; do
 
   # 连续 3 秒零帧：可能锁在不出帧的图层上，或计数器冻结，下一轮重建基线
   if [ "$zeros" -ge 3 ]; then need_clear=1; zeros=0; fi
+  else
+    # 坏拍（超时/失败/截断）：与无效采样同口径清连续零帧计数，SNAP/HIST/prevt/previd 基线原样保留
+    update_zeros ""
+  fi
 
   # 1.8.7-A 本拍耗时结算：tick 从循环顶到这里的总耗时，以及与上一拍间隔跳过的锚点数。
   # calc = 解析结束到发布前（选层/帧差/P95/卡顿），write = 发布 + CSV + 收尾。

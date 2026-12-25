@@ -69,7 +69,7 @@ stdout 是选中的图层一行（十列）：
 
 本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 35 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
 
-shell 侧（357 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
+shell 侧（366 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -123,7 +123,8 @@ shell 侧（357 条，全部不需要网络；其中 6 条 mksh 稳态进程数�
 - 冻结/缺失的三个"不该动"：读数是 `--`、读数文件是空的、`pos.txt` 是 `off`，都不唤醒也不 `am start`
 - 子 shell 假象：造一个"父进程 + 它 fork 的子进程"都在匹配列表里（真的父子关系），guard 不得记"发现 2 个"，也不得杀掉父进程
 - 读数选择跨端契约（1.8.5）：`tests/shell/run.sh` 抽出 `fpsd_guard.sh` 的 `file_mtime` / `file_age` / `reading_active`，逐行跑 `tests/contracts/reading_selection.tsv`（12 个用例，夹具行数单独断言），与 Java `OverlayReader` 用同一份夹具；覆盖最新文件过期/为空/非法行时回退旧文件、精确 `--` 立即空闲、mtime 平局 tmp 优先、前导点/负数/双点等非法 token
-- 采集健康统计（1.8.7-A，1.8.9 补发布计数）：抽出 `proc_cpu_ticks()` 用假 `/proc/<pid>/stat` 验证 utime+stime+cutime+cstime 累加（comm 里带 `) ` 也能从最后一个 `) ` 之后切分）、读不到文件或字段非数字时判失败（日志 `cpu=-`）；62 拍模拟只落一个 60 秒窗口且 `stat` 行字段/计数完整（`n=60 exp=59 valid=59 pub_tmp_ok=59 pub_ext_ok=59 pub_all_fail=0`，模拟时钟只在 sleep 前进所以各段耗时 0ms）；假 timeout 返回 124 计入 `dump_to` 而不算 `dump_err`（该拍空快照同时计 `nolayer=1`）；`timestats_select.awk` 非 0 退出计入 `parse_err`；CSV 两路不可写各计一次 `csv_err`；脚本被挂住 4 秒后锚点跳槽计入 `missed`；离开游戏时不足 60 秒的残窗也结算一条 `stat`（`stat 8000ms: n=9 exp=8 valid=7`）
+- 采集健康统计（1.8.7-A，1.8.9 补发布计数）：抽出 `proc_cpu_ticks()` 用假 `/proc/<pid>/stat` 验证 utime+stime+cutime+cstime 累加（comm 里带 `) ` 也能从最后一个 `) ` 之后切分）、读不到文件或字段非数字时判失败（日志 `cpu=-`）；62 拍模拟只落一个 60 秒窗口且 `stat` 行字段/计数完整（`n=60 exp=59 valid=59 pub_tmp_ok=59 pub_ext_ok=59 pub_all_fail=0`，模拟时钟只在 sleep 前进所以各段耗时 0ms）；假 timeout 返回 124 计入 `dump_to` 而不算 `dump_err`、不误记 `nolayer`（1.8.20 P0 起坏拍整拍跳过，不再落进无图层分支）；`timestats_select.awk` 非 0 退出计入 `parse_err`、同样不误记 `nolayer`；CSV 两路不可写各计一次 `csv_err`；脚本被挂住 4 秒后锚点跳槽计入 `missed`；离开游戏时不足 60 秒的残窗也结算一条 `stat`（`stat 8000ms: n=9 exp=8 valid=7`）
+- 1.8.20 P0 超时/残缺 dump 整拍跳过：截断夹具 `timestats_trunc.txt`（`timestats_a.txt` 截在 120Hz 块之后、丢了 60Hz 块）解析出残缺帧数 `5564 1588 120:1588 121.3 0 - -`，对上拍 1500 帧仍算出正帧差 88（说明不能只看帧差是否为负）；模拟 `timeout 124` 且 dump 只吐出部分新帧（少 30 帧）：那一拍不出读数、不发残差值 80，不提交残缺基线，恢复拍按原基线算出 110fps 且与上一拍 `mono_ms` 间隔 2000ms，无 `clamp`/`resume` 误标；截断在目标图层块之前（dump 空输出 + 124）：不走无图层分支（不 `reset_baseline`、不丢下一拍、不记 nolayer 日志）
 - 1.8.9 采集侧减负与观测修正：`csv_ensure` 表头核对缓存（首次/换日新路径新建或核对，常规拍命中缓存不读首行，外部改成老表头要等分钟级大小检查复核后才留档重建）；TimeStats 状态按返回码记账（抽出 `stats_enable` 验证 enable/clear 都成功才全 1、`-enable` 失败不算持有/就绪、`-clear` 失败仍就绪；主循环里 `-enable` 失败写"部分失败"日志且离开与 cleanup 都不 `-disable`、nolayer 30 拍回退重试失败也记日志；`-clear` 失败照常出读数、离开正常 `-disable`；`-disable` 失败保留持有、cleanup 再试一次并写日志）
 - 1.8.10 采集热路径减负：`publish()` 改用内建 `echo` + `mvf`（mksh 下内建 `rename`，其它 sh 回退 `mv -f`）+ `umask 022`，external 原地覆盖仅新建时 `chmod 664`——单测直接验证新建后 tmp `644` / external `664`、二次发布原地覆盖权限不变且无 `.tmp` 残留；管道标记（`timestats_select.awk` 先于预过滤识别 `__end <rc> <uptime秒>` 并输出毫秒，带标记与文件输入的选中图层/候选快照逐字节一致，只有标记、`!in_layer` 时也认得出）；`timeout` 非 0（非 124）计入 `dump_err` 而不计 `parse_err`；mksh 稳态进程数（纯内建假环境 40 拍、窗口第 10–34 拍）：读数 `120 120 16 0.0 27 BAT`、每拍外部进程均值 6.32 ≤ 7（1.8.9 基线 16.3）、窗口内 0 次外部 `printf` / `mv` / `chmod`、不生成 `fpsd-dump.tmp`、权限与 CSV 正常
 - 1.8.11 浮层文字定宽与 guard 小项：Java `overlayMinWidth` 断言三档与 `null` 的 `Reading.fpsMinWidthDp`（极简 24 / 标准与图表 64）与 `metaMinWidthDp`（极简 0 / 标准与图表 140）；`OverlayWindowController.applyMode()` 设置两个 `setMinWidth(dp(...))`，`OverlayService.applyModeUi` 切档时调用，标准/图表档第二行无内容时 `INVISIBLE` 占位；guard 既有用例（含去重、TERM 未生效补 KILL、列进程）继续覆盖 `list_daemons` 改内建 `echo` 与主循环单次快照后的行为
@@ -255,7 +256,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 53 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 54 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -310,6 +311,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 51. README / `docs/testing.md` 的当前版本标签与 `AndroidManifest.xml` `versionName` 一致（防止文档先宣称未发布版本，发版漏 bump Manifest / `SCRIPT_VER`）
 52. `docs/architecture.md` / `docs/testing.md` 的 `WakeActivity` 回退描述与 `fpsd_guard.sh` 一致，正文不再出现 `am start --ez silent true` 或把回退说成旧版专属入口
 53. 设备端部署清单与文档一致：`scripts/` 实际只有 2 个 .sh + 2 个 .awk，`docs/architecture.md` / `docs/troubleshooting.md` 不再写 6 个 .awk
+54. 1.8.20 P0 超时/残缺 dump 整拍跳过：`fpsd.sh` 的 `dump_ok` 门禁（带 `__end` 标记、`drc=0`、awk 退出码 0 才进入选层/发布/提交基线，否则 `update_zeros ""` 并保留基线）、截断夹具 `tests/fixtures/timestats_trunc.txt`、shell 用例含「超时截断夹具」「超时残缺 dump」「超时截断到无图层」；`architecture.md` / `data-format.md` / `testing.md` 写明坏拍口径
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

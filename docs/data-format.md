@@ -42,7 +42,7 @@ HH:MM:SS stat <窗口>ms: n=… exp=… valid=… pub_tmp_ok=… pub_ext_ok=… 
 
 - `n` 前台采样拍数；`exp` 本拍有上一拍基线（`prevt > 0`）的拍数；`valid` 采样/计算有效的拍数（1.8.9 起只表示采样与计算成功，不再把两份读数都发布失败也算成"已发布"）；`nolayer` 没有候选图层的拍数；`missed` 绝对锚点跳过的槽数（单拍耗时逼近或超过 1 秒时会涨）
 - `pub_tmp_ok` / `pub_ext_ok`（1.8.9）：上述有效拍里，`/data/local/tmp/fps.txt` 与 `files/fps.txt` 两条发布路径各自成功的次数；`pub_all_fail`：两条路径都失败、浮层这一拍拿不到任何新读数的拍数。`valid` 与它们相互独立：采样成功 1 拍 → `valid +1`，发布按路径分别再计
-- `dump_to` / `dump_err`：`dumpsys SurfaceFlinger --timestats -dump` 超时（timeout 退出码 124）/ 其它非 0 退出次数；`parse_err`：`timestats_select.awk` 非 0 退出次数。1.8.10 起 dump 走管道，退出码以 `__end` 标记行为准：有标记才按 `drc` 分 124 / 其它非 0；标记缺失（awk 自己提前退出、管道早断）且 `awk` 非 0 时只计 `parse_err`，不计 `dump_err`；`csv_err`：两份 CSV（`Download` / `history`）的 `csv_ensure` 或追加失败次数
+- `dump_to` / `dump_err`：`dumpsys SurfaceFlinger --timestats -dump` 超时（timeout 退出码 124）/ 其它非 0 退出次数；`parse_err`：`timestats_select.awk` 非 0 退出次数。1.8.10 起 dump 走管道，退出码以 `__end` 标记行为准：有标记才按 `drc` 分 124 / 其它非 0；标记缺失（awk 自己提前退出、管道早断）且 `awk` 非 0 时只计 `parse_err`，不计 `dump_err`；1.8.20 P0 起这些坏拍（带 `__end` 标记、`drc` 为 0、awk 退出码 0 三条缺一不可）整拍跳过：不出读数、不发布、不提交 `SNAP`/`HIST` 基线，也不进无图层分支（`nolayer` 不涨）；`csv_err`：两份 CSV（`Download` / `history`）的 `csv_ensure` 或追加失败次数
 - `cycle_*`：整拍总耗时（循环顶到本拍结束）的最大值与均值；`dump_*` / `parse_*` / `calc_*` / `write_*` 依次为 dump（到 dumpsys 结束 / `__end` 标记时刻）、awk 解析加选层（1.8.7-B 合并，到 awk 退出）、帧差与 P95/卡顿计算、发布与 CSV 的窗口均值
 - `cpu`：`fpsd` 自身进程树（`/proc/<pid>/stat` 的 utime+stime+cutime+cstime，含已回收子进程）折算的单核百分比；读不到 `/proc` 时为 `-`。口径提醒：`dumpsys cpuinfo` 不计每拍的短命子进程（awk / dumpsys / date），1.8.5 基线复算里父进程列均值 3.055%、awk 子进程列 40/40 为 0.0%，两者不是同一口径
 
