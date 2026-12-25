@@ -9,7 +9,7 @@ import java.io.OutputStreamWriter;
  * 纯 java.io，无 android.* 依赖。
  *
  * 一行 key=value：beat=<epoch 秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<name>
- * 写临时文件本身不 fsync（每 2 秒重写一次，丢一拍无所谓）、失败即丢；
+ * 写临时文件本身不 fsync（每 10 秒重写一次，丢一拍无所谓）、失败即丢；
  * 替换复用 PosFile.replace：不能"改名失败就删旧文件"，否则会把上一拍健康状态也弄丢。
  */
 final class OverlayStateStore {

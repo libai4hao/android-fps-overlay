@@ -246,7 +246,7 @@ foreach ($p in $pairs) {
 # 读数过期阈值：代码 6000ms，文档写 6 秒
 $staleMs = if ($svc -match 'STALE_MS = (\d+)') { [int]$Matches[1] / 1000 } else { 0 }
 if ($staleMs -ne 6 -or $arch -notmatch '6 秒') { $drift += "读数过期阈值：代码=[${staleMs}s] 文档 6 秒=$($arch -match '6 秒')" }
-Check '阈值数字与文档一致（30/120/2/6）' ($drift.Count -eq 0) ($drift -join '；')
+Check '阈值数字与文档一致（30/120/10/6）' ($drift.Count -eq 0) ($drift -join '；')
 
 # ---------- 11 测试条数声明 ----------
 $hasShellN = $testing -match 'shell 侧（\d+ 条'

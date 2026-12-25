@@ -30,7 +30,7 @@
 | `/sdcard/Android/data/<app>/files/collect.txt` | 采集开关（1.7.9 起）：`off` 时采集脚本先写一次 `-- 0`、`SurfaceFlinger --timestats -disable` 再退出，看护脚本也不再拉起；`on` 或文件不存在都按"照常采集"。与 `pos.txt` 独立，互不影响 |
 | `/sdcard/Android/data/<app>/files/target.txt` | 目标包名（1.7.9 起），一行，可用空格分隔多个包；采集脚本启动时读它覆盖脚本里的 `TARGET_PKG=` 默认值。电脑端 `start-mobile.ps1 -Package` 与 App 的 Shizuku 启动写同一份 |
 | `/sdcard/Android/data/<app>/files/mode.txt` | 显示形态：`minimal`（默认，只有帧率）/ `standard`（主行帧率 + 刷新率，第二行 `帧P95` · 卡顿 · 温度）/ `chart`（再加 40 拍折线）。1.6.x 的 `compact` 等同于 `standard`；读不到、写坏都按 `minimal`。App 的读线程与 `pos.txt` 同一条通路读，读到就切，不需要额外命令通道 |
-| `/sdcard/Android/data/<app>/files/overlay.state` | App 的服务健康状态：`beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`，读线程每 2 秒覆盖写一次；看护脚本据此区分"进程在"和"Service 在跑" |
+| `/sdcard/Android/data/<app>/files/overlay.state` | App 的服务健康状态：`beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`，读线程每 10 秒覆盖写一次（`attached` / `pos` / `retry` 变化时立即写，不等心跳）；看护脚本据此区分"进程在"和"Service 在跑" |
 
 两份读数各自从本拍内容发布，互不依赖。发布失败时不写任何文件（也就不会刷新旧文件的时间戳），失败信息只进 `fpsd.log` 的 `publish failed` 行。1.8.10 起 `/data/local/tmp` 那份用内建 `echo` 写临时文件再由 mksh 内建 `rename` 原子替换（`umask 022`，新建即 0644）；external 那份改为原地覆盖、仅新建时 `chmod 664`——读方若正好撞上覆盖的截断窗口，`OverlayReader` 会因空行/非法行换读先写好的 tmpfs 镜像。`dumpsys ... -dump` 不再落 `/data/local/tmp` 下的 dump 临时文件（`/data` 是 f2fs 不是 tmpfs）：dump 直接进 `timestats_select.awk` 管道，退出码与结束时刻由标记行 `__end <rc> <uptime秒>` 随输出带回，awk 原样输出为 `__end <rc> <结束毫秒>`。
 

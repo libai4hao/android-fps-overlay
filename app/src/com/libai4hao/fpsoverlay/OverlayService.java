@@ -46,8 +46,12 @@ public class OverlayService extends Service {
      * 服务健康状态文件（与 pos.txt 同目录）：看护脚本靠它区分"App 进程在"和"Service 真的在跑"。
      * 只按 pidof 判活的话，addView 重试到上限后 stopSelf() 的服务会被当成"已恢复"。
      */
-    /** 状态心跳间隔。guard 侧失联阈值是 30 秒，2 秒一跳足够密，也不会给 FUSE 添负担 */
-    private static final long STATE_EVERY_MS = 2000;
+    /**
+     * 状态心跳间隔。guard 侧失联阈值 SERVICE_STALE 是 30 秒，10 秒一跳仍有 3 个周期余量，
+     * 却把 tmp + rename 的写入次数降到原来的 1/5；attached / pos / retry 变化时由
+     * markStateDirty() 立刻写一份，不等下一个心跳。
+     */
+    private static final long STATE_EVERY_MS = 10000;
 
     /** 窗口 View / LayoutParams / 几何同步（1.8.5 拆到 OverlayWindowController） */
     private OverlayWindowController win;
@@ -80,6 +84,13 @@ public class OverlayService extends Service {
     private volatile boolean userStopped = false;
     /** 上一次写状态文件的时刻，只在读线程里读写 */
     private long lastStateAt = 0;
+    /**
+     * 状态文件里看得见的字段（attached / pos / retry）变了就置位，读线程下一轮立刻重写一份，
+     * 不等 10 秒心跳；初值为 true 保证服务刚起（哪怕刚开机不到 10 秒）第一轮就先写一次。
+     */
+    private volatile boolean stateDirty = true;
+    /** 主线程改了状态字段后调用；读线程下一轮轮询（≤2 秒）落盘 */
+    private void markStateDirty() { stateDirty = true; }
 
     /** 上一次是否显示数字，只在翻转时打日志，避免刷屏 */
     private Boolean shown = null;
@@ -178,6 +189,7 @@ public class OverlayService extends Service {
                 // 用户去设置页点开之后下一次检查就挂上了。
                 if (addRetry < ADD_RETRY_MAX) Log.w(TAG, "缺少悬浮窗权限：等用户授权（每 30 秒重看）");
                 addRetry = 0;
+                markStateDirty();
                 showIdle("缺少悬浮窗权限：设置 → 特殊应用权限 → 悬浮窗");
                 h.removeCallbacks(this);
                 h.postDelayed(this, PERM_RECHECK_MS);
@@ -189,6 +201,7 @@ public class OverlayService extends Service {
                 return;
             }
             addRetry++;
+            markStateDirty();
             tryAddView();
         }
     };
@@ -220,6 +233,7 @@ public class OverlayService extends Service {
             cmdAt = SystemClock.elapsedRealtime();
             if ("off".equals(pos)) { shutdown(); return START_NOT_STICKY; }
             curPos = pos;
+            markStateDirty();
             // 没挂载时也要把 lp 更新掉：授权是异步的（addRetry 每 3s 重试一次），
             // 那时 addView 用的就是 lp。只改 curPos 会让浮层停在默认位置，而 pos.txt 里
             // 写的是同一个值，usePos 的相等判断恒成立，之后也不会自己纠正。
@@ -271,7 +285,8 @@ public class OverlayService extends Service {
                 while (!stopping) {
                     // 节流用单调钟：墙钟被回拨时 lastStateAt 会停在"未来"，状态文件几十秒不更新，guard 就判"失联"反复唤醒。落盘的时间戳仍用墙钟——人按真实时间读它。
                     long mono = SystemClock.elapsedRealtime();
-                    if (mono - lastStateAt >= STATE_EVERY_MS) {
+                    if (stateDirty || mono - lastStateAt >= STATE_EVERY_MS) {
+                        stateDirty = false;
                         lastStateAt = mono;
                         writeState(System.currentTimeMillis());
                     }
@@ -384,6 +399,7 @@ public class OverlayService extends Service {
         if (win == null || win.isAttached() || stopping) return;
         if (win.tryAdd()) {
             addRetry = 0;
+            markStateDirty();
             Log.i(TAG, "浮层已挂载，pos=" + curPos);
         } else {
             Log.w(TAG, "addView 失败（第 " + (addRetry + 1) + " 次），多半是没给悬浮窗权限");
@@ -404,6 +420,7 @@ public class OverlayService extends Service {
         if (pos.equals(curPos)) return false;
         Log.i(TAG, "位置切换 " + curPos + " -> " + pos);
         curPos = pos;
+        markStateDirty();
         if (win != null) win.wantPos(pos);
         syncWindowLayout();
         return false;
@@ -434,7 +451,7 @@ public class OverlayService extends Service {
      * 看护脚本据此判断 Service 是否真的在跑，而不是拿 pidof 当替代品——
      * addView 重试到上限后服务会 stopSelf()，进程却还留着。
      *
-     * 写临时文件本身不 fsync（每 2 秒重写一次，丢一拍无所谓）、失败即丢；
+     * 写临时文件本身不 fsync（每 10 秒重写一次，丢一拍无所谓）、失败即丢；
      * 但替换复用 PosFile.replace（1.8.2 外审复核）：不能像旧实现那样"改名失败就先把旧文件删掉"，
      * 否则第二步再失败会把上一拍的健康状态也弄丢，看护脚本当成就地失联。
      */

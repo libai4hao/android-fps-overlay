@@ -60,8 +60,9 @@ name  tmpAge  tmpLine  extAge  extLine  expectActive
 
 ## 3. `overlay.state`（App → guard）
 
-App 的 `OverlayService` 每 2 秒（`STATE_EVERY_MS = 2000`）覆盖写一次
-`files/overlay.state`，由 `OverlayStateStore` 格式化并经 `PosFile.replace` 原子替换：
+App 的 `OverlayService` 每 10 秒（`STATE_EVERY_MS = 10000`）覆盖写一次
+`files/overlay.state`；`attached` / `pos` / `retry` 变化时由 `markStateDirty()` 立即再写一份、不等心跳
+（guard 的 `SERVICE_STALE = 30` 秒阈值留 3 个周期余量）。由 `OverlayStateStore` 格式化并经 `PosFile.replace` 原子替换：
 
 ```text
 beat=<epoch 秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置名>

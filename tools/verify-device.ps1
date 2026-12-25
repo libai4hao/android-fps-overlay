@@ -8,7 +8,7 @@
       start-mobile  部署（推脚本、起进程、拉起 App），自检"东西在不在 + 读数新不新"；
       verify-device 回归（不重新部署），断言那几个只有真机才能验证的状态迁移：
         1. 设备在线、App 已安装、设备上已有 overlay.state
-        2. 唤醒 App 后 beat 在 8 秒内前进（Service 没停、没死）
+        2. 唤醒 App 后 beat 在 15 秒内前进（Service 没停、没死；1.8.20 起状态心跳 10 秒一次，原为 2 秒）
         3. attached=1（addView 成功；为 0 且 retry>0 多半是悬浮窗权限）
         4. 发 pos=off 后 20 秒内 stopping=1，且 beat 停止前进（没落盘就唤醒重发一次，再等 15 秒）
         5. 再等 35 秒（guard 的失联阈值是 30 秒），beat 仍不变 —— 用户关了就不许自己复活
@@ -198,11 +198,11 @@ $script:base = $null
 $null = Wait-Until { $s = Read-State; if ($s) { $script:base = $s; return $true }; return $false } 5 500
 $beat0 = if ($script:base) { $script:base.Beat } else { -1 }
 $t0 = Get-Date
-$advanced = Wait-Until { $s = Read-State; $s -ne $null -and $s.Beat -gt $beat0 } 8 500
+$advanced = Wait-Until { $s = Read-State; $s -ne $null -and $s.Beat -gt $beat0 } 15 500
 $st = Read-State
 $beat1 = if ($st) { $st.Beat } else { -1 }
 $cost = [int]((Get-Date) - $t0).TotalMilliseconds
-Add-Check '唤醒后心跳在前进（8 秒内）' ([bool]$advanced) `
+Add-Check '唤醒后心跳在前进（15 秒内）' ([bool]$advanced) `
     "beat $beat0 -> $beat1（${cost}ms 内没等到；Service 停了，或进程被系统冻结没解开——见上面的冻结状态）"
 Add-Check '浮层已挂载（attached=1）' ($st -ne $null -and $st.Attached) `
     "attached=0 retry=$($st.Retry)：多半是悬浮窗权限没开（重装 / 换包名之后一定会被收回），或 addView 还在重试" -Warn

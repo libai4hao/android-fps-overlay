@@ -42,11 +42,11 @@ POSFILE=/sdcard/Android/data/$APP_PKG/files/pos.txt
 # 采集开关：off = 用户在设置页点了「停止采集」，采集进程已退出，guard 不能再拉起它
 # （否则 20 秒后自己复活，和"停了"的语义相反）。pos.txt 只管浮层显隐，两者互不替代。
 COLLECTFILE=/sdcard/Android/data/$APP_PKG/files/collect.txt
-# 浮层 Service 的健康状态：App 侧每 2 秒覆盖写一次。pidof 只能证明"进程还在"，
+# 浮层 Service 的健康状态：App 侧每 10 秒覆盖写一次（attached / pos / retry 变化时立即写）。pidof 只能证明"进程还在"，
 # 证明不了 Service 还在——addView 重试到上限后 OverlayService 会 stopSelf()，
 # 进程留着、服务已经停了，只按 pidof 判活会把这种情况当成"已恢复"。
 STATE=/sdcard/Android/data/$APP_PKG/files/overlay.state
-# 心跳超过这个秒数没更新，判 Service 失联（App 每 2 秒写一次，留足 15 拍余量）
+# 心跳超过这个秒数没更新，判 Service 失联（App 每 10 秒写一次：留 3 个周期，可容忍丢 2 次写）
 SERVICE_STALE=30
 # 服务失联后的重试间隔：不设间隔的话，悬浮窗权限一直没给时每 20 秒拉起一次服务
 # （虽不抢焦点，但会空转）；对局中冻结/进程丢失也按这个间隔重试，避免每轮都打日志/拉进程

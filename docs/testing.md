@@ -156,7 +156,7 @@ Java 侧（551 条，不需要设备与 `android.jar`）：
 - `SettingsRepository`（1.8.5）：pos/mode/collect/scriptver/overlay.beat/日志末尾/历史统计读写与缺失走默认值；`UpdateCoordinator`（1.8.5）：点击语义（检查/取消/下载/安装/忙时无动作）、检查成功/失败迁移、缓存同步保留 FOUND 与 BLOCKED 终态、授权返回刷新提示
 - `OverlayLayout`（1.8.4 外审复核）：六档位置的 gravity / dp 偏移与旧 `applyPos` 一致（未知值退 `top_left`）；同位置 / 同紧凑态重复设置不触发同步；位置更新失败保留期望几何，按 500ms→1000→2000→4000 封顶退避重试，恢复后新位置最终生效；新位置到来立即重置退避；紧凑/展开更新失败同样保留期望态并重试
 - `Reading.mainText` / `Reading.metaText`（1.8.8）：主行极简档 `118` 不拼 Hz、标准/图表档 `118 120Hz` / `120 120Hz`，`hz` 为 0 或负数时不拼 `0Hz`；第二行完整文案 `帧P95 16.7ms · 卡0.0% · 电池33℃`，SoC / CPU 来源分别带 `SoC` / `CPU` 前缀，缺项自动跳过，三项都无输出空串
-- `Reading.readIntervalMs`（1.8.2 引入、1.8.7 性能项调活跃档）：有读数（`fps ≥ 0`，含 `0` 卡死读数）返回 1000ms，空闲（`fps = -1`，即 `--` / 读数过期 / 无文件）返回 2000ms——读线程据此退避，`overlay.state` 心跳仍每 2 秒写一次
+- `Reading.readIntervalMs`（1.8.2 引入、1.8.7 性能项调活跃档）：有读数（`fps ≥ 0`，含 `0` 卡死读数）返回 1000ms，空闲（`fps = -1`，即 `--` / 读数过期 / 无文件）返回 2000ms——读线程据此退避；`overlay.state` 心跳自 1.8.20 起每 10 秒（`STATE_EVERY_MS`）写一次，`attached` / `pos` / `retry` 变化时立即写，不等心跳（`Reading.readIntervalMs` 与心跳节拍无关）
 - `OverlaySample.isNewerThan`（1.8.7 样本驱动刷新）：首份样本、读数文件 mtime（`stamp`）变化、fps 等展示字段变化、活跃 ↔ 空闲切换都算新事件（图表档靠新 `stamp` 推点，只比 `sameAs` 会把折线冻住）；空闲原因文案里带 `age`（如 `已 7100ms` → `已 8100ms`）且其它字段不变时不算新事件，避免空闲期每拍白唤醒主线程
 - `Reading.overlayBeat`（1.8.2）：overlay.state 实际是单行空格分隔 `beat=… attached=… retry=… stopping=… pos=…`，单行 / 只有 `beat=N` / 前导空白都能取到；缺 `beat=`、`xbeat=99`（非整 token）、`beat=` 空值、`beat=abc`、`null` 一律返回 -1。真机验证发现旧实现按整行 `substring(5)` 解析会被 ` attached=1…` 噎住，设置页「浮层服务」永远显示未运行
 
@@ -197,7 +197,7 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 `start-mobile.ps1` 负责部署与"东西在不在"；`verify-device.ps1` 只做回归、不重新部署，专门断言只有真机才能看出来的状态迁移：
 
 1. 设备在线、App 已安装、`files/overlay.state` 可读（顺带打印 `cgroup.freeze` 冻结状态）
-2. 唤醒 App 后 `beat` 在 8 秒内前进（Service 没停、没死）
+2. 唤醒 App 后 `beat` 在 15 秒内前进（Service 没停、没死；1.8.20 起状态心跳 10 秒一次，原为 2 秒）
 3. `attached=1`（为 0 且 `retry>0` 时提示悬浮窗权限）。**这条只给 WARN，不算失败**：重装、换包名、清数据之后悬浮窗权限一定会被收回，那时 `attached=0` 是"等人去点一次授权"，不是回归。退出码只看其余几条，`WARN` 单独计数。
 4. 发 `pos=off`（先唤醒、再 `am broadcast -n <pkg>/.WakeReceiver --es pos off`）后 20 秒内 `stopping=1`，且心跳停止；没落盘就唤醒重发一次再等 15 秒（冻结的进程会丢首发的 intent）
 5. 再等 35 秒（比 guard 的 30 秒失联阈值多 5 秒），心跳仍不变——用户关了就不许自己复活
@@ -267,7 +267,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 7. `overlay.state` 的字段说明必须与 `OverlayStateStore` 实际写的一致（`beat` / `attached` / `retry` / `stopping` / `pos`）
 8. README 里链接的 `docs/*.md` 必须存在
 9. README 与 `docs/` 里引用的 `docs/images/*.png` 必须都存在，且该目录不许有没人引用的图（截图改名、文档忘改，或者塞了一张没用上的图，都在这里红）
-10. 守护脚本的阈值必须与 `docs/architecture.md` 的数字一致（服务失联 30s、恢复退避 120s、状态心跳 2s、读数过期 6s）
+10. 守护脚本的阈值必须与 `docs/architecture.md` 的数字一致（服务失联 30s、恢复退避 120s、状态心跳 10s、读数过期 6s）
 11. `docs/testing.md` 必须写明 shell、Pester 与 Java 三组的条数；Java 那一条会与 `Tests.java` 里的用例数静态比对（脚本里是逐条字面量，数得准）
 12. `fpsd.sh` 的 `CSV_HEADER` 必须是十二列、以 `,pkg,mono_ms,session` 结尾，且 `docs/data-format.md` 里逐字出现过这一行
 13. App 侧 `HistoryStore.HEADER` 必须与脚本的 `CSV_HEADER` 逐字相同——两边各存一份字符串是刻意的（App 不读 shell 变量），但也最容易一边加列、另一边忘掉，列名差一个字符 App 就按错的列取 `fps`

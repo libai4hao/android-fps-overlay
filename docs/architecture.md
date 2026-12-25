@@ -103,7 +103,7 @@ App 不能执行 `dumpsys`（需要 `android.permission.DUMP`，属系统签名�
 
 白名单与 `*batt*` 兜底都没命中时（部分精简 ROM 连 `battery` 类型都没有），退到 `dumpsys battery` 的 `temperature`（Android 官方 0.1℃ 口径，`279` → 27℃）；它也读不到或给 0 时，才看扫到的 SoC / CPU 节点并标来源（`SOC` / `CPU`）；连那些都没有才写 `-`。几条路径都用向下取整，同一个温度不会因为走哪条给出两个数。温度是慢变量，游戏内 5 拍读一次；空闲期不读（无电池节点 ROM 不再每 10 秒走一次 `dumpsys battery` 兜底），进入/切回游戏时计数归零、首拍立即重读（1.8.13），不会先显示上一局的旧温度。
 
-App 读线程活跃时每 1 秒读一次（1.8.7 起，与采集脚本 1 秒一拍对齐；1.8.2–1.8.6 为 500ms），空闲（读数为 `--`、过期或无读数文件）时退避到 2 秒一轮（与采集脚本闲置分支同拍；`overlay.state` 心跳仍每 2 秒写一次），**按更新时间挑新鲜的那份**：
+App 读线程活跃时每 1 秒读一次（1.8.7 起，与采集脚本 1 秒一拍对齐；1.8.2–1.8.6 为 500ms），空闲（读数为 `--`、过期或无读数文件）时退避到 2 秒一轮（与采集脚本闲置分支同拍；`overlay.state` 心跳每 10 秒写一次，`attached` / `pos` / `retry` 变化时立即写、不等心跳），**按更新时间挑新鲜的那份**：
 
 - 两个候选按 `lastModified` 从新到旧排，最新的一份超过 6 秒没更新就直接判过期、隐藏浮层
 - 新鲜的里读到 `--` 就隐藏，不拿另一份的旧数字顶上
@@ -189,7 +189,7 @@ layoutInDisplayCutoutMode = SHORT_EDGES; // API 28+：允许延伸到短边刘�
 - `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在 / 被冻结 / 服务失联（`overlay.state` 心跳过期）时直接 `am start-foreground-service -n <pkg>/.OverlayService`（1.8.4 起服务导出并挂 `DUMP` 权限，不经过 Activity、不抢焦点）；对局中绝不 `am start MainActivity`；服务未导出 / 权限拒绝特征且不在对局时，才退回 `am start -n <pkg>/.WakeActivity`（1.8.20+ 才有该入口，真正旧版 APK 需先升级）
 - 采集进程用 `setsid` 启动，父进程挂到 init 下，`adb disconnect` 后继续运行
 
-**`pidof` 不等于服务健康。** `OverlayService` 在 `addView` 一直失败时会走到"加不上浮层"这条路：**没有悬浮窗权限时不停服务**——原地每 30 秒重看一次权限（用户去设置页点开之后就自己挂上），否则 guard 见心跳消失就唤醒、起来又重试一轮，变成"每两分钟自停自起"，通知反复闪；只有"有权限却仍然加不上"才在重试到上限（约两分钟）后 `stopSelf()`：进程还在、Service 已经停了。guard 只看 `pidof` 就会认为"已恢复"，之后要么靠用户手动重开 App，要么一直没浮层。现在服务在读线程里每 2 秒往 `files/overlay.state` 写一行 `beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`（先写 `.tmp` 再改名，guard 不会读到半截）。guard 的判定顺序是：
+**`pidof` 不等于服务健康。** `OverlayService` 在 `addView` 一直失败时会走到"加不上浮层"这条路：**没有悬浮窗权限时不停服务**——原地每 30 秒重看一次权限（用户去设置页点开之后就自己挂上），否则 guard 见心跳消失就唤醒、起来又重试一轮，变成"每两分钟自停自起"，通知反复闪；只有"有权限却仍然加不上"才在重试到上限（约两分钟）后 `stopSelf()`：进程还在、Service 已经停了。guard 只看 `pidof` 就会认为"已恢复"，之后要么靠用户手动重开 App，要么一直没浮层。现在服务在读线程里每 10 秒往 `files/overlay.state` 写一行 `beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`（1.8.20 起由 2 秒放宽到 10 秒，`attached` / `pos` / `retry` 变化时立即再写一份；guard 阈值仍是 30 秒，留 3 个周期余量；先写 `.tmp` 再改名，guard 不会读到半截）。guard 的判定顺序是：
 
 | 状态文件 | 判定 | 动作 |
 | --- | --- | --- |

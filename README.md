@@ -60,7 +60,7 @@ dumpsys SurfaceFlinger --timestats -dump        （每秒一次）
 Shizuku（可选，1.6.0）：App 把 assets 里的脚本释放到 files/scripts/，
 由 shell 复制到 /data/local/tmp 并起 guard —— 与电脑端部署落到同一组路径
 
-Overlay App（每 2s）：写 files/overlay.state 服务心跳，guard 靠它区分"进程在"和"Service 在跑"
+Overlay App（每 10s，attached/pos/retry 变化立即写）：写 files/overlay.state 服务心跳，guard 靠它区分"进程在"和"Service 在跑"
 fpsd_guard.sh（设备端，每 20s）：采集进程没了就拉起；心跳停 120s 就重启；浮层服务失联/冻结时直接起服务（不拉起界面）
 keepalive.ps1（电脑端，每 15s）：连 guard 都被 ROM 清了，就经 adb 再拉起来
 ```
