@@ -253,6 +253,7 @@ pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，�
 1.8.20 真机验收（同上 PKG110 / Android 17 / mksh R59，2026-12-25，USB 串口 `3d3426d2`）：
 - 部署（debug 包原地覆盖安装 + `start-mobile.ps1` 推 1.8.20 脚本）：App `versionName=1.8.20` / `versionCode=54`、`fpsd.ver=1.8.20`，最终采集 pid 31114、guard 31139；`overlay.state` 为 `beat=1798188320 attached=1 retry=0 stopping=0 pos=top_left`；`verify-device.ps1 -SkipLifecycle` 6/6 通过（设备在线 / App 已安装 / overlay.state 可读 / 唤醒后心跳前进 / 浮层已挂载 / 读数格式合法）。
 - 无焦点解冻链路实测：`am force-stop com.libai4hao.fpsoverlay` 后 `pidof` 为空，guard 在下一轮按 `guard: start overlay service` 拉起服务（pid 30363），`topResumedActivity` 前后均为 `com.android.launcher/.Launcher`、`overlay.state` 心跳继续前进；单独执行 `am start-foreground-service -n com.libai4hao.fpsoverlay/.OverlayService` 同样直接起服务、不创建 Activity；`am start -n com.libai4hao.fpsoverlay/.WakeActivity` 从 shell（uid 2000，持 `DUMP`）成功且 `topResumedActivity` 不变，证实透明入口不抢焦点，普通应用无 `DUMP` 权限进不来。
+- 发布签名 1.8.20 验收（2026-12-25，同一台 PKG110 / Android 17，发布签名 `build/app.apk` 换签安装、恢复 pos/mode/collect/target/history，重开悬浮窗权限）：`verify-device.ps1` 全量 9/9 通过；DFM 前台 1 秒档 `stat` 连续 4 分钟 `n=60/60.9s`、`valid=exp`、`cpu=12.7–13.3%`、`dump_avg≈66ms`、`parse_avg≈30ms`；在设置页点「2 秒省电」后 `rate.txt=2`，5 秒检查点日志「采样周期切换为 2 秒（rate.txt）」热生效，回到游戏后 `stat` 为 `n=30/60s`、`valid=exp`、`cpu=7.2–8.2%`、`dump_avg≈52ms`、`parse_avg≈33ms`，`fps.txt` 正常刷新。
 
 Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己画的系统弹窗，脚本点不了，点完才会有 `moe.shizuku.manager.permission.API_V23` 的授权状态。所以这一条走人工验收（三态降级 / 6 秒内有心跳 / 杀进程 20 秒自恢复 / 关 Shizuku 不崩），口径见 [architecture.md](architecture.md#75-免电脑启动shizuku160)。
 
