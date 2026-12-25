@@ -114,7 +114,6 @@ if [ -f "$TARGET_FILE" ]; then
   fi
 fi
 OUT="$D/fps.txt"
-TMP="$D/fps.txt.tmp"
 # 外部目录里的文件属主是 shell（0660），部分 ROM 的 FUSE/SELinux 会挡住 App 读取，
 # 所以再同步一份到 /data/local/tmp（0644，App 可读）；App 两份都看，按 mtime 取新的
 OUT2=/data/local/tmp/fps.txt

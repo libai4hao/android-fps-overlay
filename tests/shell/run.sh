@@ -2316,7 +2316,7 @@ echo 1 > "$tmp/cg/apps/uid_$fuid/pid_$fpid/cgroup.freeze"
 eq 'is_frozen：cgroup.freeze=1 判为冻结' 'frozen' "$(FAKE_PID=$fpid sh "$frz_fn")"
 echo 0 > "$tmp/cg/apps/uid_$fuid/pid_$fpid/cgroup.freeze"
 eq 'is_frozen：cgroup.freeze=0 判为未冻结' 'not' "$(FAKE_PID=$fpid sh "$frz_fn")"
-eq 'is_frozen：进程缺失判为未冻结' 'not' "$(FAKE_PID= sh "$frz_fn")"
+eq 'is_frozen：进程缺失判为未冻结' 'not' "$(FAKE_PID='' sh "$frz_fn")"
 kill -9 "$fpid" 2>/dev/null
 
 op_fn="$tmp/overlay_perm.sh"
