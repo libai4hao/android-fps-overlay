@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（54 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（55 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -87,6 +87,7 @@
      52. architecture.md / testing.md 的 WakeActivity 回退描述与 guard 一致
      53. 设备端 awk 脚本清单与文档一致（2 个 .sh + 2 个 .awk）
      54. 1.8.20 P0 超时/残缺 dump 整拍跳过（dump_ok 门禁 + 截断夹具 + 文档口径）
+     55. 1.8.20 P2 dumpsys -t 5 代替 timeout（AOSP 超时哨兵在 awk 预过滤前识别并改写成 124）
 
      退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -862,7 +863,8 @@ $hotOk = ($fpsd -match '(?m)^umask 022') -and
          ($fpsd -match '__end \$_drc') -and
          ($tsAwk -match '(?m)^/\^__end / \{') -and
          ($tsAwk -match '!in_layer && !/\^\[ld\]/ \{ next \}') -and
-         ($tsAwk -match 'if \(has_end\) print "__end", end_rc, end_ms') -and
+         ($tsAwk -match 'if \(has_end\) \{') -and
+         ($tsAwk -match 'print "__end", end_rc, end_ms') -and
          ($ciYml -match 'mksh') -and
          ($shellTest.Contains('管道标记：__end 在预过滤前识别并换算成毫秒')) -and
          ($shellTest.Contains('mksh 模拟：稳态每拍外部进程 ≤ 4.5')) -and
@@ -1003,6 +1005,20 @@ $p0Ok = ($fpsd -match 'if \[ -n "\$drc" \] && \[ "\$drc" = "0" \] && \[ "\$prc" 
         ($testing.Contains('1.8.20 P0 超时/残缺 dump 整拍跳过'))
 Check '1.8.20 P0：超时/残缺 dump 整拍跳过（门禁 + 截断夹具 + 文档口径）' $p0Ok `
     "门禁=$($fpsd -match 'then dump_ok=1; fi') 分支=$($fpsd -match 'if \[ "\$dump_ok" = "1" \]; then') 保留基线=$($fpsd -match '保留 SNAP/HIST/prevt') 夹具=$truncFix arch=$($arch.Contains('超时/残缺 dump 整拍跳过（1.8.20 P0）')) dataFmt=$($dataFmt.Contains('整拍跳过')) testing=$($testing.Contains('1.8.20 P0 超时/残缺 dump 整拍跳过'))"
+
+# ---------- 55 1.8.20 P2：dumpsys -t 5 代替 timeout（AOSP 超时哨兵由 awk 改写成 124）----------
+# -t 到点时 dumpsys 只打哨兵行、退出码仍为 0；awk 必须在预过滤前识别并改写 end_rc=124，
+# 下游才能按 P0 整拍跳过并计入 dump_to。真机对照 dump_avg/cpu 无收益则不合入。
+$p2Ok = ($fpsd -match 'dumpsys -t 5 SurfaceFlinger --timestats -dump') -and
+        ($fpsd -notmatch 'timeout 5 dumpsys SurfaceFlinger --timestats -dump') -and
+        ($tsAwk -match '/\^\\\*\\\*\\\* SERVICE \.\*DUMP TIMEOUT/') -and
+        ($tsAwk -match 'if \(timed_out\) end_rc = 124') -and
+        ($shellTest.Contains('dumpsys -t 哨兵：预过滤前识别并改写成 rc=124')) -and
+        ($shellTest.Contains('P2：主 dump 每拍都用 dumpsys -t 5 限时')) -and
+        ($arch.Contains('dumpsys -t 5` 代替 `timeout 5')) -and
+        ($dataFmt.Contains('dumpsys -t'))
+Check '1.8.20 P2：dumpsys -t 5 代替 timeout（哨兵改写 124 + 整拍跳过口径）' $p2Ok `
+    "脚本=$($fpsd -match 'dumpsys -t 5 SurfaceFlinger') awk哨兵=$($tsAwk -match 'timed_out = 1') awk改写=$($tsAwk -match 'end_rc = 124') shell=$($shellTest.Contains('dumpsys -t 哨兵')) arch=$($arch.Contains('dumpsys -t 5')) dataFmt=$($dataFmt.Contains('dumpsys -t'))"
 
 Write-Host ''
 if ($failed -gt 0) {

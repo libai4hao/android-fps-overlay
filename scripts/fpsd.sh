@@ -172,7 +172,8 @@ COLLECT="$D/collect.txt"
 SNAP=/data/local/tmp/fpsd-snap.txt
 SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
 # 1.8.10：dump 不再落 /data/local/tmp 文件（/data 是 f2fs 不是 tmpfs），由主循环直接管道进
-# timestats_select.awk；dumpsys/timeout 的退出码与结束时刻用 `__end <rc> <uptime秒>` 标记行带出。
+# timestats_select.awk；dumpsys 的退出码与结束时刻用 `__end <rc> <uptime秒>` 标记行带出
+# （1.8.20 P2 起主 dump 用 dumpsys 自带 `-t 5` 限时，超时哨兵由 awk 改写成 rc=124）。
 #
 # 1.8.10 热路径约定：Android 的 /system/bin/sh 是 mksh，没有内建 printf（每调一次都 fork
 # /system/bin/printf），echo、rename、read 才是内建。显式 umask 022 让新建文件直接是 0644，
@@ -1431,14 +1432,18 @@ while true; do
   [ "$prevt" -gt 0 ] && st_exp=$((st_exp + 1))
 
   # 1.8.10：不落盘，dumpsys 输出直接进 awk 管道（不再每秒往 /data 写约 1MB dump）。
-  # timeout/dumpsys 的退出码与结束时刻由组内内建命令拼成 `__end <rc> <uptime秒>` 标记行，
-  # 由 timestats_select.awk 原样带到 stdout；组内先 echo 一个空行，timeout 打断在无换行的
+  # 1.8.20 P2：用 dumpsys 自带的 `-t 5`（秒）代替外层的 `timeout 5`，每拍少 fork 一个进程。
+  # 坑：AOSP dumpsys.cpp 到点后只打印 `*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***`
+  # 仍以 0 退出，所以由 timestats_select.awk 在预过滤前识别哨兵行并把 end_rc 改写成 124，
+  # 下游口径与 timeout 的 124 完全一致（计入 dump_to，P0 门禁整拍跳过）。
+  # dumpsys 的退出码与结束时刻由组内内建命令拼成 `__end <rc> <uptime秒>` 标记行，
+  # 由 timestats_select.awk 原样带到 stdout；组内先 echo 一个空行，dumpsys 输出停在没有换行的
   # 半行时标记仍从行首开始。awk 侧先识别标记、再预过滤（标记以 '_' 开头，否则会被过滤掉）。
   now_ms; td0=$ms_now
   prev_arg=""
   [ -f "$SNAP" ] && prev_arg=$SNAP
   : > "$SNAPT" 2>/dev/null
-  res=$({ timeout 5 dumpsys SurfaceFlinger --timestats -dump 2>/dev/null
+  res=$({ dumpsys -t 5 SurfaceFlinger --timestats -dump 2>/dev/null
           _drc=$?
           _up=""
           read -r _up _ < /proc/uptime 2>/dev/null
@@ -1469,7 +1474,7 @@ while true; do
     st_dumperr=$((st_dumperr + 1))
   fi
   # 1.8.20 P0：只有干净的一拍才允许进入选层/算帧差/发布/提交基线。判据三条同时成立：
-  # 带 __end 标记（drc 非空）、drc=0（timeout 杀掉时是 124）、awk 退出码 0。
+  # 带 __end 标记（drc 非空）、drc=0（dumpsys -t 超时由 awk 哨兵改写成 124）、awk 退出码 0。
   # 超时被杀时 dumpsys 只吐出前半段，残缺快照若被当成基线提交（mvf SNAPT SNAP + 更新 prevt），
   # 下一拍帧差会凭空多出被截掉的帧——读数虚高或被钳成 clamp；若残缺差值仍是正的，这一拍
   # 还会直接拿它出数。截断在目标图层块之前时 SNAPT 为空，若不拦住会落进"无图层"分支
