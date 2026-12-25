@@ -436,25 +436,9 @@ sim_setup() {
 
     cat > "$s/bin/timeout" <<'FAKE'
 #!/bin/sh
+# 1.8.20 P2 起主 dump 不再走 timeout，改用 dumpsys 自带 -t 5；这里只剩 battery/activity 等命令的透传。
+# 超时模拟（TIMEOUT_AT / TIMEOUT_EMPTY_AT）改在假 dumpsys 里按 AOSP 行为打哨兵行、退出码 0。
 shift
-# 1.8.20 P0：模拟 dumpsys SurfaceFlinger --timestats -dump 超时（timeout 杀掉返回 124）。
-# TIMEOUT_AT 拍：假 dumpsys 输出被截断的 dump（只吐出一半新帧）；TIMEOUT_EMPTY_AT 拍：
-# 截在目标图层块之前，什么都不输出。都只持续 0.5 秒（一拍），下一拍恢复正常。
-if [ -n "${TIMEOUT_AT:-}${TIMEOUT_EMPTY_AT:-}" ]; then
-    case "$*" in
-    *SurfaceFlinger*--timestats*-dump*)
-        cms=$(cut -d. -f1 "$SIMROOT/clock_s"); cms=$((cms * 1000))
-        if [ -n "${TIMEOUT_AT:-}" ] && [ "$cms" -ge "$TIMEOUT_AT" ] && [ "$cms" -lt $((TIMEOUT_AT + 500)) ]; then
-            FPSD_TRUNC=1 "$@"
-            exit 124
-        fi
-        if [ -n "${TIMEOUT_EMPTY_AT:-}" ] && [ "$cms" -ge "$TIMEOUT_EMPTY_AT" ] && [ "$cms" -lt $((TIMEOUT_EMPTY_AT + 500)) ]; then
-            FPSD_TRUNC_EMPTY=1 "$@"
-            exit 124
-        fi
-        ;;
-    esac
-fi
 exec "$@"
 FAKE
     # 模拟真机这条路：pidof 查得到进程，但 ROM 挡住 /proc/<pid>/oom_score_adj
@@ -514,6 +498,8 @@ FAKE
     cat > "$s/bin/dumpsys" <<'FAKE'
 #!/bin/sh
 echo "$*" >> "$SIMROOT/dumpsys_calls"
+# 1.8.20 P2：主 dump 形如 `dumpsys -t 5 SurfaceFlinger --timestats -dump`；剥掉 -t <秒> 再按服务分发
+if [ "$1" = "-t" ]; then shift 2; fi
 now=$(awk '{ printf "%.0f", $1 * 1000 }' "$SIMROOT/clock_s")
 # 当前前台的目标包：默认 GAME_PKG；给了 GAME_PKG2 且过了 SWITCH_PKG_AT 就换成第二个
 # （多包名 A→B：前台始终是"目标游戏"，不会经过桌面，所以没有 leave / exit_game）
@@ -538,6 +524,17 @@ if [ "$1" = "SurfaceFlinger" ]; then
     esac
     case "$*" in
         *-dump*)
+            # 1.8.20 P2：dumpsys -t 超时的模拟——一次性的 to_once / err_once 场景文件（dumpto / dumperr 用例）。
+            # -t 到点时 AOSP 只打哨兵行且退出码仍为 0（由 awk 识别并改写成 124）；err_once 模拟其它非 0 退出。
+            if [ -f "$SIMROOT/to_once" ] && [ ! -f "$SIMROOT/to_once_done" ]; then
+                : > "$SIMROOT/to_once_done"
+                echo "*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***"
+                exit 0
+            fi
+            if [ -f "$SIMROOT/err_once" ] && [ ! -f "$SIMROOT/err_once_done" ]; then
+                : > "$SIMROOT/err_once_done"
+                exit 3
+            fi
             echo "$now" >> "$SIMROOT/dump_times"
             f=$(cat "$SIMROOT/frames")
             # 帧是否还在涨：FREEZE_AT 之前涨，之后冻结；RETURN_AT 之后（切回游戏）恢复
@@ -556,14 +553,23 @@ if [ "$1" = "SurfaceFlinger" ]; then
             if [ -n "$SWITCH_AT" ] && [ "$SWITCH_AT" != "-" ] && [ "$now" -ge "$SWITCH_AT" ]; then
                 lid=4003
             fi
-            # 1.8.20 P0：超时截断的 dump——FPSD_TRUNC_EMPTY 只剩全局段（截在图层块之前）；
-            # FPSD_TRUNC 少输出 TRUNC_DROP 帧（截在第二个刷新率块中间）
-            if [ -n "${FPSD_TRUNC_EMPTY:-}" ]; then
+            # 1.8.20 P0/P2：dumpsys -t 超时截断的 dump——TIMEOUT_EMPTY_AT 只剩全局段（截在图层块之前）；
+            # TIMEOUT_AT 少输出 TRUNC_DROP 帧（截在第二个刷新率块中间）。两者末尾都补 AOSP 哨兵行、
+            # 退出码仍为 0，由 timestats_select.awk 改写成 rc=124（与旧 timeout 124 同口径）。
+            to=""
+            if [ -n "${TIMEOUT_EMPTY_AT:-}" ] && [ "$TIMEOUT_EMPTY_AT" != "-" ] && [ "$now" -ge "$TIMEOUT_EMPTY_AT" ] && [ "$now" -lt $((TIMEOUT_EMPTY_AT + 500)) ]; then
+                to=empty
+            fi
+            if [ -n "${TIMEOUT_AT:-}" ] && [ "$TIMEOUT_AT" != "-" ] && [ "$now" -ge "$TIMEOUT_AT" ] && [ "$now" -lt $((TIMEOUT_AT + 500)) ]; then
+                to=part
+            fi
+            if [ "$to" = "empty" ]; then
                 echo "displayRefreshRate = 120 fps"
+                echo "*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***"
                 exit 0
             fi
             tsp=$f
-            if [ -n "${FPSD_TRUNC:-}" ]; then tsp=$((f - ${TRUNC_DROP:-30})); fi
+            if [ "$to" = "part" ]; then tsp=$((f - ${TRUNC_DROP:-30})); fi
             cat <<SNAP
 displayRefreshRate = 120 fps
 layerName = bb12000 SurfaceView[$fgp/com.epicgames.ue4.GameActivity](BLAST)#$lid
@@ -575,6 +581,7 @@ present2present histogram is as below:
 desired2present histogram is as below:
 20ms=$tsp 40ms=0
 SNAP
+            [ "$to" = "part" ] && echo "*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***"
             ;;
     esac
     exit 0
@@ -2508,20 +2515,10 @@ eq '采集统计：stat 行字段与计数完整' \
     'stat 60000ms: n=60 exp=59 valid=59 pub_tmp_ok=59 pub_ext_ok=59 pub_all_fail=0 missed=0 dump_to=0 dump_err=0 parse_err=0 csv_err=0 nolayer=0 cycle_max=0ms cycle_avg=0.0ms dump_avg=0.0ms parse_avg=0.0ms calc_avg=0.0ms write_avg=0.0ms cpu=-' \
     "$stat_line"
 
-# dump 超时（timeout 退出码 124）单独计入 dump_to，不算 dump_err；1.8.20 P0 起坏拍整拍跳过：
-# 不提交残缺基线、不走无图层分支（nolayer 仍为 0），第 2 拍正常 dump 只建基线，之后照常出数
+# dump 超时（1.8.20 P2：dumpsys -t 到点打哨兵行、退出码 0，awk 改写成 124）单独计入 dump_to，不算 dump_err；
+# P0 起坏拍整拍跳过：不提交残缺基线、不走无图层分支（nolayer 仍为 0），第 2 拍正常 dump 只建基线，之后照常出数
 sim_setup dumpto
-cat > "$s/bin/timeout" <<'FAKE'
-#!/bin/sh
-shift
-case "$*" in
-    *"SurfaceFlinger --timestats -dump"*)
-        if [ ! -f "$SIMROOT/to_done" ]; then : > "$SIMROOT/to_done"; exit 124; fi
-        ;;
-esac
-exec "$@"
-FAKE
-chmod +x "$s/bin/timeout"
+: > "$s/to_once"
 sim_run dumpto - 99999999999999 1000.000 62
 got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=58 valid=58 pub_tmp_ok=58 pub_ext_ok=58 pub_all_fail=0 missed=0 dump_to=1 dump_err=0 parse_err=0 csv_err=0 nolayer=0 ' || true)
 eq '采集统计：dump 超时按退出码 124 单独计数，不计 dump_err、不误记 nolayer' '1' "$got"
@@ -2566,23 +2563,29 @@ eq '管道标记：带标记时候选快照与文件输入逐字节一致' 'same
 got=$(printf '__end 124 10.5\n' | awk -v pkg='com.tencent.tmgp.dfm' -f "$tsawk")
 eq '管道标记：无图层时 __end 仍原样输出（rc=124）' '__end 124 10500' "$got"
 
+# 1.8.20 P2：dumpsys -t 超时时 AOSP 先打哨兵行再以 0 退出。awk 必须在预过滤前认出哨兵，
+# END 把 end_rc 改写成 124，下游才会按 P0 整拍跳过并计入 dump_to。
+got=$({ printf '__end 0 1000.500\n'; printf "*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***\n"; } |
+    awk -v pkg='com.tencent.tmgp.dfm' -f "$tsawk")
+eq 'dumpsys -t 哨兵：预过滤前识别并改写成 rc=124' '__end 124 1000500' "$got"
+{ cat "$fixtures/timestats_a.txt"; printf '__end 0 1234.567\n'; printf "*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***\n"; } |
+    awk -v pkg='com.tencent.tmgp.dfm' -f "$tsawk" > "$tmp/p2sent.out"
+eq 'dumpsys -t 哨兵：残缺图层仍在时首行也是 rc=124（下游整拍跳过）' '__end 124 1234567' "$(head -1 "$tmp/p2sent.out")"
+got=$(grep -c 'DUMP TIMEOUT' "$tmp/p2sent.out" || true)
+eq 'dumpsys -t 哨兵：哨兵行不进选区输出' '0' "$got"
+# 主 dump 的 dumpsys 调用确实带 -t 5、不再包 timeout：看假 dumpsys 记录的参数
+sim_setup p2t
+sim_run p2t - 99999999999999 1000.000 3
+got=$(grep -c '^-t 5 SurfaceFlinger --timestats -dump$' "$s/dumpsys_calls" || true)
+eq 'P2：主 dump 每拍都用 dumpsys -t 5 限时（参数带 -t 5）' '3' "$got"
+
 # dump 自身失败（非 0 且不是 124）：有标记行时计入 dump_err，而不是 parse_err；
 # 1.8.20 P0 起坏拍整拍跳过、不落进无图层分支，第 2 拍正常 dump 只建基线，之后照常出数
 sim_setup dumperr
-cat > "$s/bin/timeout" <<'FAKE'
-#!/bin/sh
-shift
-case "$*" in
-    *"SurfaceFlinger --timestats -dump"*)
-        if [ ! -f "$SIMROOT/err_done" ]; then : > "$SIMROOT/err_done"; exit 3; fi
-        ;;
-esac
-exec "$@"
-FAKE
-chmod +x "$s/bin/timeout"
+: > "$s/err_once"
 sim_run dumperr - 99999999999999 1000.000 62
 got=$(grep ' stat 60000ms: ' "$s/dlt/fpsd.log" 2>/dev/null | head -n 1 | grep -c ' n=60 exp=58 valid=58 pub_tmp_ok=58 pub_ext_ok=58 pub_all_fail=0 missed=0 dump_to=0 dump_err=1 parse_err=0 csv_err=0 nolayer=0 ' || true)
-eq '管道归因：timeout 非 0（非 124）计入 dump_err，不计 parse_err、不误记 nolayer' '1' "$got"
+eq '管道归因：dump 非 0（非 124）计入 dump_err，不计 parse_err、不误记 nolayer' '1' "$got"
 
 # publish()（复用上面带 mvf 桩的 pub_fn）：umask 022 下 tmp 镜像新建即 0644、external 新建后
 # 0644 → chmod 0664；第二次发布是原地覆盖，不再 rename、也不再每拍 chmod，且没有 .tmp 残留

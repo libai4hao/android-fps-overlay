@@ -11,7 +11,8 @@
 - **超时/残缺 dump 不再污染读数（P0）**：`dumpsys` 被 `timeout` 杀掉时输出可能截在两个刷新率块之间，以前残缺快照会被当成正常基线提交，下一拍帧差凭空多出漏掉的帧（虚高或被钳成 `clamp`），差值仍为正时当拍就会拿残缺值出数；截断在图层块之前还会被当成"没有图层"清掉基线。现在只有带 `__end` 标记、退出码 0、解析退出码 0 的完整 dump 才允许出数/提交基线，坏拍整拍跳过并保留上一份基线（`dump_to`/`dump_err`/`parse_err` 照常计数，`nolayer` 不涨）。
 - **`overlay.state` 状态文件写入 2 秒 → 10 秒**：心跳文件以前每 2 秒覆盖写一次（写 tmp + `PosFile.replace` 三次改名），现在 `STATE_EVERY_MS = 10000`，写与改名次数约减少 80%；`attached` / `pos` / `retry` 变化时由 `markStateDirty()` 在读线程下一拍立即写一份，不等心跳，guard 的 `SERVICE_STALE = 30` 秒阈值仍留 3 个周期余量。`verify-device.ps1` 的心跳断言与 `docs/testing.md` 的验收条目同步改为 15 秒内。
 - **2 秒省电档（P1）**：设置页「采样间隔」新增「1 秒 / 2 秒省电」开关，写 `files/rate.txt`（`2` = 省电档，其余一律 1 秒）；`fpsd.sh` 启动读一次、运行中与 `collect.txt` 共用 5 秒检查点热切换（保留 `SNAP`/`prevt` 基线、清直方图窗口与连续零帧计数），不用重启采集。dump / 解析次数减半（按约 11% 单核估算降到 5–6%，未上真机实测），代价是浮层刷新慢一倍、短时掉帧会被平均掉一部分。所有按 1 秒写死的阈值改由 `apply_rate` 按周期重算（`CALC_MAX_MS` 4000/7000、`RESUME_MS` 3000/5000、`HIST_MAX` 10/5、`ZEROS_LIMIT` 3/2、`NOLAYER_LIMIT` 30/15、`TEMP_EVERY` 5/3）；App 侧 `CHART_GAP_MS` 3000→5000、`HistoryAnalyzer` 用 `mono_ms` 差值中位数推断周期并按周期加权完整率 / 卡顿 / 大厅 / 低帧段（CSV 格式不变）。
-- **测试与文档**：shell 378 / Pester 117 / Java 565 / 文档一致性 54 条全绿；`docs/architecture.md`、`docs/testing.md`、`docs/troubleshooting.md` 与部署清单同步为 4 个设备端文件（2 sh + 2 awk），版本标签与 Manifest / `SCRIPT_VER` 一致。
+- **`dumpsys -t 5` 代替 `timeout`（P2，本地分支 `p2-dumpsys-t`，待真机对照后决定是否合入）**：主 dump 用 dumpsys 自带的 `-t 5` 限时，每拍少起一个 `timeout` 进程。AOSP `dumpsys -t` 到点后只打印 `*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***`、退出码仍为 0，`timestats_select.awk` 在预过滤前识别哨兵行并把 `end_rc` 改写成 124，下游 `dump_to` 计数与 P0 整拍跳过口径不变。上机对比同场景 `dump_avg` 与 `cpu`，看不出差别就不合入。
+- **测试与文档**：shell 382 / Pester 117 / Java 565 / 文档一致性 55 条全绿；`docs/architecture.md`、`docs/testing.md`、`docs/troubleshooting.md` 与部署清单同步为 4 个设备端文件（2 sh + 2 awk），版本标签与 Manifest / `SCRIPT_VER` 一致。
 
 ## 1.8.17（2026-12-24）
 

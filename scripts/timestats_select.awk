@@ -55,6 +55,15 @@
     has_end = 1
     next
 }
+# 1.8.20 P2：dumpsys -t 超时。AOSP dumpsys.cpp 在 -t 到点时打印哨兵行
+#   *** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***
+# 但进程仍以 0 正常退出，单看退出码会把残缺输出当成完整 dump。这里必须在预过滤之前识别
+# （以 '*' 开头），END 里把 end_rc 改写成 124，与 timeout 杀掉时的口径一致：
+# fpsd.sh 计入 dump_to 并按 P0 整拍跳过（不提交残缺基线、不出读数）。
+/^\*\*\* SERVICE .*DUMP TIMEOUT/ {
+    timed_out = 1
+    next
+}
 { sub(/\r$/, "") }
 # 1.8.10 预过滤：非图层块里只有 displayRefreshRate / layerName 两类行（均以 d / l 开头）会影响状态，
 # 其余行（约 1MB dump 的绝大多数）直接跳过。layer 块内（in_layer=1）不过滤。
@@ -322,7 +331,11 @@ in_layer && hist_want != "" && /^[0-9]+ms=/ {
 }
 
 END {
-    if (has_end) print "__end", end_rc, end_ms
+    if (has_end) {
+        # dumpsys -t 到点时退出码仍是 0，靠哨兵行判定：对 shell 一律报 124（超时）
+        if (timed_out) end_rc = 124
+        print "__end", end_rc, end_ms
+    }
     # 1) 生成候选快照（顺序照搬原 timestats.awk 的 for (id in frames)），存下选层所需字段
     nc = 0
     for (id in frames) {
