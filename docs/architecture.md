@@ -186,7 +186,7 @@ layoutInDisplayCutoutMode = SHORT_EDGES; // API 28+：允许延伸到短边刘�
 两块：
 
 - `fpsd.sh` 每一拍先写一次采集心跳 `/data/local/tmp/fpsd.beat`（不经过发布链路，所以"写不出去"不会让心跳停）
-- `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在 / 被冻结 / 服务失联（`overlay.state` 心跳过期）时直接 `am start-foreground-service -n <pkg>/.OverlayService`（1.8.4 起服务导出并挂 `DUMP` 权限，不经过 Activity、不抢焦点）；对局中绝不 `am start MainActivity`；旧版本 App 服务未导出且不在对局时，才退回 `am start --ez silent true`
+- `fpsd_guard.sh` 每 20 秒检查一次：采集进程不在就 `setsid` 拉起；心跳超过 120 秒没更新才重启；浮层 App 进程不在 / 被冻结 / 服务失联（`overlay.state` 心跳过期）时直接 `am start-foreground-service -n <pkg>/.OverlayService`（1.8.4 起服务导出并挂 `DUMP` 权限，不经过 Activity、不抢焦点）；对局中绝不 `am start MainActivity`；服务未导出 / 权限拒绝特征且不在对局时，才退回 `am start -n <pkg>/.WakeActivity`（1.8.20+ 才有该入口，真正旧版 APK 需先升级）
 - 采集进程用 `setsid` 启动，父进程挂到 init 下，`adb disconnect` 后继续运行
 
 **`pidof` 不等于服务健康。** `OverlayService` 在 `addView` 一直失败时会走到"加不上浮层"这条路：**没有悬浮窗权限时不停服务**——原地每 30 秒重看一次权限（用户去设置页点开之后就自己挂上），否则 guard 见心跳消失就唤醒、起来又重试一轮，变成"每两分钟自停自起"，通知反复闪；只有"有权限却仍然加不上"才在重试到上限（约两分钟）后 `stopSelf()`：进程还在、Service 已经停了。guard 只看 `pidof` 就会认为"已恢复"，之后要么靠用户手动重开 App，要么一直没浮层。现在服务在读线程里每 2 秒往 `files/overlay.state` 写一行 `beat=<epoch秒> attached=<0|1> retry=<n> stopping=<0|1> pos=<位置|off>`（先写 `.tmp` 再改名，guard 不会读到半截）。guard 的判定顺序是：
@@ -227,14 +227,14 @@ guard 自身也要少 fork：`overlay.state` 的字段读取 `state_field()` 旧
 **浮层 App 的恢复路径（1.8.4 重做）。** 1.8.3 及以前的 guard 在进程缺失/冻结/服务失联时先发 `WakeReceiver` 广播，2 秒解不开就退回 `am start MainActivity --ez silent true`。真机日志显示每次进对局 5–20 秒就会因进程被 ROM 冻住触发一次回退：Activity 把整个 App 任务（历史页/设置页）拉到前台，游戏失焦，`fpsd.sh` 立刻记「已退出」并清 TimeStats，十几秒后再「进入」，一局被切碎并丢约 20 秒样本。现在改成两层：
 
 - **App 侧防冻结**：`OverlayService` 无读数时不再把 `root` 设 `View.GONE`（真机 `mViewVisibility=0x8`、无 surface，等于"没有可见窗口"，ColorOS 会把前台服务也冻进 freezer）。现在始终保持窗口 `VISIBLE`，无读数时收成 1×1 透明、`FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE` 的可见占位（`setCompactWindow(true)`），有读数时恢复气泡尺寸/背景；位置与紧凑/展开共用 `OverlayLayout` + `syncWindowLayout()` 统一同步（失败按退避重试），`pos=off` 或服务停止时整个窗口移除。真机实测（PKG110 / Android 17）：亮屏状态下退到别的应用后 `cgroup.freeze` 持续为 `0`，心跳每 2 秒前进，历史页/游戏不会再因为等待第一拍读数被冻住。熄屏进入 Dozing 后系统仍会把它冻住（`cgroup.freeze=1`），点亮屏幕回到 Awake 时自动解冻为 `0`，所以不影响亮屏对局。
-- **guard 侧无焦点拉起**：`OverlayService`（1.8.4 起）`exported=true` + `android:permission="android.permission.DUMP"`（signature|privileged，只有 shell/root 持有），guard 改用 `am start-foreground-service -n <pkg>/.OverlayService`。真机实测进程被 `am force-stop` 后也能直接拉起，不创建 Activity、`topResumedActivity` 不变；进程仍在但服务停止时同样幂等恢复。**但进程已经冻在 freezer（`cgroup.freeze=1`）时，ColorOS 会拒绝 startService**（`am` 打印 `Error: Not found; no service started.`），`am broadcast` 与 `am unfreeze` 也解不开——所以冻结分支仍每 120 秒试一次起服务（别的 ROM 可能有效）并记日志，**但无论成败都不在对局中 `am start`**；旧版本 App 服务未导出时的 `am start --ez silent true` 回退只在游戏不在前台（读数 `--`）才允许走。对局数据优先于当场显示浮层。
+- **guard 侧无焦点拉起**：`OverlayService`（1.8.4 起）`exported=true` + `android:permission="android.permission.DUMP"`（signature|privileged，只有 shell/root 持有），guard 改用 `am start-foreground-service -n <pkg>/.OverlayService`。真机实测进程被 `am force-stop` 后也能直接拉起，不创建 Activity、`topResumedActivity` 不变；进程仍在但服务停止时同样幂等恢复。**但进程已经冻在 freezer（`cgroup.freeze=1`）时，ColorOS 会拒绝 startService**（`am` 打印 `Error: Not found; no service started.`），`am broadcast` 与 `am unfreeze` 也解不开——所以冻结分支仍每 120 秒试一次起服务（别的 ROM 可能有效）并记日志，**但无论成败都不在对局中 `am start`**；服务未导出 / 权限拒绝特征时的 `am start -n <pkg>/.WakeActivity` 回退只在游戏不在前台（读数 `--`）才允许走，且只在 1.8.20+ 的 APK 上存在（真正旧版 APK 需先升级）。对局数据优先于当场显示浮层。
 
 ## 7.5 免电脑启动（Shizuku，1.6.0）
 
 默认链路是电脑端 `start-mobile.ps1` 经 adb push。装了 Shizuku 之后可以在手机上做同样的事：Shizuku 的进程跑在 shell（uid 2000）下，`dumpsys` 与 `setsid` 都能用，正好是采集需要的那点权限。
 
 ```
-APK assets（构建时从 scripts/ 复制：2 个 .sh + 6 个 .awk）
+APK assets（构建时从 scripts/ 复制：2 个 .sh + 2 个 .awk）
   └─ App 经 Shizuku 的 stdin 管道逐个写入（1.8.2 起，不经 external files）：
        sh -c "cat > /data/local/tmp/<name>.new && chmod 755/644 … && mv -f … /data/local/tmp/<name>"
         └─ /data/local/tmp/fpsd_guard.sh（路径与电脑端部署完全一致）

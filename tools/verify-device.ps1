@@ -104,7 +104,7 @@ function Wait-Until([scriptblock]$Cond, [int]$TimeoutSec, [int]$IntervalMs = 100
 }
 
 # 唤醒：优先直接起 OverlayService（1.8.4 起 exported + DUMP 权限，不经过 Activity、不抢焦点），
-# 旧版本 App 服务未导出或进程被 ROM 冻结需要解冻时，退回 WakeActivity。
+# 服务未导出/权限拒绝或进程被 ROM 冻结需要解冻时，退回 WakeActivity（1.8.20+ 才有该入口）。
 # 注意：冻结态下 am start-foreground-service 会打 "Error: Not found; no service started." 并以非 0
 # 退出，Invoke-Shell 重试 3 次后返回空串——空输出也必须当作失败回退，否则不会解冻，随后发的
 # WAKE 广播也会因进程冻结而送不达（2026-12-21 真机复验「关闭后重新拉起」一步踩到）。

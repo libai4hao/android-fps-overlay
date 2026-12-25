@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     自动探测 adb 与已连接设备 -> 推送两个 shell 脚本和两个 awk 解析器（共 4 个文件）
-    -> 重启采集与看护进程 -> 优先以无焦点方式拉起浮层前台服务（旧版本退回 WakeActivity）->
+    -> 重启采集与看护进程 -> 优先以无焦点方式拉起浮层前台服务（服务未导出/权限拒绝特征才退回 WakeActivity）->
     自检进程/守护/窗口/读数。
 
     自检不只看"东西在不在"：读数还要格式合法、且 6 秒内更新过。文件存在、窗口注册
@@ -122,7 +122,7 @@ try {
 
     Write-Host '4) 拉起浮层...'
     # 1.8.4 起 OverlayService 导出且挂 DUMP 权限，优先直接起前台服务：不拉 Activity、不抢焦点，
-    # 对局中部署脚本也不会打断游戏。旧版本 App 服务未导出时退回 WakeActivity。
+    # 对局中部署脚本也不会打断游戏。服务未导出/权限拒绝特征时才退回 WakeActivity。
     # 起服务刚重装/刚重启时偶发一次失败，先无焦点重试一次再考虑回退。
     # 1.8.5：退出码/输出分类收敛到 Common.ps1 的 Resolve-OverlayServiceStart（Pester 覆盖），
     # 脚本只负责重试与执行动作。
@@ -137,11 +137,11 @@ try {
         Write-Host '   已通过前台服务拉起浮层（不经过界面）'
     } else {
         $trimmed = $svcStart.Trimmed
-        # 只有旧版本 APK（OverlayService 未导出）才退回 WakeActivity；锁屏 Doze / 进程冻结时的
+        # 只有服务未导出/权限拒绝特征才退回 WakeActivity；锁屏 Doze / 进程冻结时的
         # "Not found; no service started"、空输出等失败绝不 am start——那会把 App 任务拉到前台，
         # 对局中来这么一下就会切走游戏焦点（宁可自检报失败让用户解锁后重跑）。
         if ($svcStart.OldService) {
-            Write-Host "   前台服务拉起失败（$trimmed，旧版本服务未导出），退回 WakeActivity" -ForegroundColor Yellow
+            Write-Host "   前台服务拉起失败（$trimmed，服务未导出/权限拒绝），退回 WakeActivity" -ForegroundColor Yellow
             Invoke-AdbChecked -Arguments @('shell', "am start -n $appPkg/.WakeActivity") -Action '拉起浮层 App'
         } else {
             Write-Host "   前台服务拉起失败（$trimmed）" -ForegroundColor Yellow

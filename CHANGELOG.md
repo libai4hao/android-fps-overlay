@@ -2,6 +2,14 @@
 
 只记面向使用者的变化。实现细节看 `git log`，踩坑过程看 `docs/troubleshooting.md`。
 
+## 1.8.20（2026-12-25）
+
+**Code Review 剩余 Should 修复（不抢焦点解冻 / 更新与历史收口）**
+
+- **解冻入口改为 `WakeActivity`**：`MainActivity` 退化为纯 launcher 入口，不再接受 `--ez silent true` 或 `--es pos`；新增挂 `DUMP` 权限的透明 `WakeActivity` 供 adb shell/root 无焦点解冻，guard、`start-mobile.ps1`、`verify-device.ps1`、`install-apk.ps1` 全改走它。真正低于 1.8.20 的旧 APK 需先升级，不含该入口。
+- **应用内更新与历史页**：检查失败后不再用旧缓存版本拦截新版本；历史导出与统计移后台线程只读快照，切换筛选后状态条「N 局」即时同步；会话页处理加载错误与不完整样本；`TimeStats` 持有只增不减，nolayer 重试成功补归属标记（详见 1.8.17）。
+- **测试与文档**：shell 357 / Pester 117 / Java 551 / 文档一致性 53 条全绿；`docs/architecture.md`、`docs/testing.md`、`docs/troubleshooting.md` 与部署清单同步为 4 个设备端文件（2 sh + 2 awk），版本标签与 Manifest / `SCRIPT_VER` 一致。
+
 ## 1.8.17（2026-12-24）
 
 **Code Review 修复（导出健壮性 / 历史页状态条 / TimeStats 归属）**

@@ -4,7 +4,7 @@
     文档与代码的一致性检查：把"两处必须相同、但没人校验"的常量与表述钉在一起。
 
 .DESCRIPTION
-    只查机械可判的几项，不评判文字好坏（50 条，顺序与下面的 Check 调用一致）：
+    只查机械可判的几项，不评判文字好坏（53 条，顺序与下面的 Check 调用一致）：
       1. AndroidManifest 的 versionName 必须等于 CHANGELOG 顶部那一段的版本号
       2. versionCode 必须是正整数
       3. 读数协议必须写成三列（`<fps> <hz>` 后面必须跟 ` <`），README 与 docs 都不许只写两列
@@ -83,8 +83,11 @@
      48. CSV 导出：后台线程只读 shown 快照，make() 异常收口为 staged=false
      49. 历史页 render() 末尾重设状态条（切换筛选后 N 局同步）
      50. fpsd TimeStats：ts_owned 只增不减，nolayer 重试成功补归属标记
+     51. README / testing.md 的当前版本标签与 Manifest versionName 一致
+     52. architecture.md / testing.md 的 WakeActivity 回退描述与 guard 一致
+     53. 设备端 awk 脚本清单与文档一致（2 个 .sh + 2 个 .awk）
 
-    退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
+     退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
 .EXAMPLE
     pwsh -File tests\docs\check.ps1
@@ -960,6 +963,29 @@ $reMark = ($reBody -match 'ts_owned=1; ts_ready=1') -and ($reBody -match ': > "\
           ($fpsd -match '(?m)^\s+ts_reenable$')
 Check 'fpsd TimeStats：ts_owned 只增不减，nolayer 重试成功补归属标记' ($tsOwnGrow -and $reMark) `
     "只增不减=$tsOwnGrow 重试建标记=$reMark"
+
+# ---------- 51 当前批次版本标签与 Manifest 对齐（1.8.20）----------
+# 源码注释 / README / testing.md 若先宣称了尚未发布的版本号，发版时容易漏 bump Manifest / SCRIPT_VER。
+$readmeVer = if ($readme -match '(?:\d+\.\d+\.\d+\s*/\s*)(\d+\.\d+\.\d+)\s*起') { $Matches[1] } else { '' }
+$testingVer = if ($testing -match '（(\d+\.\d+\.\d+) 起[^）]*`MainActivity` 不再接受') { $Matches[1] } else { '' }
+$batchVerOk = ($readmeVer -ne '') -and ($readmeVer -eq $mVer) -and ($testingVer -eq $mVer)
+Check 'README / testing.md 的当前版本标签与 Manifest versionName 一致' $batchVerOk `
+    "README=[$readmeVer] testing=[$testingVer] manifest=[$mVer]"
+
+# ---------- 52 WakeActivity 回退描述与 guard 一致（1.8.20）----------
+# MainActivity 已不再接受 --ez silent true，guard 回退的是 .WakeActivity（1.8.20+ 才有该 Activity）。
+$wakeOk = ($arch -notmatch 'am start --ez silent true') -and ($arch -match '\.WakeActivity') -and
+          ($guard -match 'am start -n \$APP_PKG/\.WakeActivity') -and
+          ($testing -notmatch '旧版(?:本)?退回 `\.WakeActivity`')
+Check 'architecture.md / testing.md 的 WakeActivity 回退描述与 guard 一致' $wakeOk `
+    "arch无旧参数=$($arch -notmatch 'am start --ez silent true') arch含WakeActivity=$($arch -match '\.WakeActivity') testing无误导=$($testing -notmatch '旧版(?:本)?退回 `\.WakeActivity`')"
+
+# ---------- 53 设备端部署清单与文档一致（1.8.16 删了 hist_stats.awk）----------
+$awkFiles = @(Get-ChildItem (Join-Path $repoRoot 'scripts') -Filter '*.awk' -File)
+$trouble = Read-Text 'docs/troubleshooting.md'
+$manifestOk = ($awkFiles.Count -eq 2) -and ($arch -notmatch '6 个 \.awk') -and ($trouble -notmatch '6 个 \.awk')
+Check '设备端脚本清单与文档一致（2 个 .sh + 2 个 .awk）' $manifestOk `
+    "awk实际=$($awkFiles.Count) arch=$($arch -notmatch '6 个 \.awk') troubleshooting=$($trouble -notmatch '6 个 \.awk')"
 
 Write-Host ''
 if ($failed -gt 0) {

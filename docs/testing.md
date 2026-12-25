@@ -69,7 +69,7 @@ stdout 是选中的图层一行（十列）：
 
 本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 35 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
 
-shell 侧（356 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
+shell 侧（357 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -119,7 +119,7 @@ shell 侧（356 条，全部不需要网络；其中 6 条 mksh 稳态进程数�
 - 单实例自检：`fpsd.pid` 指向无关进程（pid 复用）时既不杀它，也不让位，自己接管继续出读数
 - 换图层后 `fpsd-hist.txt` 只剩新图层的拍（旧窗口被清掉，P95 不用等 10 秒）
 - 冻结解冻：读数新鲜且游戏在前台时直接 `am start-foreground-service` 拉起浮层服务；假 `am` 收到服务启动就把冻结位改成 0（模拟系统解冻），断言有服务启动、**没有** `MainActivity`；服务拉起后仍冻结（假冻结位一直是 1）时按 `SERVICE_RETRY_GAP` 只尝试一次、绝不 `am start` 抢焦点，并留下"仍被冻结"日志
-- 进程缺失：对局中 `pidof` 为空（无冻结位可读）时直接 `am start-foreground-service`、不 `am start`；不在对局且旧版本服务未导出（假 `am` 报 not exported）时才退回 `.WakeActivity`（带 `android.permission.DUMP`、不抢焦点）
+- 进程缺失：对局中 `pidof` 为空（无冻结位可读）时直接 `am start-foreground-service`、不 `am start`；不在对局且服务未导出/权限拒绝（假 `am` 报 not exported）时才退回 `.WakeActivity`（带 `android.permission.DUMP`、不抢焦点，1.8.20+ 才有该入口）
 - 冻结/缺失的三个"不该动"：读数是 `--`、读数文件是空的、`pos.txt` 是 `off`，都不唤醒也不 `am start`
 - 子 shell 假象：造一个"父进程 + 它 fork 的子进程"都在匹配列表里（真的父子关系），guard 不得记"发现 2 个"，也不得杀掉父进程
 - 读数选择跨端契约（1.8.5）：`tests/shell/run.sh` 抽出 `fpsd_guard.sh` 的 `file_mtime` / `file_age` / `reading_active`，逐行跑 `tests/contracts/reading_selection.tsv`（12 个用例，夹具行数单独断言），与 Java `OverlayReader` 用同一份夹具；覆盖最新文件过期/为空/非法行时回退旧文件、精确 `--` 立即空闲、mtime 平局 tmp 优先、前导点/负数/双点等非法 token
@@ -204,8 +204,8 @@ pwsh -File tests\run-tests.ps1 -Only Docs    # 只文档一致性
 
 两条真机前提（脚本已按它们设计，别当成 App 的 bug）：
 
-- **唤醒优先直接起服务，位置命令仍走广播**：1.8.4 起 `OverlayService` 导出并挂 `android.permission="android.permission.DUMP"`（只有 shell/root 持有），`start-mobile.ps1` 先 `am start-foreground-service -n <pkg>/.OverlayService` 无焦点拉起；只有失败信息表明旧版本服务未导出（`not exported` / `Permission Denial` / `Requires permission`）时才退回 `am start -n <pkg>/.WakeActivity`（1.8.20 起 `MainActivity` 不再接受 `--ez silent true`），锁屏 Doze 冻结等其它失败只报告原因、不退回界面。`verify-device.ps1` 的 `Wake-App` 在旧版本未导出或进程冻结需解冻时退回 `.WakeActivity`（验证脚本会主动造冻结态，不在对局中使用）。位置/关闭命令仍走 `am broadcast -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos <位置>`，不往 Service 塞 `pos`；1.7.11 起 `MainActivity` 也不再接受 `--es pos`——它是 exported 的 launcher 入口，兼作命令通道等于把"关浮层 / 改位置"开放给第三方。
-- **广播前必须先唤醒**：targetSdk 34 会延后投递给后台进程的广播，本机（PKG110 / ColorOS）实测 App 无可见窗口时单独发的广播**整条丢弃**（`am broadcast` 仍打印 `result=0`，接收器没有日志）。所以命令要两条一起发——先 `Wake-App` 把进程拉成前台服务（旧版退回 `.WakeActivity`），再广播；`verify-device.ps1` 的 `Invoke-OverlayCommand` 与 `install-apk.ps1` 的恢复位置都按这个顺序。
+- **唤醒优先直接起服务，位置命令仍走广播**：1.8.4 起 `OverlayService` 导出并挂 `android.permission="android.permission.DUMP"`（只有 shell/root 持有），`start-mobile.ps1` 先 `am start-foreground-service -n <pkg>/.OverlayService` 无焦点拉起；只有失败信息表明服务未导出或权限拒绝（`not exported` / `Permission Denial` / `Requires permission`）时才退回 `am start -n <pkg>/.WakeActivity`（1.8.20 起才有该入口，`MainActivity` 不再接受 `--ez silent true`；真正旧版 APK 需先升级），锁屏 Doze 冻结等其它失败只报告原因、不退回界面。`verify-device.ps1` 的 `Wake-App` 在服务未导出/权限拒绝或进程冻结需解冻时退回 `.WakeActivity`（验证脚本会主动造冻结态，不在对局中使用）。位置/关闭命令仍走 `am broadcast -n <pkg>/.WakeReceiver -a com.libai4hao.fpsoverlay.WAKE --es pos <位置>`，不往 Service 塞 `pos`；1.7.11 起 `MainActivity` 也不再接受 `--es pos`——它是 exported 的 launcher 入口，兼作命令通道等于把"关浮层 / 改位置"开放给第三方。
+- **广播前必须先唤醒**：targetSdk 34 会延后投递给后台进程的广播，本机（PKG110 / ColorOS）实测 App 无可见窗口时单独发的广播**整条丢弃**（`am broadcast` 仍打印 `result=0`，接收器没有日志）。所以命令要两条一起发——先 `Wake-App` 把进程拉成前台服务（服务未导出/权限拒绝时退回 `.WakeActivity`，1.8.20+ 才有该入口），再广播；`verify-device.ps1` 的 `Invoke-OverlayCommand` 与 `install-apk.ps1` 的恢复位置都按这个顺序。
 - **心跳不是连续在跳**：ColorOS / HyperOS 一类 ROM 会把后台的浮层进程按 pid 冻进 cgroup freezer（`cgroup.freeze=1`），冻结期间心跳停、`pos.txt` 没人读。所以心跳类断言必须先唤醒再采样，写状态前也要先确认已经解冻（`apps/uid_<uid>/pid_<pid>` 与 `uid_<uid>/pid_<pid>` 两种布局都试）。
 
 ```powershell
@@ -247,11 +247,15 @@ pwsh -File tools\verify-device.ps1 -SkipLifecycle   # 只看状态与心跳，�
   - 场景 B（nolayer 重试 `ts_reenable` 补建标记）：放失败开关 + 空 dump 开关进 DFM，进入那拍 `-enable` 失败（「进入 com.tencent.tmgp.dfm，TimeStats 未就绪…」）不建标记；每拍 `-dump` 为空累计 nolayer，第 30 拍（17:52:51，开关仍在）「重新 -enable 失败 rc=1」、仍无标记；撤掉失败开关后第 60 拍（17:53:21）`ts_reenable` 成功（shim `enable ok`）并补建 `fpsd.ts_owned` → `kill -9` 该进程后启动 guard，新实例（20827）启动自检日志「发现上次残留的 TimeStats 归属标记，已补 -disable 并清理标记」（17:53:49），随后按仍在前台的 DFM 正常重新进入。
   - 收尾：`target.txt` 恢复单包名 `com.tencent.tmgp.dfm`、回桌面、杀临时 guard/fpsd、删 `inject-*`；`start-mobile.ps1 -Serial … -Package com.tencent.tmgp.dfm` 恢复后采集 pid 21960 / guard 21986（正常 PATH，无 `inject-bin`），`fpsd.ts_owned` 不存在，浮层自检运行中、读数 `-- 0`。
 
+1.8.20 真机验收（同上 PKG110 / Android 17 / mksh R59，2026-12-25，USB 串口 `3d3426d2`）：
+- 部署（debug 包原地覆盖安装 + `start-mobile.ps1` 推 1.8.20 脚本）：App `versionName=1.8.20` / `versionCode=54`、`fpsd.ver=1.8.20`，最终采集 pid 31114、guard 31139；`overlay.state` 为 `beat=1798188320 attached=1 retry=0 stopping=0 pos=top_left`；`verify-device.ps1 -SkipLifecycle` 6/6 通过（设备在线 / App 已安装 / overlay.state 可读 / 唤醒后心跳前进 / 浮层已挂载 / 读数格式合法）。
+- 无焦点解冻链路实测：`am force-stop com.libai4hao.fpsoverlay` 后 `pidof` 为空，guard 在下一轮按 `guard: start overlay service` 拉起服务（pid 30363），`topResumedActivity` 前后均为 `com.android.launcher/.Launcher`、`overlay.state` 心跳继续前进；单独执行 `am start-foreground-service -n com.libai4hao.fpsoverlay/.OverlayService` 同样直接起服务、不创建 Activity；`am start -n com.libai4hao.fpsoverlay/.WakeActivity` 从 shell（uid 2000，持 `DUMP`）成功且 `topResumedActivity` 不变，证实透明入口不抢焦点，普通应用无 `DUMP` 权限进不来。
+
 Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己画的系统弹窗，脚本点不了，点完才会有 `moe.shizuku.manager.permission.API_V23` 的授权状态。所以这一条走人工验收（三态降级 / 6 秒内有心跳 / 杀进程 20 秒自恢复 / 关 Shizuku 不崩），口径见 [architecture.md](architecture.md#75-免电脑启动shizuku160)。
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 50 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 53 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -290,13 +294,22 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 35. Android 17 Shizuku 降级提示（1.8.2 外审复核）：`ShizukuPolicy` 的 `AUTH_BLOCKED_SDK = 37`、文案含「当前系统不支持授权」、有 `clickHint`；`SettingsActivity` 走 `ShizukuPolicy.stateText` / `ShizukuPolicy.clickHint` / `shzText(`；README / architecture / 设置页至少一处含该文案；Java 单测覆盖 `shizuku/blocked_no_permission` 与 `shizuku/click_blocked_hint`
 36. 依赖还原与构建前检查（1.8.2 外审复核）：`tools/lib/ShizukuDependencies.ps1`（由 `Common.ps1` 加载）有 `Get-ShizukuDeps` / `Get-ShizukuDepStatus`；`tools/restore-deps.ps1` 校验 AAR 与 jar SHA-256 并抽 `classes.jar`；`build-apk.ps1` 在 `javac 编译 Java 源码` 之前调用 `Get-ShizukuDepStatus` 且报错含 `restore-deps.ps1`；libs/README、build.md、README 都提到 `restore-deps.ps1`
 37. 设计边界（1.8.2 外审复核）：`architecture.md` 与 README 写明不采集触摸 / 陀螺仪 / 网络，不能单凭 FPS 日志判断角色漂移根因
-38. 不抢焦点防冻结（1.8.4 / 1.8.5，1.8.20 收紧）：`AndroidManifest.xml` 的 `OverlayService` 必须 `exported="true"` 且挂 `android.permission.DUMP`，`WakeActivity` 必须 `exported="true"` 且挂 `android.permission.DUMP`，`MainActivity` 不再接受 `--ez silent true` / `--es pos`；`OverlayService.java` 必须有 `setCompactWindow` / `syncWindowLayout` / `ensureWindowSynced`，`OverlayService.java` + `OverlayWindowController.java` 必须有 `layout.wantPos` / `layout.wantCompact` / `lp.width = 1`，不再出现 `applyPos` 与 `root.setVisibility(View.GONE)`；窗口几何统一在纯状态类 `OverlayLayout`（`geometry()` + `markFailed()` 退避重试），`Tests.java` 覆盖位置/紧凑更新失败后的重试恢复；`fpsd_guard.sh` 必须走 `am start-foreground-service` / `start_overlay_service`，直接拉 `MainActivity` 的命令只允许保留在「进程缺失且不在对局」那一处兜底，对局中（`reading_active`）绝不出现；`start-mobile.ps1` 调用 `Resolve-OverlayServiceStart`（`tools/lib/AndroidDevice.ps1`），只有服务启动失败信息含 `not exported` / `Permission Denial` 等旧版本特征时才退回 `am start -n <pkg>/.WakeActivity`，其它失败保留「不退回静默 Activity」提示；`verify-device.ps1` 的 `Wake-App` 在 `am start-foreground-service` 输出为空或报错（冻结态 `am` 非 0 退出，重试后为空串）时都回退 `WakeActivity` 解冻
+38. 不抢焦点防冻结（1.8.4 / 1.8.5，1.8.20 收紧）：`AndroidManifest.xml` 的 `OverlayService` 必须 `exported="true"` 且挂 `android.permission.DUMP`，`WakeActivity` 必须 `exported="true"` 且挂 `android.permission.DUMP`，`MainActivity` 不再接受 `--ez silent true` / `--es pos`；`OverlayService.java` 必须有 `setCompactWindow` / `syncWindowLayout` / `ensureWindowSynced`，`OverlayService.java` + `OverlayWindowController.java` 必须有 `layout.wantPos` / `layout.wantCompact` / `lp.width = 1`，不再出现 `applyPos` 与 `root.setVisibility(View.GONE)`；窗口几何统一在纯状态类 `OverlayLayout`（`geometry()` + `markFailed()` 退避重试），`Tests.java` 覆盖位置/紧凑更新失败后的重试恢复；`fpsd_guard.sh` 必须走 `am start-foreground-service` / `start_overlay_service`，直接拉 `WakeActivity` 的命令只允许保留在「进程缺失且不在对局」那一处兜底，对局中（`reading_active`）绝不出现；`start-mobile.ps1` 调用 `Resolve-OverlayServiceStart`（`tools/lib/AndroidDevice.ps1`），只有服务启动失败信息含 `not exported` / `Permission Denial` 等服务未导出/权限拒绝特征时才退回 `am start -n <pkg>/.WakeActivity`（1.8.20+ 才含该入口，真正旧版 APK 需先升级），其它失败保留「不退回静默 Activity」提示；`verify-device.ps1` 的 `Wake-App` 在 `am start-foreground-service` 输出为空或报错（冻结态 `am` 非 0 退出，重试后为空串）时都回退 `WakeActivity` 解冻
 39. 1.8.7-C：TimeStats 生命周期（启动不无条件 `-enable`、进入/切换/首轮探测失败回退才走 `stats_enable`、离开与 `collect=off` 只 `-disable` 一次、`cleanup()` 校验 `fpsd.pid` 属自己且持有统计、空闲 `/proc` 快路径 2s 探测与回退 10s）；CSV v4（`mono_ms`/`session` 写入、解析、长整型、导出补列、`HistoryCsv.ps1` 带出）；历史完整率（缺失秒 / 零帧 / 恢复 / 采集重启 / 设备重启 / 改时，列表与详情展示完整率、采集异常、低帧区间）；`HistorySource` 单线程执行器 + `cancel(true)` + 请求代号丢弃过期结果
 40. 1.8.8：标准/图表档主行带当拍刷新率（极简仍是单数字、`hz` 无效不拼 `0Hz`），第二行前缀为 `帧P95 `；文案由 `Reading.mainText` / `Reading.metaText` 生成并有 Java 单测，README / architecture / testing / 设置页说明同步
 41. 1.8.9：CSV 表头核对缓存与双目标独立大小检查（`csv_hdr_dl`/`csv_hdr_hist`、`csv_sz_dl`/`csv_sz_hist`）、发布成败分路径计数（`pub_tmp_ok` / `pub_ext_ok` / `pub_all_fail`）、TimeStats 状态按返回码记账（`ts_enable_ok` / `ts_clear_ok` / `ts_ready` / `stats_disable`）；`architecture.md` / `data-format.md` 写明 TimeStats 是共享资源不是独占锁与 `stat` 行新字段；shell 单测覆盖表头缓存、history 独立换号、两路发布都失败计数、`-enable` / `-clear` / `-disable` 失败分支
 42. 1.8.10 采集热路径减负：`fpsd.sh` 必须有 `umask 022`、`mvf()`（mksh `KSH_VERSION` + `rename` 优先）、内建 `echo` 发布 `/data/local/tmp` 与 external 两份读数、CSV/心跳不再 `printf`、不再出现 `DUMPT` / `printf --`、`__end $_drc` 管道标记与 `mvf "$SNAPT" "$SNAP"`；`timestats_select.awk` 先识别 `/^__end /` 再预过滤 `!in_layer && !/^[ld]/ { next }`、`END` 开头输出 `if (has_end) print "__end", end_rc, end_ms`；`ci.yml` 装 `mksh`；shell 单测含 `__end` 管道标记用例与 mksh 稳态每拍外部进程 ≤ 7 用例；`architecture.md` / `data-format.md`（不再列 `fpsd-dump.tmp`、写明 `__end`）/ `testing.md` 同步
 43. 1.8.11 浮层定宽与 guard 小项：`Reading` 有 `FPS_MIN_WIDTH_MINIMAL_DP = 24` / `FPS_MIN_WIDTH_WITH_HZ_DP = 64` / `META_MIN_WIDTH_DP = 140` 与 `fpsMinWidthDp` / `metaMinWidthDp`；`OverlayWindowController` 有 `applyMode(String mode)` 并设两个 `setMinWidth(dp(...))`，`OverlayService.applyModeUi` 调 `win.applyMode(mode)`、第二行无内容时为 `View.INVISIBLE`；`Tests.java` 有 `overlayMinWidth()`；`fpsd_guard.sh` 不再出现 `printf`，主循环有 `daemons=$(list_daemons)` 单次快照；`architecture.md` / `testing.md` 含 1.8.11 说明
 44. 1.8.17 code review 修复：历史页导出在后台线程只读 `shown` 快照（`new ArrayList<HistoryStore.Session>(shown)`，`detailCsv(snap, low)` / `summaryCsv(snap)`，不再把 `shown` 直接传进后台线程）且 `CsvExport.startAsync` 用 try/catch 包住 `text.make()` 收口为 `staged=false`；`HistoryActivity.render()` 末尾重设状态条（`status.setText(statusText(lastCollecting))`）且加载回调把 `r.collecting` 记入 `lastCollecting`；`fpsd.sh` 的 `ts_owned` 只增不减（`if [ "$ts_enable_ok" = "1" ]; then ts_owned=1; fi`，不再出现 `ts_owned=$ts_enable_ok`），`ts_reenable()` 重试成功写 `TSMARK` 且主循环调用它
+45. 1.8.20 不抢焦点解冻入口：`WakeActivity` 挂 `DUMP` 权限且不接受 `--ez silent true` / `--es pos`，`MainActivity` 退化为纯 launcher；guard / `start-mobile.ps1` / `verify-device.ps1` / `install-apk.ps1` 全改走 `.WakeActivity`（正文不再写「旧版退回静默 Activity」）；shell / Java / Pester 用例覆盖
+46. 更新检查失败后的缓存拦截修复：`UpdateCoordinator.isCachedBlocked` 与 4 参 `afterCheckFailure`、`SettingsActivity` 的 `preCheckState` / `preCheckCachedVersion`；Java 单测覆盖
+47. 历史后台线程与定时收口：`HistorySource.stamp` / `statusText` / `collecting` 移 `LOAD_POOL`，`SessionActivity` 导出走 `startAsync`，`Adapter.getView` 复用 `convertView`，`SettingsRepository` 写盘后台化，`SessionActivity.onLoaded` 处理 `r.error` / `r.isPartial()`；`SettingsActivity` / `HistoryActivity` 用 `shutdown()` 收口
+48. `fpsd.sh` 温度扫描与时钟收口：`read_temp` 一次枚举 `thermal_zone*/type`、电池不可用约 60s 退避、`clock_rebase` 前 `stat_flush`、`publish()` 删 arg-less 死分支；`Reading` / `FrameSparklineView` 提公共阈值常量，`SettingsActivity` 复用 `C_*` 常量；shell 单测覆盖
+49. 发布链校验门与恢复失败收口（93fda7c）：`update.ps1` 缺 `app.apk.sha256` 拒绝安装、`publish-lanzou.ps1` 缺资产 sha256 拒绝上传、卸载重装备份清单集中在 `Get-ApkBackupList` 且恢复侧覆盖 pos/mode/collect/target/history
+50. 批次 D 测试补齐：`HistorySelect` / `UpdatePolicy` 纯函数单测、`is_frozen` / `overlay_perm` / 权限拒绝分支 shell 用例；`README` / `docs/architecture.md` / `docs/testing.md` 版本与用例数同步
+51. README / `docs/testing.md` 的当前版本标签与 `AndroidManifest.xml` `versionName` 一致（防止文档先宣称未发布版本，发版漏 bump Manifest / `SCRIPT_VER`）
+52. `docs/architecture.md` / `docs/testing.md` 的 `WakeActivity` 回退描述与 `fpsd_guard.sh` 一致，正文不再出现 `am start --ez silent true` 或把回退说成旧版专属入口
+53. 设备端部署清单与文档一致：`scripts/` 实际只有 2 个 .sh + 2 个 .awk，`docs/architecture.md` / `docs/troubleshooting.md` 不再写 6 个 .awk
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

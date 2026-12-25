@@ -16,7 +16,7 @@ adb shell cat /sdcard/Android/data/com.libai4hao.fpsoverlay/files/fps.txt   # �
 | 检查 | 命令 | 判断 |
 | --- | --- | --- |
 | 采集进程在不在 | `adb shell "pgrep -f '^sh /data/local/tmp/fpsd\.sh$'"` | 没有就是没启动，重跑 `start-mobile.cmd` |
-| 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（8 个文件都要在：2 个 .sh + 6 个 .awk） |
+| 是不是缺解析器 | `adb shell "cat /data/local/tmp/fpsd.log"` 里有 `missing awk parser` | 推送不完整，重跑 `start-mobile.cmd`（4 个文件都要在：2 个 .sh + 2 个 .awk） |
 | 游戏是不是前台 | `adb shell "dumpsys activity activities" \| awk -f scripts/top_activity.awk`（脚本内部就是这么判的；手边没有仓库时可以退回 `grep -m1 topResumedActivity`，部分 ROM 只有 `mResumedActivity`） | 不是前台时脚本故意写 `-- 0`，浮层也就隐藏 |
 | 图层名能否匹配 | `adb shell "dumpsys SurfaceFlinger --timestats -dump \| grep -i surfaceview"` | 一个都不到说明包名写错，或游戏用了别的层名 |
 | 是否自己关掉了 | `adb shell "cat /sdcard/Android/data/com.libai4hao.fpsoverlay/files/pos.txt"` | 是 `off` 就一直不显示，点浮层 App 里的角标重新选位置即可 |
@@ -65,7 +65,7 @@ adb shell "am start -n com.libai4hao.fpsoverlay/.WakeActivity"
 
 `am broadcast` 打印了 `Broadcast completed: result=0` 却什么都没发生，`logcat | grep FpsOverlay` 里也没有 `wake: broadcast received`——广播根本没送到接收器。targetSdk 34 起，投递给**后台（cached）进程**的广播会被延后；本机（PKG110 / ColorOS）实测更狠：App 没有可见窗口时单独发的那条广播直接丢弃。
 
-先唤醒、再发命令，两条一起（1.8.4 起优先用前台服务唤醒，不拉界面；旧版本服务未导出时用 `am start -n com.libai4hao.fpsoverlay/.WakeActivity`）：
+先唤醒、再发命令，两条一起（1.8.4 起优先用前台服务唤醒，不拉界面；服务未导出/权限拒绝时用 `am start -n com.libai4hao.fpsoverlay/.WakeActivity`，1.8.20+ 才有该入口，真正旧版 APK 需先升级）：
 
 ```powershell
 adb shell "am start-foreground-service -n com.libai4hao.fpsoverlay/.OverlayService"
