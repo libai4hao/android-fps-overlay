@@ -209,14 +209,29 @@ list_daemons() {
   allsp=""
   for p in $all; do allsp="$allsp$p "; done
   for p in $all; do
-    pp=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
+    # 1.8.21：原来每个 pid 起两次 awk 读 /proc/$p/stat（ppid=$4、starttime=$22），空闲时 guard 每 20 秒
+    # 也要起 2–3 个 awk；改成内建 read + set -- 切词，0 fork。comm 可能带空格或括号（`(a) b)`），
+    # 所以先剥到最后一个 ") "：其后第 1 个词是 state（字段 3）、第 2 个是 ppid（字段 4）、
+    # 第 20 个是 starttime（字段 22）。读不到（进程刚退出 / 没权限）就跳过，与旧 awk 空输出时
+    # 空 ppid 命中 `"  "` 被当父进程过滤掉的结果一致。
+    _sl=""
+    { IFS= read -r _sl < "/proc/$p/stat"; } 2>/dev/null
+    case "$_sl" in
+      *') '*) _sl=${_sl##*') '} ;;
+      *) continue ;;
+    esac
+    set -f
+    # shellcheck disable=SC2086  # 故意按空格切词取字段（stat 只有数字与单字母状态，不含通配符）
+    set -- $_sl
+    set +f
+    pp=${2:-}
     case " $allsp " in
       *" $pp "*) continue ;;
     esac
-    st=$(awk '{print $22}' "/proc/$p/stat" 2>/dev/null)
+    st=${20:-}
     case "$st" in ''|*[!0-9]*) st=0 ;; esac
     echo "$st $p"
-  done | sort -n -k1,1 -k2,2 | awk '{print $2}'
+  done | sort -n -k1,1 -k2,2 | while read -r _sd _sp; do [ -n "$_sp" ] && echo "$_sp"; done
 }
 
 # 去重时保留哪个实例：优先 fpsd.pid 里那个自己写的单实例指针（命令行对得上、心跳新鲜），
@@ -260,7 +275,18 @@ kill_dups() {
   detail=""
   for p in $(list_daemons); do
     [ "$p" = "$keep" ] && continue
-    st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)
+    # 1.8.21：状态字段与 list_daemons 同一套内建切词（原来再起一个 awk 读 $3）
+    _sl=""
+    { IFS= read -r _sl < "/proc/$p/stat"; } 2>/dev/null
+    case "$_sl" in
+      *') '*) _sl=${_sl##*') '} ;;
+      *) _sl="" ;;
+    esac
+    set -f
+    # shellcheck disable=SC2086
+    set -- $_sl
+    set +f
+    st=${1:-}
     detail="$detail $p(${st:-?})"
     kill -CONT "$p" 2>/dev/null
     kill -9 "$p" 2>/dev/null
@@ -278,12 +304,19 @@ is_frozen() {
   pid=$(pidof $APP_PKG 2>/dev/null)
   [ -n "$pid" ] || return 1
   pid=${pid%% *}
-  uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$pid/status" 2>/dev/null)
+  # 1.8.21：Uid 改内建 read（原来每轮一个 awk 读 /proc/$pid/status），cgroup.freeze 也改内建 read（少一个 cat）
+  [ -r "/proc/$pid/status" ] || return 1
+  uid=""
+  while read -r _fk _fv _fr; do
+    if [ "$_fk" = "Uid:" ]; then uid=$_fv; break; fi
+  done < "/proc/$pid/status"
   [ -n "$uid" ] || return 1
   for f in "$CGROUP_ROOT/apps/uid_$uid/pid_$pid/cgroup.freeze" \
            "$CGROUP_ROOT/uid_$uid/pid_$pid/cgroup.freeze"; do
     [ -r "$f" ] || continue
-    [ "$(cat "$f" 2>/dev/null)" = "1" ] && return 0
+    _fz=""
+    { IFS= read -r _fz < "$f"; } 2>/dev/null
+    [ "$_fz" = "1" ] && return 0
   done
   return 1
 }
@@ -383,7 +416,10 @@ while true; do
   # 采集侧已经发布过 "-- 0"，浮层会按 6 秒新鲜度自己隐藏。
   # 只在状态变化时记一条：每 20 秒记一次会把只有 1MB 的日志刷满。
   # tr -d '\r'：开关文件带 CRLF 时值是 "off\r"，直接比较会认不出来，守护就白拉一晚上采集
-  collect=$(tr -d '\r' < "$COLLECTFILE" 2>/dev/null)
+  # 1.8.21：改内建 read + 手工去 CR（原来每轮 fork 一个 tr，与采集侧开关文件同一套写法）
+  collect=""
+  { IFS= read -r collect < "$COLLECTFILE"; } 2>/dev/null
+  collect=${collect%"$CR"}
   if [ "$collect" = "off" ]; then
     [ "$collect_last" = "off" ] || note "guard: collect=off，不拉起采集（等 App 写回 on）"
     collect_last=off
@@ -436,7 +472,9 @@ while true; do
 
   apppid=$(pidof $APP_PKG 2>/dev/null)
   apppid=${apppid%% *}
-  pos=$(cat "$POSFILE" 2>/dev/null)
+  # 1.8.21：内建 read 代替 cat（每轮少 fork 一个进程；pos.txt 是单行）
+  pos=""
+  { IFS= read -r pos < "$POSFILE"; } 2>/dev/null
 
   if [ -z "$apppid" ]; then
     # 用户点过「关闭浮层」就别再拉起，否则每 20 秒复活一次

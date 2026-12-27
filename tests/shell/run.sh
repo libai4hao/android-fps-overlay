@@ -2063,6 +2063,43 @@ kill -9 "$parent" "$child" 2>/dev/null
 gp=''
 guard_cleanup
 
+# 1.8.21：guard 每轮不再调用 awk 读 /proc（list_daemons 的 ppid/starttime、is_frozen 的 Uid），
+# 也不再 fork tr 读 collect.txt / cat 读 pos.txt。把假 awk 放到 PATH 最前并记录调用：
+# 改了之后调用数必须是 0，且判活/去重照常工作（采集进程仍是 1 个，不会被误重启）。
+guard_setup noawk
+sleep 60 & ap=$!
+cat > "$g/bin/pidof" <<FAKE
+#!/bin/sh
+echo $ap
+FAKE
+cat > "$g/bin/awk" <<'FAKE'
+#!/bin/sh
+echo "$*" >> "$GUARDROOT/awk_calls"
+exit 1
+FAKE
+chmod +x "$g/bin/pidof" "$g/bin/awk"
+touch "$g/dlt/fpsd.beat"
+guard_run
+got=$(wc -l < "$g/awk_calls" 2>/dev/null | tr -d ' ')
+eq '1.8.21 守护每轮 0 次 awk 调用（/proc 改内建 read）' '0' "${got:-0}"
+got=$(grep -c 'start fpsd' "$g_log")
+eq '无 awk 时判活照常：活着的采集进程不被当成缺失重启' '0' "$got"
+got=$(grep -c 'guard start' "$g_log")
+eq '无 awk 用例确实跑了两轮' '1' "$got"
+kill -9 "$ap" 2>/dev/null
+guard_cleanup
+
+# 1.8.21：collect.txt 改内建 read + 去 CR 后，带 CRLF 的 off 仍要认出来（否则守护白拉一晚上采集）
+guard_setup collectcrlf
+kill -9 "$gp" 2>/dev/null
+printf 'off\r\n' > "$g/sdcard/Android/data/com.libai4hao.fpsoverlay/files/collect.txt"
+guard_run
+got=$(grep -c 'collect=off' "$g_log")
+eq 'guard：collect.txt 带 CRLF 仍认成 off（内建 read 去 CR）' '1' "$got"
+got=$(grep -c 'start fpsd' "$g_log")
+eq 'guard：collect=off 时不拉起采集' '0' "$got"
+guard_cleanup
+
 # 日志不再无限增长：pos=off 时旧实现每 20 秒写一行"不拉起浮层"，一天 4300 行，
 # 而 fpsd.log 从不轮转。现在状态没变就不落新行。
 guard_setup logonce
@@ -2304,6 +2341,20 @@ printf '%s\n%s\n' "$k1" "$k2" > "$kg/pids"
 touch "$kg/dlt/fpsd.beat"
 got=$(keeper_call)
 eq '去重保留启动时间最新的实例（不是 pid 字符串最大的）' "$k2" "$got"
+kill -9 "$k1" "$k2" 2>/dev/null
+
+# 1.8.21：/proc/PID/stat 的 comm 带空格时字段必须从最后一个 ") " 之后数——旧 awk 按空白切词会把
+# ppid（$4）/ starttime（$22）全部错位；内建 read + 参数展开剥到最后一个 ") " 再切词才能排对。
+keeper_setup commspace
+slp=$(command -v sleep)
+cp "$slp" "$kg/a b" 2>/dev/null && chmod +x "$kg/a b"
+"$kg/a b" 60 & k1=$!
+sleep 0.7
+sleep 60 & k2=$!
+printf '%s\n%s\n' "$k1" "$k2" > "$kg/pids"
+touch "$kg/dlt/fpsd.beat"
+got=$(keeper_call)
+eq 'comm 带空格时 starttime 仍排对（剥到最后一个 ") " 再切词）' "$k2" "$got"
 kill -9 "$k1" "$k2" 2>/dev/null
 
 keeper_setup pidfile

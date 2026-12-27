@@ -69,7 +69,7 @@ stdout 是选中的图层一行（十列）：
 
 本地跑 shell 单测（Windows）优先用 WSL：`wsl.exe -e bash -lc 'cd /mnt/d/.../android-fps-overlay && bash tests/shell/run.sh'`，约 35 秒全绿；Git Bash 下 `chmod`/`stat` 会退化（权限类断言打 SKIP），且整轮约 180 秒、在旧版里只跑到 88 条就退出，不能当本地通过依据。
 
-shell 侧（384 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
+shell 侧（390 条，全部不需要网络；其中 6 条 mksh 稳态进程数用例只在装了 mksh 的环境执行——WSL 本地与 CI 都装了）：
 
 - 真机样本（120Hz 1588 帧 + 60Hz 48 帧）解析成 `5564 1636 120:1588,60:48 111.8 0 - -`；包名不匹配、空输入时无输出
 - fixture 换成带 CRLF 的输入也能解析（dump 经 adb 转发时常带 `\r`）；夹具本身在跑测试前先归一化复制到临时目录，仓库检出的换行方式（Windows 的 `core.autocrlf`）不影响结果——1.7.10 复查里，CRLF 夹具让 `sed 's/^totalFrames = 180$/…/'` 这类锚点失效，切层 5 条用例假失败
@@ -127,6 +127,7 @@ shell 侧（384 条，全部不需要网络；其中 6 条 mksh 稳态进程数�
 - 1.8.20 2 秒省电档（`rate.txt=2`）与热切换：`calc_fps_delta` 上限 1 秒档 `t=4001` 丢弃、2 秒档（`CALC_MAX_MS=7000`）`4001` 接受 / `7001` 丢弃；全程 2 秒档模拟 10 拍：帧差按 2 秒折算 55fps、相邻样本 `mono_ms` 间隔都是 2000ms、不误标 `resume`/`clamp`；热切换（`rate.txt` 初始 1，第 4 秒改 2，5 秒检查点生效）：日志记一次「采样周期切换为 2 秒」、切换前仍 110fps、切换后 55fps 且间隔 2000ms、保留基线不出现 `resume`（无需重启采集）
 - 1.8.20 P2 `dumpsys -t 5` 代替 `timeout`（已合入 `main`，真机对照见下方 1.8.20 真机验收）：`timestats_select.awk` 在预过滤前识别 `*** SERVICE ... DUMP TIMEOUT` 哨兵行并在 END 把 `end_rc` 改写为 124（无图层与残缺图层两种输入首行都是 `__end 124 ...`，哨兵行不进选区输出）；模拟假 dumpsys 按 AOSP 行为打哨兵行、退出码 0，P0 的超时截断 / 截断到无图层 / dump 超时计数用例改走这条路径；断言主 dump 每拍调用参数都是 `-t 5 SurfaceFlinger --timestats -dump`、不再包 `timeout`
 - 1.8.21 外审性能补丁（解析器预过滤前置 / 浮层读线程对齐 / 开关文件内建 read）：`timestats_select.awk` 把非图层行预过滤挪到所有规则最前并放行 `_` / `*`（`__end` 标记与 dumpsys 超时哨兵）——44 组夹具（含 CRLF、哨兵、只有标记、混合尾行、带 prev/hist）新旧实现 stdout/stderr/snapout/histtmp 逐字节一致；合成 233 层 / 338KB dump（仅 1 层命中目标包）original-awk 单次 21.0ms → 12.1ms，gawk 下 7.0ms → 6.6ms，夹具与合成 dump 输出一致；`fpsd.sh` 的 collect.txt / rate.txt 5 秒检查点改内建 `read` + `${_co%"$CR"}` 去 CRLF（不再每 5 秒 fork 两个 `tr`），用例含 `rate.txt` 带 CRLF 仍按 2 秒档折算（55fps、相邻样本间隔 2000ms）与既有 `collect.txt` 带 CRLF 按 off 退出；Java `alignedInterval()` 覆盖活跃对齐（age 0→1150ms、150→1000ms、999→151ms、1150 / 2150→1000ms、1900→250ms、负 age 回退 1000ms）、空闲 2000ms 与 0–4999ms 全范围落在 [151, 1150]；用真实 `Reading` 源码做 300 秒读/写时间线模拟（脚本按周期写出、读线程按返回间隔推进）：写周期 1000ms 旧固定间隔平均年龄 900ms、对齐后 153ms；写周期 1005 / 1010ms 旧逻辑 300 秒漏 1 / 3 拍（连续两次读到同一份文件），对齐后 0 漏拍、平均年龄 143–148ms；2 秒档对齐后仍是 149 个文件 / 299 次读（每份读两次，与原来一致，平均年龄 1400→654ms）
+- 1.8.21 守护脚本减负（`fpsd_guard.sh`）：`list_daemons` 的 ppid / starttime 不再各起一次 awk 读 `/proc/$p/stat`（改内建 `read` + 剥到最后一个 `") "` 再 `set --` 切词，尾部取 pid 的 awk 换 `read` 循环），`kill_dups` 的残留状态、`is_frozen` 的 `Uid:` 与 `cgroup.freeze`、`collect.txt` 的 `tr -d '\r'`、`pos.txt` 的 `cat` 也全部换内建 `read`；shell 用例：假 awk 放进 PATH 最前记录调用，`guard_setup noawk` 跑两轮调用数 0 且活着的采集进程不被误重启；`comm` 带空格（把 sleep 复制成 `a b` 运行）仍按真实 starttime 选保留实例；`collect.txt` 带 CRLF 仍记 `collect=off` 且不拉起采集；既有 `is_frozen` / 权限 / TERM 残留 / 子 shell 排重用例全过
 - 1.8.20 P0 超时/残缺 dump 整拍跳过（先于 2 秒档提交）：截断夹具 `timestats_trunc.txt`（`timestats_a.txt` 截在 120Hz 块之后、丢了 60Hz 块）解析出残缺帧数 `5564 1588 120:1588 121.3 0 - -`，对上拍 1500 帧仍算出正帧差 88（说明不能只看帧差是否为负）；模拟 `timeout 124` 且 dump 只吐出部分新帧（少 30 帧）：那一拍不出读数、不发残差值 80，不提交残缺基线，恢复拍按原基线算出 110fps 且与上一拍 `mono_ms` 间隔 2000ms，无 `clamp`/`resume` 误标；截断在目标图层块之前（dump 空输出 + 124）：不走无图层分支（不 `reset_baseline`、不丢下一拍、不记 nolayer 日志）
 - 1.8.9 采集侧减负与观测修正：`csv_ensure` 表头核对缓存（首次/换日新路径新建或核对，常规拍命中缓存不读首行，外部改成老表头要等分钟级大小检查复核后才留档重建）；TimeStats 状态按返回码记账（抽出 `stats_enable` 验证 enable/clear 都成功才全 1、`-enable` 失败不算持有/就绪、`-clear` 失败仍就绪；主循环里 `-enable` 失败写"部分失败"日志且离开与 cleanup 都不 `-disable`、nolayer 30 拍回退重试失败也记日志；`-clear` 失败照常出读数、离开正常 `-disable`；`-disable` 失败保留持有、cleanup 再试一次并写日志）
 - 1.8.10 采集热路径减负：`publish()` 改用内建 `echo` + `mvf`（mksh 下内建 `rename`，其它 sh 回退 `mv -f`）+ `umask 022`，external 原地覆盖仅新建时 `chmod 664`——单测直接验证新建后 tmp `644` / external `664`、二次发布原地覆盖权限不变且无 `.tmp` 残留；管道标记（`timestats_select.awk` 先于预过滤识别 `__end <rc> <uptime秒>` 并输出毫秒，带标记与文件输入的选中图层/候选快照逐字节一致，只有标记、`!in_layer` 时也认得出）；`timeout` 非 0（非 124）计入 `dump_err` 而不计 `parse_err`；mksh 稳态进程数（纯内建假环境 40 拍、窗口第 10–34 拍）：读数 `120 120 16 0.0 27 BAT`、每拍外部进程均值 6.32 ≤ 7（1.8.9 基线 16.3）、窗口内 0 次外部 `printf` / `mv` / `chmod`、不生成 `fpsd-dump.tmp`、权限与 CSV 正常
@@ -262,7 +263,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 
 ## 文档一致性（`tests/docs/check.ps1`）
 
-只查机械可判、人工容易漏的地方，共 56 条（编号顺序与脚本里的 `Check` 调用一致）：
+只查机械可判、人工容易漏的地方，共 57 条（编号顺序与脚本里的 `Check` 调用一致）：
 
 1. `AndroidManifest.xml` 的 `versionName` 必须等于 `CHANGELOG.md` 顶部那一段的版本号
 2. `versionCode` 是正整数
@@ -320,6 +321,7 @@ Shizuku 启动链路也没有进 `verify-device.ps1`：授权是 Shizuku 自己�
 54. 1.8.20 P0 超时/残缺 dump 整拍跳过：`fpsd.sh` 的 `dump_ok` 门禁（带 `__end` 标记、`drc=0`、awk 退出码 0 才进入选层/发布/提交基线，否则 `update_zeros ""` 并保留基线）、截断夹具 `tests/fixtures/timestats_trunc.txt`、shell 用例含「超时截断夹具」「超时残缺 dump」「超时截断到无图层」；`architecture.md` / `data-format.md` / `testing.md` 写明坏拍口径
 55. 1.8.20 P2 `dumpsys -t 5` 代替 `timeout`：`fpsd.sh` 主 dump 调用必须是 `dumpsys -t 5 SurfaceFlinger --timestats -dump` 且不再有 `timeout 5 dumpsys SurfaceFlinger --timestats -dump`；`timestats_select.awk` 匹配 `/^\*\*\* SERVICE .*DUMP TIMEOUT/`（哨兵行由前置预过滤放行 `*`）并在 END 执行 `if (timed_out) end_rc = 124`；shell 用例含哨兵改写与 `-t 5` 参数断言；`architecture.md` / `data-format.md` / `testing.md` 同步（真机对照有收益已合入）
 56. 1.8.21 外审性能补丁：`Reading` 有 `READ_ALIGN_LEAD_MS = 150` 与 `alignedIntervalMs(int fps, long age)`，`OverlayService` 读线程调用 `Reading.alignedIntervalMs(...)`；`timestats_select.awk` 第一道规则是 `!in_layer && !/^[ld_*]/ { next }` 且位于 `/^__end /` 规则之前，旧写法 `!/^[ld]/` 不再存在；`fpsd.sh` 的 collect.txt / rate.txt 检查点用内建 `read`（`IFS= read -r _co < "$COLLECT"`、`_rt` 同理）配 `${_co%"$CR"}` 去 CRLF；`Tests.java` 有 `alignedInterval()`，shell 用例含 `rate.txt 带 CRLF`；`architecture.md` / `testing.md` 含 1.8.21 说明
+57. 1.8.21 守护脚本减负：`fpsd_guard.sh` 不再出现 `awk '{print` 与 `Uid:/{print`（/proc 字段全改内建 read）、不再有 `tr -d` 与 `cat "$` 读开关/位置文件；`list_daemons` 有 `*') '*) _sl=${_sl##*') '}` 与 `set -- $_sl`（按最后一个 `") "` 剥 comm 后切词），`is_frozen` 有 `while read -r _fk _fv _fr` 与 `IFS= read -r _fz < "$f"`，主循环有 `IFS= read -r collect < "$COLLECTFILE"` 与 `IFS= read -r pos < "$POSFILE"`；shell 用例含 `守护每轮 0 次 awk 调用`、`comm 带空格时 starttime 仍排对`、`guard：collect.txt 带 CRLF 仍认成 off`；`architecture.md` / `testing.md` 同步
 
 （第 3–6、7、10 条就是为了防这次 1.4.7 里出现过的那几种漂移：只写两列协议、状态文件少写一个字段、改了常量忘了改文档。）
 

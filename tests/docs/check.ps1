@@ -89,6 +89,7 @@
      54. 1.8.20 P0 超时/残缺 dump 整拍跳过（dump_ok 门禁 + 截断夹具 + 文档口径）
      55. 1.8.20 P2 dumpsys -t 5 代替 timeout（AOSP 超时哨兵在 awk 预过滤前识别并改写成 124）
      56. 1.8.21 外审性能补丁（awk 预过滤前置并放行 _/* + 读线程 alignedIntervalMs 对齐 + 开关文件内建 read）
+     57. 1.8.21 守护脚本减负（guard 的 /proc 字段、Uid、cgroup.freeze、collect/pos 全改内建 read）
 
      退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -1043,6 +1044,31 @@ $alignOk = ($readingSrc -match 'READ_ALIGN_LEAD_MS = 150') -and
            ($testing -match '1\.8\.21 外审性能补丁')
 Check '1.8.21 外审性能补丁：awk 预过滤前置放行 _/* + 读线程对齐 + 内建 read（文档与单测同步）' $alignOk `
     "awk前置=$preAt<${endAt} 旧正则=$($tsAwk -match '!/\^\[ld\]/') lead=$($readingSrc -match 'READ_ALIGN_LEAD_MS = 150') 对齐=$($readingSrc -match 'alignedIntervalMs') 服务调用=$($svc -match 'Reading\.alignedIntervalMs') Java=$($javaTestSrc.Contains('alignedInterval()')) read=$($fpsd -match 'IFS= read -r _co') shellCRLF=$($shellTest.Contains('rate.txt 带 CRLF')) arch=$($arch -match '1\.8\.21') testing=$($testing -match '1\.8\.21 外审性能补丁')"
+
+# ---------- 57 1.8.21 守护脚本减负（/proc 字段全改内建 read，不再每轮 awk / tr / cat） ----------
+# list_daemons 同一份 stat 行剥到最后一个 ") " 后 set -- 切词（ppid=$2、starttime=$20）；
+# is_frozen 的 Uid: 用 while read 扫 status、cgroup.freeze 用 read 代替 cat；
+# collect.txt 的 tr -d 与 pos.txt 的 cat 改内建 read；shell 用假 awk 记录 0 次调用并覆盖 comm 带空格排序。
+$gNoAwk = ($guardSrc -notmatch "awk '\{print")
+$gNoUidAwk = ($guardSrc -notmatch 'Uid:/\{print')
+$gNoTrd = (-not $guardSrc.Contains("tr -d '\r' < "))
+$gNoCat = (-not $guardSrc.Contains('cat "$POSFILE"')) -and (-not $guardSrc.Contains('cat "$f"'))
+$gStripComm = $guardSrc.Contains("*') '*) _sl=`${_sl##*') '}")
+$gSetDash = $guardSrc.Contains('set -- $_sl')
+$gUidRead = $guardSrc.Contains('while read -r _fk _fv _fr; do')
+$gFzRead = $guardSrc.Contains('{ IFS= read -r _fz < "$f"; } 2>/dev/null')
+$gCollectRead = $guardSrc.Contains('{ IFS= read -r collect < "$COLLECTFILE"; } 2>/dev/null')
+$gPosRead = $guardSrc.Contains('{ IFS= read -r pos < "$POSFILE"; } 2>/dev/null')
+$g57 = $gNoAwk -and $gNoUidAwk -and $gNoTrd -and $gNoCat -and
+       $gStripComm -and $gSetDash -and $gUidRead -and $gFzRead -and $gCollectRead -and $gPosRead -and
+       $guardSrc.Contains('daemons=$(list_daemons)') -and
+       $shellTest.Contains('1.8.21 守护每轮 0 次 awk 调用') -and
+       $shellTest.Contains('comm 带空格时 starttime 仍排对') -and
+       $shellTest.Contains('guard：collect.txt 带 CRLF 仍认成 off') -and
+       ($arch.Contains('④ `fpsd_guard.sh` 一轮减负')) -and
+       ($testing -match '1\.8\.21 守护脚本减负')
+Check '1.8.21 守护脚本减负：/proc 内建 read + 去 tr/cat（假 awk 0 次调用、comm 带空格排序、collect CRLF）' $g57 `
+    "无awk=$gNoAwk 无UidAwk=$gNoUidAwk 无trd=$gNoTrd 无cat=$gNoCat 剥comm=$gStripComm set--=$gSetDash uid=$gUidRead fz=$gFzRead collect=$gCollectRead pos=$gPosRead shell=$($shellTest.Contains('1.8.21 守护每轮 0 次 awk 调用')) arch=$($arch.Contains('④ `fpsd_guard.sh` 一轮减负')) testing=$($testing -match '1\.8\.21 守护脚本减负')"
 
 Write-Host ''
 if ($failed -gt 0) {
