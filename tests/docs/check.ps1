@@ -88,6 +88,7 @@
      53. 设备端 awk 脚本清单与文档一致（2 个 .sh + 2 个 .awk）
      54. 1.8.20 P0 超时/残缺 dump 整拍跳过（dump_ok 门禁 + 截断夹具 + 文档口径）
      55. 1.8.20 P2 dumpsys -t 5 代替 timeout（AOSP 超时哨兵在 awk 预过滤前识别并改写成 124）
+     56. 1.8.21 外审性能补丁（awk 预过滤前置并放行 _/* + 读线程 alignedIntervalMs 对齐 + 开关文件内建 read）
 
      退出码：0 全过，1 有失败（CI 与 `tests/run-tests.ps1` 都据此判红）。
 
@@ -862,7 +863,7 @@ $hotOk = ($fpsd -match '(?m)^umask 022') -and
          ($fpsd -cnotmatch 'DUMPT') -and
          ($fpsd -match '__end \$_drc') -and
          ($tsAwk -match '(?m)^/\^__end / \{') -and
-         ($tsAwk -match '!in_layer && !/\^\[ld\]/ \{ next \}') -and
+         ($tsAwk -match '!in_layer && !/\^\[ld_\*\]/ \{ next \}') -and
          ($tsAwk -match 'if \(has_end\) \{') -and
          ($tsAwk -match 'print "__end", end_rc, end_ms') -and
          ($ciYml -match 'mksh') -and
@@ -873,7 +874,7 @@ $hotOk = ($fpsd -match '(?m)^umask 022') -and
          ($dataFmt -notmatch 'fpsd-dump\.tmp') -and ($dataFmt -match '__end') -and
          ($testing -match '1\.8\.10 采集热路径减负')
 Check '1.8.10：mksh 内建 echo/rename + awk 预过滤 + dump 直进管道 + CI mksh 用例，文档同步' $hotOk `
-    "umask/mvf=$($fpsd -match 'umask 022') echo发布=$($fpsd -match 'echo "\$1" > "\$OUT"') 无printf=$($fpsd -notmatch 'printf -- ') 无DUMPT=$($fpsd -cnotmatch 'DUMPT') __end=$($tsAwk -match '(?m)^/\^__end / \{') 预过滤=$($tsAwk -match '!in_layer && !/\^\[ld\]/') CI-mksh=$($ciYml -match 'mksh') arch=$($arch -match '1\.8\.10') dataFmt=$($dataFmt -match '__end') testing=$($testing -match '1\.8\.10')"
+    "umask/mvf=$($fpsd -match 'umask 022') echo发布=$($fpsd -match 'echo "\$1" > "\$OUT"') 无printf=$($fpsd -notmatch 'printf -- ') 无DUMPT=$($fpsd -cnotmatch 'DUMPT') __end=$($tsAwk -match '(?m)^/\^__end / \{') 预过滤=$($tsAwk -match '!in_layer && !/\^\[ld_\*\]/') CI-mksh=$($ciYml -match 'mksh') arch=$($arch -match '1\.8\.10') dataFmt=$($dataFmt -match '__end') testing=$($testing -match '1\.8\.10')"
 
 # ---------- 43 1.8.11：浮层文字定宽/占位高度 + guard list_daemons 减负 ----------
 # P1-5：窗口仍是 WRAP_CONTENT，但两行 TextView 按档位设固定 minWidth，文字每秒变化不再带动 relayout；
@@ -1019,6 +1020,29 @@ $p2Ok = ($fpsd -match 'dumpsys -t 5 SurfaceFlinger --timestats -dump') -and
         ($dataFmt.Contains('dumpsys -t'))
 Check '1.8.20 P2：dumpsys -t 5 代替 timeout（哨兵改写 124 + 整拍跳过口径）' $p2Ok `
     "脚本=$($fpsd -match 'dumpsys -t 5 SurfaceFlinger') awk哨兵=$($tsAwk -match 'timed_out = 1') awk改写=$($tsAwk -match 'end_rc = 124') shell=$($shellTest.Contains('dumpsys -t 哨兵')) arch=$($arch.Contains('dumpsys -t 5')) dataFmt=$($dataFmt.Contains('dumpsys -t'))"
+
+# ---------- 56 1.8.21 外审性能补丁（预过滤前置 / 读线程对齐 / 开关文件内建 read） ----------
+# awk 预过滤必须在 /^__end / 规则之前（第一道规则）且放行 _ 与 *，旧写法 !/^[ld]/ 不得残留；
+# 浮层读线程走 Reading.alignedIntervalMs（+ Java 单测）；fpsd.sh 的 collect/rate 检查点改内建 read
+# 并用 ${_x%"$CR"} 去 CRLF（shell 用例含 rate.txt 带 CRLF）；文档与测试条数同步。
+$preAt = $tsAwk.IndexOf('!in_layer && !/^[ld_*]/ { next }')
+$endAt = $tsAwk.IndexOf('/^__end / {')
+$alignOk = ($readingSrc -match 'READ_ALIGN_LEAD_MS = 150') -and
+           ($readingSrc -match 'static long alignedIntervalMs\(int fps, long age\)') -and
+           ($svc -match 'Reading\.alignedIntervalMs\(s != null \? s\.fps : -1') -and
+           $javaTestSrc.Contains('private static void alignedInterval()') -and
+           $javaTestSrc.Contains('aligned/active_phase150') -and
+           $javaTestSrc.Contains('aligned/bounds_min') -and
+           ($preAt -ge 0) -and ($endAt -gt $preAt) -and
+           ($tsAwk -notmatch '!/\^\[ld\]/') -and
+           ($fpsd -match 'IFS= read -r _co < "\$COLLECT"') -and
+           ($fpsd -match 'IFS= read -r _rt < "\$RATEFILE"') -and
+           ($fpsd -match '\$\{_co%"\$CR"\}') -and ($fpsd -match '\$\{_rt%"\$CR"\}') -and
+           $shellTest.Contains('rate.txt 带 CRLF 也按 2 秒档折算') -and
+           ($arch -match '1\.8\.21') -and ($arch -match 'alignedIntervalMs') -and
+           ($testing -match '1\.8\.21 外审性能补丁')
+Check '1.8.21 外审性能补丁：awk 预过滤前置放行 _/* + 读线程对齐 + 内建 read（文档与单测同步）' $alignOk `
+    "awk前置=$preAt<${endAt} 旧正则=$($tsAwk -match '!/\^\[ld\]/') lead=$($readingSrc -match 'READ_ALIGN_LEAD_MS = 150') 对齐=$($readingSrc -match 'alignedIntervalMs') 服务调用=$($svc -match 'Reading\.alignedIntervalMs') Java=$($javaTestSrc.Contains('alignedInterval()')) read=$($fpsd -match 'IFS= read -r _co') shellCRLF=$($shellTest.Contains('rate.txt 带 CRLF')) arch=$($arch -match '1\.8\.21') testing=$($testing -match '1\.8\.21 外审性能补丁')"
 
 Write-Host ''
 if ($failed -gt 0) {

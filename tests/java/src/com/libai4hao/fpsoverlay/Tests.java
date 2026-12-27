@@ -38,6 +38,7 @@ public final class Tests {
             overlayMinWidth();
             overlayBeat();
             readInterval();
+            alignedInterval();
             overlaySampleNewer();
             readingContract();
             overlayLayout();
@@ -383,6 +384,32 @@ public final class Tests {
         eq("readInterval/active", 1000L, Reading.readIntervalMs(60));
         eq("readInterval/zero_is_active", 1000L, Reading.readIntervalMs(0));
         eq("readInterval/idle", 2000L, Reading.readIntervalMs(-1));
+    }
+
+    /**
+     * 1.8.21 读线程对齐：活跃时睡到下一份读数写出后约 150ms（1150 - age % 1000，范围 151..1150），
+     * 平均仍是 1 秒一读；空闲仍退避 2000ms；age < 0（时钟回拨 / mtime 在未来）退回固定间隔。
+     */
+    private static void alignedInterval() {
+        eq("aligned/active_fresh", 1150L, Reading.alignedIntervalMs(60, 0));
+        eq("aligned/active_phase150", 1000L, Reading.alignedIntervalMs(60, 150));
+        eq("aligned/active_near_period", 151L, Reading.alignedIntervalMs(60, 999));
+        eq("aligned/active_next_beat", 1000L, Reading.alignedIntervalMs(60, 1150));
+        eq("aligned/active_two_sec_second_read", 1000L, Reading.alignedIntervalMs(60, 2150));
+        eq("aligned/active_late", 250L, Reading.alignedIntervalMs(60, 1900));
+        eq("aligned/zero_fps_is_active", 1150L, Reading.alignedIntervalMs(0, 0));
+        eq("aligned/active_neg_age_fallback", 1000L, Reading.alignedIntervalMs(60, -1));
+        eq("aligned/idle_waits_fps_ignores_age", 2000L, Reading.alignedIntervalMs(-1, 150));
+        eq("aligned/idle_neg_age", 2000L, Reading.alignedIntervalMs(-1, -1));
+        long min = Long.MAX_VALUE;
+        long max = Long.MIN_VALUE;
+        for (long age = 0; age < 5000; age++) {
+            long v = Reading.alignedIntervalMs(120, age);
+            if (v < min) min = v;
+            if (v > max) max = v;
+        }
+        eq("aligned/bounds_min", 151L, min);
+        eq("aligned/bounds_max", 1150L, max);
     }
 
     /** 1.8.7 样本驱动刷新：新 stamp 或展示字段变化才唤醒主线程；空闲文案里带 age 不算新事件 */

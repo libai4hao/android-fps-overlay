@@ -180,6 +180,8 @@ SNAPT=/data/local/tmp/fpsd-snap.txt.tmp
 # 不再每拍 chmod；mvf 优先用 mksh 内建 rename（rename(2) 原子覆盖），其它 sh 回退 mv -f。
 # 注意：mksh / dash 的 echo 会解释反斜杠转义，这里写出的内容只允许数字、逗号、包名与 `--` 等安全字符。
 umask 022 2>/dev/null
+# 读开关文件时去掉 CRLF 用；启动时取一次，之后 5 检查点零 fork
+CR=$(printf '\r')
 if [ -n "${KSH_VERSION:-}" ] && [ "$(command -v rename)" = "rename" ]; then
   mvf() { rename "$1" "$2"; }
 else
@@ -1253,7 +1255,9 @@ while true; do
   if [ $((now - collect_checked_at)) -ge 5000 ]; then
     collect_checked_at=$now
     # tr -d '\r'：用户在 Windows 侧改过这张开关文件、或 adb push 带了 CRLF 时，值会是 "off\r"，直接比较认不出来
-    if [ "$(tr -d '\r' < "$COLLECT" 2>/dev/null)" = "off" ]; then
+    _co=""
+    { IFS= read -r _co < "$COLLECT"; } 2>/dev/null
+    if [ "${_co%"$CR"}" = "off" ]; then
       publish "-- 0"
       # 1.8.9：-disable 也要看返回码；失败时保留 ts_owned，下面的 exit 会走 cleanup 再试一次。
       if stats_disable; then
@@ -1264,8 +1268,9 @@ while true; do
       exit 0
     fi
     # 1.8.20 省电档热切换：与 collect.txt 共用 5 秒检查点。rate.txt 只认 "2"，其余（含缺失/非法）按 1 秒。
-    _rt=$(tr -d '\r' < "$RATEFILE" 2>/dev/null)
-    case "$_rt" in 2) _rt=2 ;; *) _rt=1 ;; esac
+    _rt=""
+    { IFS= read -r _rt < "$RATEFILE"; } 2>/dev/null
+    case "${_rt%"$CR"}" in 2) _rt=2 ;; *) _rt=1 ;; esac
     if [ "$_rt" != "$RATE" ]; then
       RATE=$_rt
       apply_rate

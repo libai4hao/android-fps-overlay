@@ -91,6 +91,24 @@ final class Reading {
     static final long READ_ACTIVE_MS = 1000;
     static final long READ_IDLE_MS = 2000;
 
+    /** 对齐读取提前量（ms）：下一份读数写出后约 150ms 再读，留出写入与文件系统可见性的余量。 */
+    static final long READ_ALIGN_LEAD_MS = 150;
+
+    /**
+     * 1.8.21 活跃时把下一次读取对齐到"下一份读数写出后约 150ms"。age 是本次读到的文件年龄，
+     * 采集端 1 秒一拍写出，下一次写出在 (1000 - age % 1000) ms 后，所以睡到那之后 READ_ALIGN_LEAD_MS：
+     * 1150 - (age % 1000)，取值范围 [151, 1150]，平均仍是 1 秒一读、次数不比固定 1000ms 多。
+     * 固定睡 1000ms 时读写两边相位互相漂移，显示延迟在 0–1 秒间摆动，脚本周期略大于 1000ms 时
+     * 还会连续两次读到同一份文件（整拍漏读）。2 秒档同样适用：两次读出相位锁到各自写出后 150ms
+     * （每份文件读两次，与原来一致）。空闲（fps < 0）退避 2000ms 不变；age < 0（时钟回拨 /
+     * mtime 在未来）不参与对齐，退回固定间隔。
+     */
+    static long alignedIntervalMs(int fps, long age) {
+        long base = readIntervalMs(fps);
+        if (fps < 0 || age < 0) return base;
+        return READ_ACTIVE_MS + READ_ALIGN_LEAD_MS - (age % READ_ACTIVE_MS);
+    }
+
     static long readIntervalMs(int fps) {
         return fps >= 0 ? READ_ACTIVE_MS : READ_IDLE_MS;
     }

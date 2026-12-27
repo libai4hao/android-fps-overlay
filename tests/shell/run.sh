@@ -864,6 +864,17 @@ eq '2 秒档：相邻样本 mono_ms 间隔都是 2000ms' '2000 ' "$got"
 got=$(awk -F, 'NR>1 {print $5}' "$sim_csv" | grep -c 'resume\|clamp' || true)
 eq '2 秒档：正常 2 秒间隔不标 resume/clamp' '0' "$got"
 
+# 1.8.21：rate.txt 改内建 read + 手工去 \r（不再每 5 秒 fork 两个 tr）。带 CRLF 的值必须是 "2" 而不是
+# "2\r"（否则会被当成非法值悄悄退回 1 秒档），行为与改前 tr -d '\r' 一致。
+sim_setup rate2crlf
+mkdir -p "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files"
+printf '2\r\n' > "$s/sdcard/Android/data/com.libai4hao.fpsoverlay/files/rate.txt"
+sim_run rate2crlf - 99999999999999 1000.000 10
+got=$(awk -F, 'NR>1 && $5=="ok" {print $2}' "$sim_csv" | sort -u | tr '\n' ' ')
+eq 'rate.txt 带 CRLF 也按 2 秒档折算（55fps）' '55 ' "$got"
+got=$(awk -F, 'NR>1 && $5=="ok" {print $11}' "$sim_csv" | awk 'NR>1{print $1-p} {p=$1}' | sort -u | tr '\n' ' ')
+eq 'rate.txt 带 CRLF：相邻样本 mono_ms 间隔都是 2000ms' '2000 ' "$got"
+
 # 热切换：rate.txt 初始 1，第 4 秒改成 2；5 秒检查点切到 2 秒档（保留基线、清直方图窗口）。
 # 切换当拍仍按上一拍基线（1 秒）出 110fps；之后的拍间隔 2 秒出 55fps，且不产生 resume。
 sim_setup ratelive
@@ -2549,9 +2560,9 @@ eq '采集统计：CSV 两路写入失败各计一次 csv_err' '2' "$got"
 
 # ---------- 1.8.10 采集热路径减负（管道 __end、mksh 内建、每拍外部进程数） ----------
 
-# 管道模式：fpsd.sh 在 dump 末尾补 `__end <rc> <uptime秒>`。解析器必须先在预过滤之前认出它
-# （标记以 '_' 开头，否则会被 !/^[ld]/ 吞掉），在 stdout 首行原样带出毫秒；选中图层与候选
-# 快照必须与不带标记的文件输入完全一致。
+# 管道模式：fpsd.sh 在 dump 末尾补 `__end <rc> <uptime秒>`。解析器必须能认出它
+# （标记以 '_' 开头，1.8.21 起第一道预过滤 `!/^[ld_*]/` 放行 '_' 与 '*'，其它非图层行照旧跳过），
+# 在 stdout 首行原样带出毫秒；选中图层与候选快照必须与不带标记的文件输入完全一致。
 awk -v pkg='com.tencent.tmgp.dfm' -v snapout="$tmp/mk1.snap" -f "$tsawk" "$fixtures/timestats_a.txt" > "$tmp/mk1.out"
 { cat "$fixtures/timestats_a.txt"; printf '__end 0 1234.567\n'; } |
     awk -v pkg='com.tencent.tmgp.dfm' -v snapout="$tmp/mk2.snap" -f "$tsawk" > "$tmp/mk2.out"

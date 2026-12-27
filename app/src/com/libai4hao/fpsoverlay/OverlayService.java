@@ -303,8 +303,11 @@ public class OverlayService extends Service {
                         }
                         // 1.8.2 性能项：空闲（不在游戏 / 读数过期）时退避到 2 秒一轮，与脚本的
                         // "-- 0" 节拍一致；活跃时 1 秒一拍（1.8.7 起，与脚本 1 秒一拍对齐）。
+                        // 1.8.21 活跃时按本次读到的文件年龄对齐到下一份写出后约 150ms 再读
+                        // （Reading.alignedIntervalMs），不再固定睡 1000ms 让相位漂移。
                         // 从桌面切回游戏最多多等 2 秒出数。
-                        interval = Reading.readIntervalMs(s != null ? s.fps : -1);
+                        interval = Reading.alignedIntervalMs(s != null ? s.fps : -1,
+                                s != null ? s.age : -1);
                     } catch (Throwable t2) {
                         Log.w(TAG, "读线程异常", t2);
                     }

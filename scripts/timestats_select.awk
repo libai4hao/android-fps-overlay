@@ -46,8 +46,14 @@
 # 里若出现 displayRefreshRate，会被先记成"当前刷新率"；随后的 layerName 会重置匹配状态，
 # 且只有命中图层的 totalFrames 才计数，所以不影响结果。但若未来 dump 在图层块之后再出现
 # 不带 layerName 前缀、却带 totalFrames 的行，且紧跟匹配图层，该行会被误并入本层计数。
-# 管道结束标记：必须先于预过滤识别（否则 !in_layer 时以 '_' 开头的行会被跳过），在 END 原样输出给 shell。
+# 管道结束标记：在 END 原样输出给 shell；预过滤必须放行 '_' 开头的行（否则 !in_layer 时会被跳过）。
 # $3 是 /proc/uptime 的秒串（如 12345.678），字符串拆整数/小数后换算毫秒，不依赖 %f 的浮点精度。
+# 1.8.10 预过滤，1.8.21 前置到所有规则最前：非图层块里只有 displayRefreshRate / layerName 两类行
+# （均以 d / l 开头）会影响状态，其余行（约 1MB dump 的绝大多数）用不到。旧位置在 /^__end / 与
+# 超时哨兵之后、{ sub(/\r$/) } 之前，这些被丢掉的行每行都要先跑两次正则和一次 sub；前置后第一道
+# 规则就跳过。layer 块内（in_layer=1）不过滤；放行 '_'（__end 标记）与 '*'（dumpsys -t 超时哨兵），
+# 这两类行要走到下面各自的规则（其他 _ / * 开头的行没有规则匹配，直接无动作）。
+!in_layer && !/^[ld_*]/ { next }
 /^__end / {
     end_rc = $2
     split($3, _eu, ".")
@@ -57,17 +63,14 @@
 }
 # 1.8.20 P2：dumpsys -t 超时。AOSP dumpsys.cpp 在 -t 到点时打印哨兵行
 #   *** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***
-# 但进程仍以 0 正常退出，单看退出码会把残缺输出当成完整 dump。这里必须在预过滤之前识别
-# （以 '*' 开头），END 里把 end_rc 改写成 124，与 timeout 杀掉时的口径一致：
+# 但进程仍以 0 正常退出，单看退出码会把残缺输出当成完整 dump。哨兵行以 '*' 开头、由第一道预过滤放行，
+# END 里把 end_rc 改写成 124，与 timeout 杀掉时的口径一致：
 # fpsd.sh 计入 dump_to 并按 P0 整拍跳过（不提交残缺基线、不出读数）。
 /^\*\*\* SERVICE .*DUMP TIMEOUT/ {
     timed_out = 1
     next
 }
 { sub(/\r$/, "") }
-# 1.8.10 预过滤：非图层块里只有 displayRefreshRate / layerName 两类行（均以 d / l 开头）会影响状态，
-# 其余行（约 1MB dump 的绝大多数）直接跳过。layer 块内（in_layer=1）不过滤。
-!in_layer && !/^[ld]/ { next }
 
 BEGIN {
     if (histmax == "") histmax = 10
