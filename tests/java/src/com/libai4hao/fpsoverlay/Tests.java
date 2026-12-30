@@ -1044,6 +1044,7 @@ public final class Tests {
         one = HistoryStore.sessions("20261221", HistoryStore.parse(p2miss)).get(0);
         eq("history/rate2_miss_gap_missing", 2, one.missingSec);
         eq("history/rate2_miss_gap_pct", 80, one.completenessPct());
+        eq("history/rate2_miss_gap_covered", 8, one.coveredSec());
 
         // 2 秒档局尾大厅：3 拍 30fps/60Hz 跨 6 秒（≥5 秒）才算大厅，大厅时长按周期加权为 6 秒
         List<String> p2off = Arrays.asList(
@@ -1057,6 +1058,21 @@ public final class Tests {
         one = HistoryStore.sessions("20261221", HistoryStore.parse(p2off)).get(0);
         eq("history/rate2_off_seconds", 6, one.offSeconds);
         eq("history/rate2_off_duration", 12, one.durationSec);
+
+        // 1 秒档慢机丢拍很多（5 个间隔里 3 个是 2 秒、2 个是 1 秒）：中位数虽是 2 秒，但下四分位仍是 1 秒，
+        // 不能误判成 2 秒档（否则覆盖秒数翻倍、缺失被抹成 0）。按 1 秒档：时长 9 秒、覆盖 6 秒、缺 3 秒。
+        List<String> p1miss = Arrays.asList(
+                HistoryStore.HEADER,
+                "10:00:00,120,120,120.0,ok,0,0,16,20,p.g,1000000,s1",
+                "10:00:01,120,120,120.0,ok,0,0,16,20,p.g,1001000,s1",
+                "10:00:03,120,120,120.0,ok,0,0,16,20,p.g,1003000,s1",
+                "10:00:05,120,120,120.0,ok,0,0,16,20,p.g,1005000,s1",
+                "10:00:06,120,120,120.0,ok,0,0,16,20,p.g,1006000,s1",
+                "10:00:08,120,120,120.0,ok,0,0,16,20,p.g,1008000,s1");
+        one = HistoryStore.sessions("20261221", HistoryStore.parse(p1miss)).get(0);
+        eq("history/rate1_heavy_miss_duration", 9, one.durationSec);
+        eq("history/rate1_heavy_miss_missing", 3, one.missingSec);
+        eq("history/rate1_heavy_miss_pct", 67, one.completenessPct());
     }
 
     /** 应用内更新：标签 → 版本、版本比较边界、sha256 校验和解析、大小格式 */

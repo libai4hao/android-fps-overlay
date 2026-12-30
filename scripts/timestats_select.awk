@@ -51,9 +51,11 @@
 # 1.8.10 预过滤，1.8.21 前置到所有规则最前：非图层块里只有 displayRefreshRate / layerName 两类行
 # （均以 d / l 开头）会影响状态，其余行（约 1MB dump 的绝大多数）用不到。旧位置在 /^__end / 与
 # 超时哨兵之后、{ sub(/\r$/) } 之前，这些被丢掉的行每行都要先跑两次正则和一次 sub；前置后第一道
-# 规则就跳过。layer 块内（in_layer=1）不过滤；放行 '_'（__end 标记）与 '*'（dumpsys -t 超时哨兵），
-# 这两类行要走到下面各自的规则（其他 _ / * 开头的行没有规则匹配，直接无动作）。
-!in_layer && !/^[ld_*]/ { next }
+# 规则就跳过。layer 块内（in_layer=1）不过滤；放行 '_'（__end 标记）、'*' 与含 DUMP TIMEOUT 的行——
+# 超时哨兵由 dumpsys 的超时线程异步写 stdout，若 dump 恰好截在没有换行的半行，哨兵会接在半行后面
+# （整行不以 '*' 开头），所以按子串放行（合成一条交替正则：单次正则遍，不额外拖慢热路径），下面
+# 哨兵规则也不锚行首（其他 _ / * 开头的行没有规则匹配）。
+!in_layer && !/^[ld_*]|DUMP TIMEOUT/ { next }
 /^__end / {
     end_rc = $2
     split($3, _eu, ".")
@@ -63,10 +65,10 @@
 }
 # 1.8.20 P2：dumpsys -t 超时。AOSP dumpsys.cpp 在 -t 到点时打印哨兵行
 #   *** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***
-# 但进程仍以 0 正常退出，单看退出码会把残缺输出当成完整 dump。哨兵行以 '*' 开头、由第一道预过滤放行，
-# END 里把 end_rc 改写成 124，与 timeout 杀掉时的口径一致：
-# fpsd.sh 计入 dump_to 并按 P0 整拍跳过（不提交残缺基线、不出读数）。
-/^\*\*\* SERVICE .*DUMP TIMEOUT/ {
+# 但进程仍以 0 正常退出，单看退出码会把残缺输出当成完整 dump。哨兵行由第一道预过滤放行（含接在半行
+# 后面的情形），这里不锚行首、按 SERVICE ... DUMP TIMEOUT 子串识别，END 里把 end_rc 改写成 124，
+# 与 timeout 杀掉时的口径一致：fpsd.sh 计入 dump_to 并按 P0 整拍跳过（不提交残缺基线、不出读数）。
+/SERVICE .*DUMP TIMEOUT/ {
     timed_out = 1
     next
 }

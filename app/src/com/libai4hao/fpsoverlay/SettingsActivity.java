@@ -322,7 +322,7 @@ public class SettingsActivity extends Activity {
         // 写 rate.txt 后采集脚本在 5 秒检查点内热切换（保留基线、清直方图窗口），不用重启采集。
         TextView rdesc = tv("采样间隔：默认 1 秒一拍；「2 秒省电档」把采集的 dump / 解析次数减半"
                 + "（按约 11% 单核估算降到 5–6%），代价是浮层数字刷新慢一倍、短时掉帧会被平均掉一部分。"
-                + "切换后 5 秒内生效，不用重启采集；历史统计自动按周期换算。", 12, C_DIM, false);
+                + "切换后 5–6 秒内生效（2 秒档在下一拍检查点切换），不用重启采集；历史统计自动按周期换算。", 12, C_DIM, false);
         rdesc.setPadding(0, dp(10), 0, dp(6));
         colCard.addView(rdesc);
         rateRow = new LinearLayout(this);

@@ -486,8 +486,8 @@ public class OverlayService extends Service {
         // 一份 fps.txt = 一拍，用 mtime 去重，1 秒一拍的读线程不会把同一点推两次。
         if (s.fps >= 0 && Reading.MODE_CHART.equals(appliedMode) && win != null && win.spark() != null
                 && s.stamp != 0 && s.stamp != lastPushStamp) {
-            // 中间空过 3 拍以上（退出游戏、切去别的前台）就当成新的一段：上一局的尾巴
-            // 不能和这一局的头连成一条线。只清点，不清 targetHz（下一拍自己会填）。
+            // 中间空过 CHART_GAP_MS（5 秒：1 秒档容忍漏 4 拍，2 秒档容忍漏 1 拍；退出游戏、切去别的前台）
+            // 就当成新的一段：上一局的尾巴不能和这一局的头连成一条线。只清点，不清 targetHz（下一拍自己会填）。
             if (lastPushAt > 0 && s.at - lastPushAt > CHART_GAP_MS) win.spark().reset();
             lastPushStamp = s.stamp;
             lastPushAt = s.at;

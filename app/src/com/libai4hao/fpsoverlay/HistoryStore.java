@@ -199,13 +199,18 @@ final class HistoryStore {
             this.rows = rows;
         }
 
-        /** 完整率百分比（0–100，四舍五入）：有有效样本的秒数 / 局时长 */
-        int completenessPct() {
-            if (durationSec <= 0) return 0;
+        /** 有有效样本覆盖的秒数（2 秒档每行按周期加权，已夹在 [0, durationSec]）；完整率与历史页共用这一口径 */
+        int coveredSec() {
             int covered = durationSec - missingSec;
             if (covered < 0) covered = 0;
             if (covered > durationSec) covered = durationSec;
-            return (int) Math.round(100.0 * covered / durationSec);
+            return covered;
+        }
+
+        /** 完整率百分比（0–100，四舍五入）：有有效样本的秒数 / 局时长 */
+        int completenessPct() {
+            if (durationSec <= 0) return 0;
+            return (int) Math.round(100.0 * coveredSec() / durationSec);
         }
 
         /** 有没有任何采集异常（缺失秒、零帧、恢复、重启、改时） */

@@ -566,8 +566,10 @@ public class HistoryActivity extends Activity {
             h.t1.setText(s.startText + "–" + s.endText);
             h.t2.setText(HistoryStore.shortPkg(s.pkg));
             h.mid.setText("对局均 " + Math.round(s.avgFps) + " · 最低 " + s.minFps + " · 卡顿 " + s.jank);
-            // 1.8.7-C 采集完整率：有效样本 / 时长、缺失秒数、采集异常（零帧/恢复/重启/改时）
-            h.ct.setText("完整率 " + s.completenessPct() + "% · 有效 " + s.frames + "/" + s.durationSec
+            // 1.8.7-C 采集完整率：有效秒数 / 时长、缺失秒数、采集异常（零帧/恢复/重启/改时）。
+            // 有效秒数用 s.coveredSec()（与完整率同一口径：按采样周期加权），不直接用 s.frames——
+            // 那是样本行数，2 秒档会出现「有效 30/60 秒」但完整率 100% 的矛盾。
+            h.ct.setText("完整率 " + s.completenessPct() + "% · 有效 " + s.coveredSec() + "/" + s.durationSec
                     + " 秒 · 缺失 " + s.missingSec + " 秒 · 异常：" + HistoryStore.anomalyText(s));
             h.ct.setTextColor(s.hasCollectionIssue() ? C_WARN : C_DIM);
             String p95 = s.maxIntervalP95 < 0 ? "P95 --" : "P95 " + s.maxIntervalP95 + "ms";

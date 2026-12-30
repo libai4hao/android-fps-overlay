@@ -2630,6 +2630,11 @@ eq '管道标记：无图层时 __end 仍原样输出（rc=124）' '__end 124 10
 got=$({ printf '__end 0 1000.500\n'; printf "*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***\n"; } |
     awk -v pkg='com.tencent.tmgp.dfm' -f "$tsawk")
 eq 'dumpsys -t 哨兵：预过滤前识别并改写成 rc=124' '__end 124 1000500' "$got"
+# 哨兵由超时线程异步写 stdout：dump 截在没有换行的半行时哨兵会接在半行后面。预过滤必须按子串
+# 放行整行、哨兵规则不锚行首，否则该行被预过滤丢掉、timed_out 不置位，drc=0 会让残缺拍骗过 P0 门禁。
+got=$({ printf '__end 0 1000.500\n'; printf "averageFPS = 121.2*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***\n"; } |
+    awk -v pkg='com.tencent.tmgp.dfm' -f "$tsawk")
+eq 'dumpsys -t 哨兵：接在半行后面也能识别并改写成 rc=124' '__end 124 1000500' "$got"
 { cat "$fixtures/timestats_a.txt"; printf '__end 0 1234.567\n'; printf "*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***\n"; } |
     awk -v pkg='com.tencent.tmgp.dfm' -f "$tsawk" > "$tmp/p2sent.out"
 eq 'dumpsys -t 哨兵：残缺图层仍在时首行也是 rc=124（下游整拍跳过）' '__end 124 1234567' "$(head -1 "$tmp/p2sent.out")"

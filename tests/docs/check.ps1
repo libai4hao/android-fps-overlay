@@ -864,7 +864,7 @@ $hotOk = ($fpsd -match '(?m)^umask 022') -and
          ($fpsd -cnotmatch 'DUMPT') -and
          ($fpsd -match '__end \$_drc') -and
          ($tsAwk -match '(?m)^/\^__end / \{') -and
-         ($tsAwk -match '!in_layer && !/\^\[ld_\*\]/ \{ next \}') -and
+         ($tsAwk -match '!in_layer && !/\^\[ld_\*\]\|DUMP TIMEOUT/ \{ next \}') -and
          ($tsAwk -match 'if \(has_end\) \{') -and
          ($tsAwk -match 'print "__end", end_rc, end_ms') -and
          ($ciYml -match 'mksh') -and
@@ -1013,7 +1013,8 @@ Check '1.8.20 P0：超时/残缺 dump 整拍跳过（门禁 + 截断夹具 + 文
 # 下游才能按 P0 整拍跳过并计入 dump_to。真机对照 dump_avg/cpu 无收益则不合入。
 $p2Ok = ($fpsd -match 'dumpsys -t 5 SurfaceFlinger --timestats -dump') -and
         ($fpsd -notmatch 'timeout 5 dumpsys SurfaceFlinger --timestats -dump') -and
-        ($tsAwk -match '/\^\\\*\\\*\\\* SERVICE \.\*DUMP TIMEOUT/') -and
+        ($tsAwk -match '/SERVICE \.\*DUMP TIMEOUT/') -and
+        ($tsAwk -match '\|DUMP TIMEOUT/ \{ next \}') -and
         ($tsAwk -match 'if \(timed_out\) end_rc = 124') -and
         ($shellTest.Contains('dumpsys -t 哨兵：预过滤前识别并改写成 rc=124')) -and
         ($shellTest.Contains('P2：主 dump 每拍都用 dumpsys -t 5 限时')) -and
@@ -1026,7 +1027,7 @@ Check '1.8.20 P2：dumpsys -t 5 代替 timeout（哨兵改写 124 + 整拍跳过
 # awk 预过滤必须在 /^__end / 规则之前（第一道规则）且放行 _ 与 *，旧写法 !/^[ld]/ 不得残留；
 # 浮层读线程走 Reading.alignedIntervalMs（+ Java 单测）；fpsd.sh 的 collect/rate 检查点改内建 read
 # 并用 ${_x%"$CR"} 去 CRLF（shell 用例含 rate.txt 带 CRLF）；文档与测试条数同步。
-$preAt = $tsAwk.IndexOf('!in_layer && !/^[ld_*]/ { next }')
+$preAt = $tsAwk.IndexOf('!in_layer && !/^[ld_*]|DUMP TIMEOUT/ { next }')
 $endAt = $tsAwk.IndexOf('/^__end / {')
 $alignOk = ($readingSrc -match 'READ_ALIGN_LEAD_MS = 150') -and
            ($readingSrc -match 'static long alignedIntervalMs\(int fps, long age\)') -and

@@ -17,6 +17,8 @@ final class HistoryAnalyzer {
      * 用相邻样本 mono_ms 差值的中位数（10 秒以上的断档不参与），CSV 格式不变；
      * 2 秒档下"缺一拍不算断"的阈值、覆盖秒数、卡顿秒数都按周期加权，否则完整率会显示约 50%、卡顿秒数少一半。
      * 同一段里热切换过周期时按占多数的周期近似。
+     * 1 秒档丢拍很多时（超过一半间隔变成 2 秒）中位数也会落到 2 秒附近，所以还要求下四分位
+     * 同样 ≥1.5 秒（至少 75% 的间隔是 2 秒级）才判 2 秒档，避免 1 秒档慢机把覆盖/卡顿秒数翻倍。
      */
     private static int periodSec(List<HistoryStore.Row> rows) {
         int n = 0;
@@ -30,7 +32,7 @@ final class HistoryAnalyzer {
         }
         if (n == 0) return 1;
         java.util.Arrays.sort(d, 0, n);
-        return d[n / 2] >= 1500 ? 2 : 1;
+        return d[n / 2] >= 1500 && d[n / 4] >= 1500 ? 2 : 1;
     }
 
     /**
