@@ -87,7 +87,7 @@
      52. architecture.md / testing.md 的 WakeActivity 回退描述与 guard 一致
      53. 设备端 awk 脚本清单与文档一致（2 个 .sh + 2 个 .awk）
      54. 1.8.20 P0 超时/残缺 dump 整拍跳过（dump_ok 门禁 + 截断夹具 + 文档口径）
-     55. 1.8.20 P2 dumpsys -t 5 代替 timeout（AOSP 超时哨兵在 awk 预过滤前识别并改写成 124）
+     55. 1.8.20 P2 dumpsys -t 5 代替 timeout（AOSP 超时哨兵在 awk 预过滤前识别并改写成 124；1.8.21 复审补老 ROM 探测与 timeout 5 回退）
      56. 1.8.21 外审性能补丁（awk 预过滤前置并放行 _/* + 读线程 alignedIntervalMs 对齐 + 开关文件内建 read）
      57. 1.8.21 守护脚本减负（guard 的 /proc 字段、Uid、cgroup.freeze、collect/pos 全改内建 read）
 
@@ -1010,18 +1010,26 @@ Check '1.8.20 P0：超时/残缺 dump 整拍跳过（门禁 + 截断夹具 + 文
 
 # ---------- 55 1.8.20 P2：dumpsys -t 5 代替 timeout（AOSP 超时哨兵由 awk 改写成 124）----------
 # -t 到点时 dumpsys 只打哨兵行、退出码仍为 0；awk 必须在预过滤前识别并改写 end_rc=124，
-# 下游才能按 P0 整拍跳过并计入 dump_to。真机对照 dump_avg/cpu 无收益则不合入。
+# 下游才能按 P0 整拍跳过并计入 dump_to。1.8.21 复审补老 ROM 回退：启动用 `dumpsys -t 1 -l`
+# 探测，不认 -t 时主 dump（dump_main）回退外层 timeout 5，口径不变。
 $p2Ok = ($fpsd -match 'dumpsys -t 5 SurfaceFlinger --timestats -dump') -and
-        ($fpsd -notmatch 'timeout 5 dumpsys SurfaceFlinger --timestats -dump') -and
+        ($fpsd -match 'timeout 5 dumpsys SurfaceFlinger --timestats -dump') -and
+        ($fpsd -match 'dumpsys -t 1 -l') -and
         ($tsAwk -match '/SERVICE \.\*DUMP TIMEOUT/') -and
         ($tsAwk -match '\|DUMP TIMEOUT/ \{ next \}') -and
         ($tsAwk -match 'if \(timed_out\) end_rc = 124') -and
         ($shellTest.Contains('dumpsys -t 哨兵：预过滤前识别并改写成 rc=124')) -and
         ($shellTest.Contains('P2：主 dump 每拍都用 dumpsys -t 5 限时')) -and
+        ($shellTest.Contains('老 ROM 不支持 dumpsys -t：启动探测后不再带 -t 5 调 dumpsys')) -and
+        ($shellTest.Contains('老 ROM 不支持 dumpsys -t：主 dump 回退 timeout 5')) -and
+        ($shellTest.Contains('old_dumpsys')) -and
         ($arch.Contains('dumpsys -t 5` 代替 `timeout 5')) -and
-        ($dataFmt.Contains('dumpsys -t'))
+        ($arch.Contains('dumpsys -t 1 -l')) -and
+        ($arch.Contains('timeout 5 dumpsys SurfaceFlinger --timestats -dump')) -and
+        ($dataFmt.Contains('dumpsys -t')) -and
+        ($dataFmt.Contains('timeout 5 dumpsys SurfaceFlinger --timestats -dump'))
 Check '1.8.20 P2：dumpsys -t 5 代替 timeout（哨兵改写 124 + 整拍跳过口径）' $p2Ok `
-    "脚本=$($fpsd -match 'dumpsys -t 5 SurfaceFlinger') awk哨兵=$($tsAwk -match 'timed_out = 1') awk改写=$($tsAwk -match 'end_rc = 124') shell=$($shellTest.Contains('dumpsys -t 哨兵')) arch=$($arch.Contains('dumpsys -t 5')) dataFmt=$($dataFmt.Contains('dumpsys -t'))"
+    "脚本=$($fpsd -match 'dumpsys -t 5 SurfaceFlinger') 回退=$($fpsd -match 'timeout 5 dumpsys SurfaceFlinger --timestats -dump') 探测=$($fpsd -match 'dumpsys -t 1 -l') awk哨兵=$($tsAwk -match 'timed_out = 1') awk改写=$($tsAwk -match 'end_rc = 124') shell=$($shellTest.Contains('dumpsys -t 哨兵')) arch=$($arch.Contains('dumpsys -t 5')) dataFmt=$($dataFmt.Contains('dumpsys -t'))"
 
 # ---------- 56 1.8.21 外审性能补丁（预过滤前置 / 读线程对齐 / 开关文件内建 read） ----------
 # awk 预过滤必须在 /^__end / 规则之前（第一道规则）且放行 _ 与 *，旧写法 !/^[ld]/ 不得残留；

@@ -16,8 +16,11 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.View;
+import android.widget.Toast;
 
 import java.io.File;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 极简帧率浮层：屏幕上只有一个很小的数字，不拦截触摸、不抢焦点、不遮挡视野。
@@ -71,6 +74,11 @@ public class OverlayService extends Service {
      */
     private static final long CHART_GAP_MS = 5000;
     private final Handler h = new Handler(Looper.getMainLooper());
+    /**
+     * pos.txt 落盘用的单线程后台队列（1.8.21 复审）：fsync 在 FUSE 上可能几十毫秒，不能占服务主线程；
+     * 位置命令只经这一条路径写盘——设置页只发命令、不再并发写同一个 pos.txt.tmp。
+     */
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
     /** 读线程要把它写进 overlay.state，故跨线程可见 */
     private volatile String curPos = "";
     /** 挂载状态以 OverlayWindowController 为准（读线程写状态时读取） */
@@ -227,9 +235,9 @@ public class OverlayService extends Service {
             }
             // 每一路命令都先把位置落盘：通知栏关浮层、广播命令、设置页都汇到这里。
             // pos.txt 写对了，服务被系统杀掉重拉时才不会把浮层又摆回原位。
-            // （1.7.11 起 MainActivity 不再接受 pos，落盘从入口挪到了这里与 WakeReceiver）
-            PosFile.Result r = PosFile.save(dataDir(this), pos);
-            if (r != PosFile.Result.OK) Log.w(TAG, "pos.txt 没写成功：" + pos + "（" + r + "）");
+            // （1.7.11 起 MainActivity 不再接受 pos，落盘从入口挪到了这里与 WakeReceiver；
+            // 1.8.21 复审：设置页不再自己重复写一份，落盘统一走 savePosAsync 单线程后台队列）
+            savePosAsync(pos);
             // 先打时间戳：这之后读线程读到的 pos.txt 一定是新值
             cmdAt = SystemClock.elapsedRealtime();
             if ("off".equals(pos)) { shutdown(); return START_NOT_STICKY; }
@@ -245,7 +253,29 @@ public class OverlayService extends Service {
         return START_STICKY;
     }
 
-    /** 关浮层：撤视图、停服务；pos.txt 由调用方写好，看护脚本据此不再拉起 */
+    /**
+     * pos.txt 落盘：单线程后台队列执行，不占主线程（FUSE 上 fsync 可能几十毫秒）。
+     * 失败时记日志并在主线程提示一次——通知栏、广播、设置页的命令都汇到这一条路径。
+     */
+    private void savePosAsync(final String pos) {
+        final File d = dir();
+        io.execute(new Runnable() {
+            @Override public void run() {
+                final PosFile.Result r = PosFile.save(d, pos);
+                if (r != PosFile.Result.OK) {
+                    Log.w(TAG, "pos.txt 没写成功：" + pos + "（" + r + "）");
+                    h.post(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(getApplicationContext(),
+                                    "pos.txt 没写成功（重启后可能失效）：" + pos, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /** 关浮层：撤视图、停服务；pos.txt 已由 savePosAsync 落盘，看护脚本据此不再拉起 */
     private void shutdown() {
         userStopped = true;
         stopping = true;
@@ -567,6 +597,8 @@ public class OverlayService extends Service {
         h.removeCallbacksAndMessages(null);
         if (reader != null) reader.interrupt();
         if (win != null) win.remove();
+        // 不中断已排队的落盘任务（关浮层的 pos=off 要写完），只是不再接新任务
+        io.shutdown();
         super.onDestroy();
     }
 }

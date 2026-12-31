@@ -233,6 +233,22 @@ publish() {
   fi
 }
 
+# 主 dump（1.8.21 复审）：优先用 dumpsys 自带 `-t 5` 限时，每拍少 fork 一个 timeout 进程；
+# 启动探测发现 ROM 不认 `-t`（DUMP_T=0）时回退外层 `timeout 5`。两种方式都把退出码与结束
+# 时刻拼成 `__end <rc> <uptime秒>` 标记行，由 timestats_select.awk 识别并带到 stdout。
+dump_main() {
+  if [ "$DUMP_T" = "1" ]; then
+    dumpsys -t 5 SurfaceFlinger --timestats -dump 2>/dev/null
+  else
+    timeout 5 dumpsys SurfaceFlinger --timestats -dump 2>/dev/null
+  fi
+  _drc=$?
+  _up=""
+  read -r _up _ < /proc/uptime 2>/dev/null
+  echo
+  echo "__end $_drc ${_up:-0}"
+}
+
 # 清掉差分基线：退到后台、计数器被 -clear 重置之后，累计帧数不是同一个基数。
 # 直方图窗口同理必须一起清：换层/重置后首末两拍不是同一条累计曲线，差分会得到负数。
 reset_baseline() {
@@ -1233,6 +1249,18 @@ case "$(tr -d '\r' < "$RATEFILE" 2>/dev/null)" in
 esac
 apply_rate
 now_ms; tick=$ms_now
+# 1.8.21 复审：`dumpsys -t` 限时选项在较老的 Android 上不存在——旧 dumpsys 会把 `-t` / `1`
+# 当成服务名跳过（stderr 打 "Can't find service"，退出码仍 0），等于完全失去超时保护；
+# 有的版本直接报未知选项非 0 退出，则每拍都被判 dump_err 而不出数。启动时用无副作用的
+# `dumpsys -t 1 -l` 探测一次，不支持就回退外层 `timeout 5`（1.8.20 之前的写法）。
+DUMP_T=1
+_dp=$(timeout 5 dumpsys -t 1 -l 2>&1)
+case "$_dp" in
+  *"Can't find service"*|*"Unknown option"*|*"unknown option"*|*"Usage:"*|*"usage:"*|"") DUMP_T=0 ;;
+esac
+if [ "$DUMP_T" = "0" ]; then
+  echo "$(date +%T) 当前 ROM 不支持 dumpsys -t，主 dump 回退 timeout 5" >> "$SLOG"
+fi
 # 上一轮留下的快照不能当基线：进程刚重启，计数与时间都对不上
 rm -f "$SNAP"
 
@@ -1437,24 +1465,20 @@ while true; do
   [ "$prevt" -gt 0 ] && st_exp=$((st_exp + 1))
 
   # 1.8.10：不落盘，dumpsys 输出直接进 awk 管道（不再每秒往 /data 写约 1MB dump）。
-  # 1.8.20 P2：用 dumpsys 自带的 `-t 5`（秒）代替外层的 `timeout 5`，每拍少 fork 一个进程。
+  # 1.8.20 P2：用 dumpsys 自带的 `-t 5`（秒）代替外层的 `timeout 5`，每拍少 fork 一个进程；
+  # 1.8.21 复审：启动探测不认 `-t` 的老 ROM 走 dump_main 里的 timeout 5 回退，口径不变。
   # 坑：AOSP dumpsys.cpp 到点后只打印 `*** SERVICE 'SurfaceFlinger' DUMP TIMEOUT (5000ms) EXPIRED ***`
   # 仍以 0 退出，所以由 timestats_select.awk 在预过滤前识别哨兵行并把 end_rc 改写成 124，
   # 下游口径与 timeout 的 124 完全一致（计入 dump_to，P0 门禁整拍跳过）。
-  # dumpsys 的退出码与结束时刻由组内内建命令拼成 `__end <rc> <uptime秒>` 标记行，
-  # 由 timestats_select.awk 原样带到 stdout；组内先 echo 一个空行，dumpsys 输出停在没有换行的
+  # dumpsys 的退出码与结束时刻由 dump_main 拼成 `__end <rc> <uptime秒>` 标记行，
+  # 由 timestats_select.awk 原样带到 stdout；先 echo 一个空行，dumpsys 输出停在没有换行的
   # 半行时标记仍从行首开始。awk 侧第一道预过滤放行 '_' 开头的标记行与含 DUMP TIMEOUT 的超时哨兵，
   # 再按规则识别标记（见 timestats_select.awk）。
   now_ms; td0=$ms_now
   prev_arg=""
   [ -f "$SNAP" ] && prev_arg=$SNAP
   : > "$SNAPT" 2>/dev/null
-  res=$({ dumpsys -t 5 SurfaceFlinger --timestats -dump 2>/dev/null
-          _drc=$?
-          _up=""
-          read -r _up _ < /proc/uptime 2>/dev/null
-          echo
-          echo "__end $_drc ${_up:-0}"; } |
+  res=$(dump_main |
         awk -v pkg="$TARGET_PKG" -v prev="$prev_arg" -v last="$previd" -v snapout="$SNAPT" \
             -v hist="$HIST" -v histtmp="$HISTT" -v histmax="$HIST_MAX" -v histid="$hist_id" -f "$AWK_TS")
   prc=$?

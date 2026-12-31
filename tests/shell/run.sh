@@ -497,6 +497,17 @@ exit 0
 FAKE
     cat > "$s/bin/dumpsys" <<'FAKE'
 #!/bin/sh
+# 1.8.21 复审：启动探测 `dumpsys -t 1 -l`（不记入 dumpsys_calls，断言的是主流程调用）。
+# 老 ROM 场景（$SIMROOT/old_dumpsys）模拟 dumpsys 不认 -t：报 Can't find service: -t 后仍列出服务、退出码 0。
+if [ "$1" = "-t" ] && [ "$2" = "1" ] && [ "$3" = "-l" ]; then
+    if [ -f "$SIMROOT/old_dumpsys" ]; then
+        echo "Can't find service: -t" >&2
+        echo "Can't find service: 1" >&2
+    fi
+    echo "Currently running services:"
+    echo "  SurfaceFlinger"
+    exit 0
+fi
 echo "$*" >> "$SIMROOT/dumpsys_calls"
 # 1.8.20 P2：主 dump 形如 `dumpsys -t 5 SurfaceFlinger --timestats -dump`；剥掉 -t <秒> 再按服务分发
 if [ "$1" = "-t" ]; then shift 2; fi
@@ -2645,6 +2656,19 @@ sim_setup p2t
 sim_run p2t - 99999999999999 1000.000 3
 got=$(grep -c '^-t 5 SurfaceFlinger --timestats -dump$' "$s/dumpsys_calls" || true)
 eq 'P2：主 dump 每拍都用 dumpsys -t 5 限时（参数带 -t 5）' '3' "$got"
+# 1.8.21 复审：老 ROM 不认 `dumpsys -t`（把它当服务名跳过、退出码仍 0，等于没有超时保护）时，
+# 启动探测（`dumpsys -t 1 -l` 报 Can't find service）必须让主 dump 回退外层 `timeout 5`，照常出读数。
+sim_setup p2old
+: > "$s/old_dumpsys"
+sim_run p2old - 99999999999999 1000.000 3
+got=$(grep -c '^-t 5 SurfaceFlinger --timestats -dump$' "$s/dumpsys_calls" || true)
+eq '老 ROM 不支持 dumpsys -t：启动探测后不再带 -t 5 调 dumpsys' '0' "$got"
+got=$(grep -c '^SurfaceFlinger --timestats -dump$' "$s/dumpsys_calls" || true)
+eq '老 ROM 不支持 dumpsys -t：主 dump 回退 timeout 5（dumpsys 收到无 -t 的参数）' '3' "$got"
+got=$(grep -c '当前 ROM 不支持 dumpsys -t，主 dump 回退 timeout 5' "$s/dlt/fpsd.log" || true)
+eq '老 ROM 不支持 dumpsys -t：启动时记一条回退日志' '1' "$got"
+got=$(awk '{print ($1 > 0 && NF == 6) ? "ok" : "bad"}' "$s/dlt/fps.txt")
+eq '老 ROM 不支持 dumpsys -t：回退后照常出读数' 'ok' "$got"
 
 # dump 自身失败（非 0 且不是 124）：有标记行时计入 dump_err，而不是 parse_err；
 # 1.8.20 P0 起坏拍整拍跳过、不落进无图层分支，第 2 拍正常 dump 只建基线，之后照常出数
@@ -2713,6 +2737,8 @@ exit 0
 FAKE
     cat > "$m/bin/dumpsys" <<'FAKE'
 #!/bin/sh
+# 1.8.21 复审：启动探测 `dumpsys -t 1 -l` 认成支持，否则回退 timeout 会每拍多 fork 一个进程、稳态计数超限
+[ "$*" = "-t 1 -l" ] && { echo "SurfaceFlinger"; exit 0; }
 case "$*" in
     *-enable*) echo on > "$SIMROOT/ts_state"; exit 0 ;;
     *-disable*) echo off > "$SIMROOT/ts_state"; exit 0 ;;

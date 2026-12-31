@@ -199,8 +199,10 @@ public class SessionActivity extends Activity {
                 + (s.offSeconds > 0 ? "（含大厅 " + s.offSeconds + " 秒）" : ""), 12, C_DIM, false);
         dur.setPadding(0, dp(4), 0, dp(8));
         head.addView(dur);
-        // 1.8.7-C 采集完整率与采集异常：有效样本 / 时长、缺失秒数，以及零帧/恢复/重启/改时
-        kv(head, "完整率", s.completenessPct() + "% · 有效 " + s.frames + "/" + s.durationSec
+        // 1.8.7-C 采集完整率与采集异常：有效秒数 / 时长、缺失秒数，以及零帧/恢复/重启/改时。
+        // 有效秒数用 s.coveredSec()（与完整率同一口径：按采样周期加权），不直接用 s.frames——
+        // 那是样本行数，2 秒档会出现「有效 30/60 秒」但完整率 100% 的矛盾（与历史页同口径）。
+        kv(head, "完整率", s.completenessPct() + "% · 有效 " + s.coveredSec() + "/" + s.durationSec
                 + " 秒 · 缺失 " + s.missingSec + " 秒", s.missingSec > 0 ? C_WARN : C_TEXT);
         kv(head, "采集异常", HistoryStore.anomalyText(s),
                 s.hasCollectionIssue() ? C_WARN : C_DIM);

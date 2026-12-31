@@ -254,20 +254,10 @@ public class SettingsActivity extends Activity {
         // ---- 关闭
         TextView off = btn("关闭浮层", C_DANGER, C_DANGER_BG, new View.OnClickListener() {
             @Override public void onClick(View v) {
-                final SettingsActivity self = SettingsActivity.this;
-                startForegroundService(new Intent(self, OverlayService.class).putExtra("pos", "off"));
-                io.execute(new Runnable() {
-                    @Override public void run() {
-                        final boolean saved = repo.writePos("off");
-                        runOnUiThread(new Runnable() {
-                            @Override public void run() {
-                                Toast.makeText(self, saved ? "浮层已关闭"
-                                        : "pos.txt 没写成功，重启后浮层可能会回来",
-                                        saved ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
-                            }
-                        });
-                    }
-                });
+                // 1.8.21 复审：设置页只发命令，pos.txt 由服务侧单线程后台落盘（不再两边并发写同一个 .tmp）；
+                // 写失败时服务侧会 Toast 提示，这里直接按已发送关闭提示。
+                startForegroundService(new Intent(SettingsActivity.this, OverlayService.class).putExtra("pos", "off"));
+                Toast.makeText(SettingsActivity.this, "浮层已关闭", Toast.LENGTH_SHORT).show();
             }
         });
         off.setPadding(0, dp(12), 0, dp(12));
@@ -455,6 +445,42 @@ public class SettingsActivity extends Activity {
         return s;
     }
 
+    /**
+     * 位置按钮行（1.8.21 复审抽出）：只依赖 curPos；点击只给服务发命令，设置页不再写 pos.txt
+     * （落盘由服务侧单线程后台队列做，避免两条路径并发写同一个 pos.txt.tmp）。
+     * 点击后先乐观更新勾选，写盘失败由服务侧 Toast 提示。
+     */
+    private void renderPosGrid() {
+        grid.removeAllViews();
+        LinearLayout row = null;
+        for (int i = 0; i < items.length; i++) {
+            if (i % 2 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                rp.topMargin = dp(6);
+                grid.addView(row, rp);
+            }
+            final String label = items[i][0], pos = items[i][1];
+            boolean on = pos.equals(curPos);
+            TextView t = btn(label + (on ? " ✓" : ""), C_TEXT, on ? C_ACCENT_BG_SEL : C_NEUTRAL_BG,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            curPos = pos;
+                            renderPosGrid();
+                            startForegroundService(new Intent(SettingsActivity.this, OverlayService.class)
+                                    .putExtra("pos", pos));
+                        }
+                    });
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+            p.rightMargin = dp(6);
+            row.addView(t, p);
+        }
+    }
+
     /** 主线程跑：只按后台采集好的快照渲染界面，不再读文件 */
     private void renderSnap(Snap s) {
         curPos = s.pos;
@@ -481,47 +507,7 @@ public class SettingsActivity extends Activity {
                 rateRow.addView(t, p);
             }
         }
-        grid.removeAllViews();
-        LinearLayout row = null;
-        for (int i = 0; i < items.length; i++) {
-            if (i % 2 == 0) {
-                row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER);
-                LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                rp.topMargin = dp(6);
-                grid.addView(row, rp);
-            }
-            final String label = items[i][0], pos = items[i][1];
-            boolean on = pos.equals(curPos);
-            TextView t = btn(label + (on ? " ✓" : ""), C_TEXT, on ? C_ACCENT_BG_SEL : C_NEUTRAL_BG,
-                    new View.OnClickListener() {
-                        @Override public void onClick(View v) {
-                            final SettingsActivity self = SettingsActivity.this;
-                            startForegroundService(new Intent(self, OverlayService.class).putExtra("pos", pos));
-                            io.execute(new Runnable() {
-                                @Override public void run() {
-                                    final boolean saved = repo.writePos(pos);
-                                    runOnUiThread(new Runnable() {
-                                        @Override public void run() {
-                                            if (!saved) {
-                                                Toast.makeText(self,
-                                                        "位置没能保存（重启后可能失效），浮层本轮仍会切换",
-                                                        Toast.LENGTH_LONG).show();
-                                            }
-                                            refresh();
-                                        }
-                                    });
-                                }
-                            });
-                        }
-                    });
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-            p.rightMargin = dp(6);
-            row.addView(t, p);
-        }
+        renderPosGrid();
 
         // 显示形态：与位置同一套"点一下即生效"的做法，只是写到 mode.txt
         curMode = s.mode;
